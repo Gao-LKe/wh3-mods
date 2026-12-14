@@ -18,7 +18,7 @@
 				<active this="262F9CC5-EFD0-4C59-B741F6F5AA242D10" name="active" uniqueguid="262F9CC5-EFD0-4C59-B741F6F5AA242D10" width="160" height="32" interactive="true">
 					<imagemetrics>
 						<image this="57843B7A-35B2-4E66-B2FB7BC578ADF2DA" uniqueguid="57843B7A-35B2-4E66-B2FB7BC578ADF2DA" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" width="160" height="32" colour="#7C653EFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="7EE7725E-9CD4-4D77-9E7E09E4A66A29FD" uniqueguid="7EE7725E-9CD4-4D77-9E7E09E4A66A29FD" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" offset="1.00,1.00" width="158" height="30" colour="#332D23FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="7EE7725E-9CD4-4D77-9E7E09E4A66A29FD" uniqueguid="7EE7725E-9CD4-4D77-9E7E09E4A66A29FD" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" width="158" height="30" colour="#332D23FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text
 						text=""
@@ -34,7 +34,7 @@
 				<hover this="DC5E808D-F4ED-4762-8FFC75FA1FC06225" name="hover" uniqueguid="DC5E808D-F4ED-4762-8FFC75FA1FC06225" width="160" height="32" interactive="true">
 					<imagemetrics>
 						<image this="3F61A2B8-6CA6-480C-92CDBFC705CE0910" uniqueguid="3F61A2B8-6CA6-480C-92CDBFC705CE0910" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" width="160" height="32" colour="#D8B36AFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="964A42E7-3E1B-4F8A-8197053B4BFFAA8A" uniqueguid="964A42E7-3E1B-4F8A-8197053B4BFFAA8A" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" offset="1.00,1.00" width="158" height="30" colour="#4E422EFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="964A42E7-3E1B-4F8A-8197053B4BFFAA8A" uniqueguid="964A42E7-3E1B-4F8A-8197053B4BFFAA8A" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" width="158" height="30" colour="#4E422EFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text
 						text=""
@@ -50,7 +50,7 @@
 				<down this="5BFBF265-312E-4F92-B7B8F25E64267EFD" name="down" uniqueguid="5BFBF265-312E-4F92-B7B8F25E64267EFD" width="160" height="32" interactive="true">
 					<imagemetrics>
 						<image this="1779AC80-164E-4F52-B295766DC3FBD0BE" uniqueguid="1779AC80-164E-4F52-B295766DC3FBD0BE" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" width="160" height="32" colour="#7C653EFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="9481FA23-60AF-4B6F-A58A5E25C98AB782" uniqueguid="9481FA23-60AF-4B6F-A58A5E25C98AB782" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" offset="1.00,1.00" width="158" height="30" colour="#332D23FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="9481FA23-60AF-4B6F-A58A5E25C98AB782" uniqueguid="9481FA23-60AF-4B6F-A58A5E25C98AB782" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" width="158" height="30" colour="#332D23FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text
 						text=""
@@ -66,7 +66,7 @@
 				<down_off this="E4BB9ACE-AD67-40B9-AFFE007049F411DC" name="down_off" uniqueguid="E4BB9ACE-AD67-40B9-AFFE007049F411DC" width="160" height="32" interactive="true">
 					<imagemetrics>
 						<image this="1D9A3B7B-0022-4111-865C1B1ACF5FA5F6" uniqueguid="1D9A3B7B-0022-4111-865C1B1ACF5FA5F6" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" width="160" height="32" colour="#7C653EFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="B9B620D9-3312-48E1-BF013F47AA8F931C" uniqueguid="B9B620D9-3312-48E1-BF013F47AA8F931C" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" offset="1.00,1.00" width="158" height="30" colour="#332D23FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="B9B620D9-3312-48E1-BF013F47AA8F931C" uniqueguid="B9B620D9-3312-48E1-BF013F47AA8F931C" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" width="158" height="30" colour="#332D23FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text
 						text=""
@@ -82,7 +82,7 @@
 				<inactive this="5908B319-367F-4C31-9BCA1859FD173497" name="inactive" uniqueguid="5908B319-367F-4C31-9BCA1859FD173497" width="160" height="32" interactive="true" disabled="true">
 					<imagemetrics>
 						<image this="0A3665D9-2078-4549-88CB29F81B8E02A8" uniqueguid="0A3665D9-2078-4549-88CB29F81B8E02A8" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" width="160" height="32" colour="#3B352AFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="B48D6A84-D393-453E-B90B25D675197B9B" uniqueguid="B48D6A84-D393-453E-B90B25D675197B9B" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" offset="1.00,1.00" width="158" height="30" colour="#1E1C18FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="B48D6A84-D393-453E-B90B25D675197B9B" uniqueguid="B48D6A84-D393-453E-B90B25D675197B9B" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" width="158" height="30" colour="#1E1C18FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text
 						text=""
@@ -98,7 +98,7 @@
 				<selected this="5E777A22-DD13-48A7-9186BD99A9571A68" name="selected" uniqueguid="5E777A22-DD13-48A7-9186BD99A9571A68" width="160" height="32" interactive="true">
 					<imagemetrics>
 						<image this="6E5CA228-8313-4324-BB319F2C674DA890" uniqueguid="6E5CA228-8313-4324-BB319F2C674DA890" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" width="160" height="32" colour="#D8B36AFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="A64A6A2D-8F51-4869-BDB087CA2DDB69BA" uniqueguid="A64A6A2D-8F51-4869-BDB087CA2DDB69BA" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" offset="1.00,1.00" width="158" height="30" colour="#4E422EFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="A64A6A2D-8F51-4869-BDB087CA2DDB69BA" uniqueguid="A64A6A2D-8F51-4869-BDB087CA2DDB69BA" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" width="158" height="30" colour="#4E422EFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text
 						text=""
@@ -114,7 +114,7 @@
 				<selected_hover this="525F9791-63DB-4148-9FDF9EB013F810F0" name="selected_hover" uniqueguid="525F9791-63DB-4148-9FDF9EB013F810F0" width="160" height="32" interactive="true">
 					<imagemetrics>
 						<image this="120C0B9B-409B-4A23-82003C1F3254E2B8" uniqueguid="120C0B9B-409B-4A23-82003C1F3254E2B8" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" width="160" height="32" colour="#D8B36AFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="C2D72C3F-6EBF-47B7-86842E178FDF1B95" uniqueguid="C2D72C3F-6EBF-47B7-86842E178FDF1B95" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" offset="1.00,1.00" width="158" height="30" colour="#4E422EFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="C2D72C3F-6EBF-47B7-86842E178FDF1B95" uniqueguid="C2D72C3F-6EBF-47B7-86842E178FDF1B95" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" width="158" height="30" colour="#4E422EFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text
 						text=""
@@ -130,7 +130,7 @@
 				<selected_down this="09592EFD-6E91-491B-91DC70F050560DA6" name="selected_down" uniqueguid="09592EFD-6E91-491B-91DC70F050560DA6" width="160" height="32" interactive="true">
 					<imagemetrics>
 						<image this="A121915D-3558-4004-9262112465F169BC" uniqueguid="A121915D-3558-4004-9262112465F169BC" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" width="160" height="32" colour="#D8B36AFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="4579FF89-D71B-4A61-8745E5A715105873" uniqueguid="4579FF89-D71B-4A61-8745E5A715105873" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" offset="1.00,1.00" width="158" height="30" colour="#4E422EFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="4579FF89-D71B-4A61-8745E5A715105873" uniqueguid="4579FF89-D71B-4A61-8745E5A715105873" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" width="158" height="30" colour="#4E422EFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text
 						text=""
@@ -146,7 +146,7 @@
 				<selected_down_off this="42A61D2E-7DF9-410F-A3C8D4E3BF4A91BD" name="selected_down_off" uniqueguid="42A61D2E-7DF9-410F-A3C8D4E3BF4A91BD" width="160" height="32" interactive="true">
 					<imagemetrics>
 						<image this="5318F635-99A0-41BF-BBEED8569637F4F5" uniqueguid="5318F635-99A0-41BF-BBEED8569637F4F5" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" width="160" height="32" colour="#D8B36AFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="58A5A5D6-7AD6-4AD0-9104E959B4F47849" uniqueguid="58A5A5D6-7AD6-4AD0-9104E959B4F47849" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" offset="1.00,1.00" width="158" height="30" colour="#4E422EFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="58A5A5D6-7AD6-4AD0-9104E959B4F47849" uniqueguid="58A5A5D6-7AD6-4AD0-9104E959B4F47849" componentimage="CD70E50C-0850-4CFE-9A1C458B36E8E121" width="158" height="30" colour="#4E422EFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text
 						text=""

@@ -265,7 +265,7 @@ def gen_stateful(filename, elem_id, width, height, states, align="Center", offse
             '\t\t\t\t<{name} this="{st}" name="{name}" uniqueguid="{st}" width="{w}" height="{h}" interactive="true"{dis}>\n'
             '\t\t\t\t\t<imagemetrics>\n'
             '\t\t\t\t\t\t<image this="{io}" uniqueguid="{io}" componentimage="{ci}" width="{w}" height="{h}" colour="{outer}" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>\n'
-            '\t\t\t\t\t\t<image this="{ii}" uniqueguid="{ii}" componentimage="{ci}" offset="1.00,1.00" width="{iw}" height="{ih}" colour="{inner}" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>\n'
+            '\t\t\t\t\t\t<image this="{ii}" uniqueguid="{ii}" componentimage="{ci}" width="{iw}" height="{ih}" colour="{inner}" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>\n'
             '\t\t\t\t\t</imagemetrics>\n'
             '{text}\n'
             '\t\t\t\t</{name}>'.format(
@@ -562,7 +562,7 @@ def gen_portrait_frame():
         '\t\t\t\t<active this="%s" name="active" uniqueguid="%s" width="48" height="48" interactive="false">\n'
         '\t\t\t\t\t<imagemetrics>\n'
         '\t\t\t\t\t\t<image this="%s" uniqueguid="%s" componentimage="%s" width="48" height="48" colour="#A6864BFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>\n'
-        '\t\t\t\t\t\t<image this="%s" uniqueguid="%s" componentimage="%s" offset="1.00,1.00" width="46" height="46" colour="#12100DFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>\n'
+        '\t\t\t\t\t\t<image this="%s" uniqueguid="%s" componentimage="%s" width="46" height="46" colour="#12100DFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>\n'
         '\t\t\t\t\t</imagemetrics>\n'
         '\t\t\t\t</active>\n'
         '\t\t\t</states>\n'

@@ -60,6 +60,7 @@ local ICON_INCOME = "ui/skins/default/icon_income.png"
 local ICON_MOVESPEED = "ui/skins/default/icon_movespeed.png"
 local ICON_PROVINCES = "ui/skins/default/icon_provinces.png"
 local ICON_LEADER_STAR = "ui/skins/default/icon_reputation_star_gold.png"
+local ICON_LOCATE = "ui/skins/default/icon_pin.png"
 
 local ID_ENTRY = PREFIX .. "entry"
 local ID_NEW_BTN = PREFIX .. "new_btn"
@@ -683,6 +684,18 @@ local function layout_buttons(slot, specs, right_x, y, h, clicks)
       set_tooltip(b, spec.tip or spec.text or "")
       set_btn_disabled(b, spec.disabled == true)
       set_visible(b, true)
+      local bi = slot.button_icons and slot.button_icons[i] or nil
+      if valid(bi) then
+        if type(spec.icon) == "string" and spec.icon ~= "" then
+          local iw = spec.icon_w or 18
+          local ih = spec.icon_h or 18
+          place(bi, cur_x + math.floor((bw - iw) / 2), y + math.floor((h - ih) / 2), iw, ih)
+          set_image(bi, spec.icon)
+          set_visible(bi, true)
+        else
+          set_visible(bi, false)
+        end
+      end
       local bid = slot.button_ids[i]
       if bid ~= nil and spec.action ~= nil then
         clicks[bid] = spec.action
@@ -693,6 +706,9 @@ local function layout_buttons(slot, specs, right_x, y, h, clicks)
   end
   for i = #specs + 1, slot.button_count do
     set_visible(slot.buttons[i], false)
+    if slot.button_icons and slot.button_icons[i] then
+      set_visible(slot.button_icons[i], false)
+    end
   end
   return total_w
 end
@@ -721,7 +737,7 @@ local function ensure_row_slot(pool, prefix, row_template, max_buttons, index)
   end
   local slot = pool[index]
   if slot == nil then
-    slot = { buttons = {}, button_ids = {}, button_count = max_buttons, decor = {} }
+    slot = { buttons = {}, button_ids = {}, button_icons = {}, button_count = max_buttons, decor = {} }
     slot.row = make(panel, prefix .. "_row_" .. index, row_template)
     slot.row_id = read_method(slot.row, "Id", "")
     bump_priority(slot.row, 121)
@@ -742,7 +758,9 @@ local function ensure_row_slot(pool, prefix, row_template, max_buttons, index)
       }
     else
       slot.pframe = make_row_child(prefix, index, "pframe", TPL_PORTRAIT, 122)
-      slot.portrait = make_row_child(prefix, index, "portrait", TPL_ICON, 123)
+      slot.portrait = make(slot.pframe, prefix .. "_row_" .. index .. "_portrait", TPL_ICON)
+      bump_priority(slot.portrait, 123)
+      set_visible(slot.portrait, false)
       slot.star = make_row_child(prefix, index, "star", TPL_ICON, 125)
       slot.title = make_row_child(prefix, index, "title", TPL_BADGE, 122)
       slot.ic_prov = make_row_child(prefix, index, "ic_prov", TPL_ICON, 122)
@@ -765,6 +783,10 @@ local function ensure_row_slot(pool, prefix, row_template, max_buttons, index)
       slot.buttons[j] = b
       slot.button_ids[j] = read_method(b, "Id", "")
       bump_priority(b, 123)
+      local bi = make(panel, prefix .. "_row_" .. index .. "_btn_ic_" .. j, TPL_ICON)
+      slot.button_icons[j] = bi
+      bump_priority(bi, 124)
+      set_visible(bi, false)
     end
     pool[index] = slot
   end
@@ -812,6 +834,9 @@ local function hide_panel_slots()
       end
       for j = 1, slot.button_count do
         set_visible(slot.buttons[j], false)
+        if slot.button_icons and slot.button_icons[j] then
+          set_visible(slot.button_icons[j], false)
+        end
       end
     end
   end
@@ -1101,11 +1126,18 @@ local function render_panel()
     set_text(slot.row, "")
     set_visible(slot.row, true)
 
-    -- 左侧 68x68 正方形金边领主大头像（1:1 匹配 Portholes 原图比例，零变形）+ 主帅金星
-    place(slot.pframe, card_x + 8, card_y + 5, 68, 68)
+    -- 左侧 68x68 金边头像框（clipchildren=true）；Portholes 原图固定 300x164，等比 117x64 居中裁切只露高清大头、零变形
+    local pf_x = card_x + 8
+    local pf_y = card_y + 5
+    place(slot.pframe, pf_x, pf_y, 68, 68)
     set_visible(slot.pframe, true)
-    local ppath = (type(force.portrait_path) == "string" and force.portrait_path ~= "") and force.portrait_path or ICON_ARMY
-    place(slot.portrait, card_x + 10, card_y + 7, 64, 64)
+    local has_portrait = (type(force.portrait_path) == "string" and force.portrait_path ~= "")
+    local ppath = has_portrait and force.portrait_path or ICON_ARMY
+    if has_portrait then
+      place(slot.portrait, pf_x - 24, pf_y + 2, 117, 64)
+    else
+      place(slot.portrait, pf_x + 12, pf_y + 12, 44, 44)
+    end
     set_image(slot.portrait, ppath)
     set_visible(slot.portrait, true)
     if is_leader then
@@ -1286,8 +1318,9 @@ local function render_panel()
             },
           },
           {
-            w = 54,
-            text = T("btn_locate"),
+            w = 32,
+            text = "",
+            icon = ICON_LOCATE,
             tip = T("tip_locate"),
             action = { type = "locate", force = force },
           },
@@ -1336,8 +1369,9 @@ local function render_panel()
             },
           },
           {
-            w = 54,
-            text = T("btn_locate"),
+            w = 32,
+            text = "",
+            icon = ICON_LOCATE,
             tip = T("tip_locate"),
             action = { type = "locate", force = force },
           },

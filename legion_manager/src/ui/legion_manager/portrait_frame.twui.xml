@@ -6,7 +6,7 @@
 		</root>
 	</hierarchy>
 	<components>
-		<legion_mg_portrait_frame this="8C528296-7481-4BDD-AA561138C3252B17" id="legion_mg_portrait_frame" priority="120" tooltipslocalised="true"
+		<legion_mg_portrait_frame this="8C528296-7481-4BDD-AA561138C3252B17" id="legion_mg_portrait_frame" priority="120" clipchildren="true" tooltipslocalised="true"
 			uniqueguid="8C528296-7481-4BDD-AA561138C3252B17" currentstate="DF420AAF-E2B0-4A3A-A6E3C3BCFB841BE3" defaultstate="DF420AAF-E2B0-4A3A-A6E3C3BCFB841BE3">
 			<componentimages>
 				<component_image this="41A380E9-C62E-4C51-88E16B4D808CF615" uniqueguid="41A380E9-C62E-4C51-88E16B4D808CF615" imagepath="ui/skins/default/1x1_blank_white.png"/>
