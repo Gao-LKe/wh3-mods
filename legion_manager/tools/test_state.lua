@@ -1,0 +1,1094 @@
+-- 军团管理 阶段一 离线单元测试（纯 Lua，可配合 tools/run_lua.py 运行）
+-- 覆盖：json 编解码、玩家军队引擎读取（mock）、编组 CRUD/互斥/指令、
+-- reconcile 与渲染快照、JSON 存档往返与容错、入口脚本回调/监听桥接。
+-- 返回失败用例数（0 表示全部通过）。
+
+local this = debug.getinfo(1, "S").source
+if this:sub(1, 1) == "@" then
+  this = this:sub(2)
+end
+local root = this:match("^(.*)[/\\]tools[/\\][^/\\]+$") or "."
+root = root:gsub("\\", "/")
+
+package.path = root .. "/src/?.lua;" .. package.path
+
+local json = require("script/legion_manager/json")
+local state = require("script/legion_manager/state")
+
+local passed = 0
+local failed = 0
+
+local function check(name, cond, detail)
+  if cond then
+    passed = passed + 1
+  else
+    failed = failed + 1
+    print("[FAIL] " .. name .. (detail ~= nil and (" :: " .. tostring(detail)) or ""))
+  end
+end
+
+local function eq(name, actual, expected)
+  if actual == expected then
+    check(name, true)
+  else
+    check(name, false, "expected=" .. tostring(expected) .. " actual=" .. tostring(actual))
+  end
+end
+
+local function section(title)
+  print("== " .. title .. " ==")
+end
+
+local function deep_copy(v)
+  if type(v) ~= "table" then
+    return v
+  end
+  local out = {}
+  for k, val in pairs(v) do
+    out[k] = deep_copy(val)
+  end
+  return out
+end
+
+-- =====================================================================
+-- 1. JSON 编解码
+-- =====================================================================
+section("json.lua")
+
+eq("encode integer", json.encode(42), "42")
+eq("encode negative", json.encode(-3), "-3")
+eq("encode float", json.encode(1.5), "1.5")
+eq("encode true", json.encode(true), "true")
+eq("encode false", json.encode(false), "false")
+eq("encode nil -> null", json.encode(nil), "null")
+eq("encode empty table", json.encode({}), "{}")
+eq("encode array", json.encode({ 10, 20, 30 }), "[10,20,30]")
+eq("encode nested", json.encode({ a = { 1, 2 }, b = { c = true } }), '{"a":[1,2],"b":{"c":true}}')
+
+do
+  local s = "你好，世界！UTF-8 中文"
+  local decoded = json.decode(json.encode(s))
+  eq("UTF-8 Chinese roundtrip", decoded, s)
+end
+
+do
+  local s = 'a"b\\c\nd\re\tf\b\f'
+  local enc = json.encode(s)
+  local decoded = json.decode(enc)
+  eq("escape chars roundtrip", decoded, s)
+  check("escape contains escaped slash", enc:match('\\\\') ~= nil, enc)
+  check("escape contains escaped newline", enc:match("\\n") ~= nil, enc)
+end
+
+do
+  local enc = json.encode("\1")
+  check("control char encoded as \\u0001", enc:match("\\u0001") ~= nil, enc)
+  eq("control char decode", json.decode(enc), "\1")
+end
+
+eq("unicode escape decode", json.decode('"\\u4e2d\\u6587"'), "中文")
+eq("surrogate pair decode", json.decode('"\\ud83d\\ude00"'), "\240\159\152\128")
+eq("escaped slash decode", json.decode('"a\\/b"'), "a/b")
+eq("whitespace tolerant", json.decode('  { "a" : [ 1 , 2 ] , "b" : true }  ').b, true)
+
+do
+  local orig = {
+    list = { 1, 2, { 3, 4 } },
+    map = { x = "中文", y = true, z = 1.25 },
+    str = 'q"w\\e\n',
+  }
+  local decoded = json.decode(json.encode(orig))
+  eq("nested roundtrip canonical", json.encode(decoded), json.encode(orig))
+end
+
+do
+  local v = json.decode(json.encode({ [1] = "a", [true] = true, foo = 1 }))
+  eq("numeric key becomes string", v["1"], "a")
+  eq("boolean key becomes string", v["true"], true)
+  eq("string key preserved", v.foo, 1)
+end
+
+do
+  local v = json.decode('{"a":null,"b":2}')
+  eq("null field omitted", v.a, nil)
+  eq("field after null", v.b, 2)
+  local nv, nerr = json.decode("null")
+  eq("decode null value", nv, nil)
+  eq("decode null no error", nerr, nil)
+end
+
+do
+  local empty_obj = json.decode("{}")
+  check("decode empty object", type(empty_obj) == "table" and next(empty_obj) == nil)
+  local empty_arr = json.decode("[]")
+  check("decode empty array", type(empty_arr) == "table" and next(empty_arr) == nil)
+end
+
+do
+  local bad_cases = {
+    "{",
+    "[1,]",
+    '"abc',
+    "123abc",
+    '{"a":}',
+    "",
+    "{a:1}",
+    '"\\u12"',
+    '"\\q"',
+  }
+  for i = 1, #bad_cases do
+    local v, err = json.decode(bad_cases[i])
+    check("invalid json case " .. i .. " returns nil,err", v == nil and err ~= nil, bad_cases[i])
+  end
+  local v, err = json.decode(123)
+  check("non-string input returns nil,err", v == nil and err ~= nil)
+end
+
+-- =====================================================================
+-- 2. 玩家活跃军队读取（mock 引擎对象）
+-- =====================================================================
+section("state engine force provider")
+
+local function make_world(opts)
+  opts = opts or {}
+  local w = {}
+  w.forces = {}
+  w.loc_strings = opts.loc_strings or {}
+  w.cco_names = opts.cco_names or {}
+  w.cco_portraits = opts.cco_portraits or {}
+  w.named_values = opts.named_values or {}
+  w.local_faction_key = opts.faction_key or "empire"
+  w.saving_cbs = {}
+  w.loading_cbs = {}
+  w.first_tick_cbs = {}
+  w.listeners = {}
+  w.save_calls = {}
+  w.load_calls = {}
+  w.out_msgs = {}
+
+  w.cm = {}
+  function w.cm:add_saving_game_callback(fn)
+    w.saving_cbs[#w.saving_cbs + 1] = fn
+  end
+  function w.cm:add_loading_game_callback(fn)
+    w.loading_cbs[#w.loading_cbs + 1] = fn
+  end
+  function w.cm:add_first_tick_callback(fn)
+    w.first_tick_cbs[#w.first_tick_cbs + 1] = fn
+  end
+  function w.cm:save_named_value(key, value, context)
+    w.named_values[key] = value
+    w.save_calls[#w.save_calls + 1] = { key = key, value = value, context = context }
+  end
+  function w.cm:load_named_value(key, default, context)
+    w.load_calls[#w.load_calls + 1] = { key = key, default = default, context = context }
+    local v = w.named_values[key]
+    if v == nil then
+      return default
+    end
+    return v
+  end
+  function w.cm:get_local_faction_name(flag)
+    return w.local_faction_key
+  end
+  function w.cm:get_faction(key)
+    if key ~= w.local_faction_key then
+      return nil
+    end
+    local faction = {}
+    function faction:military_force_list()
+      local list = {}
+      function list:num_items()
+        return #w.forces
+      end
+      if opts.item_at then
+        function list:item_at(i)
+          return w.forces[i + 1]
+        end
+      end
+      if not opts.omit_item then
+        function list:item(i)
+          if opts.item_returns_nil then
+            return nil
+          end
+          return w.forces[i + 1]
+        end
+      end
+      return list
+    end
+    return faction
+  end
+
+  w.core = {}
+  function w.core:add_listener(name, event, condition, callback, persistent)
+    w.listeners[#w.listeners + 1] = {
+      name = name,
+      event = event,
+      condition = condition,
+      callback = callback,
+      persistent = persistent,
+    }
+    return "listener_" .. tostring(#w.listeners)
+  end
+
+  w.common = {}
+  w.common.get_localised_string = function(key)
+    return w.loc_strings[key] or key
+  end
+
+  w.cco = function(class, cqi)
+    local obj = {}
+    function obj:Call(method)
+      if method == "Name" then
+        return w.cco_names[cqi]
+      end
+      if method == "PortraitPath" then
+        return w.cco_portraits[cqi]
+      end
+      return nil
+    end
+    return obj
+  end
+
+  w.env = {
+    cm = w.cm,
+    core = w.core,
+    common = w.common,
+    cco = w.cco,
+    find_uicomponent = function()
+      return nil
+    end,
+    UIComponent = function() end,
+    out = function(msg)
+      w.out_msgs[#w.out_msgs + 1] = tostring(msg)
+    end,
+  }
+  return w
+end
+
+local function add_fake_force(w, spec)
+  local mf = {}
+  local armed = spec.armed or false
+  local has_gen = spec.has_general ~= false
+  function mf:has_general()
+    return has_gen
+  end
+  function mf:is_armed_citizenry()
+    return armed
+  end
+  function mf:command_queue_index()
+    return spec.mf_cqi
+  end
+  function mf:unit_list()
+    local ul = {}
+    function ul:num_items()
+      return spec.unit_count or 0
+    end
+    return ul
+  end
+  if spec.unit_capacity ~= nil then
+    function mf:unit_capacity()
+      return spec.unit_capacity
+    end
+  end
+  function mf:strength()
+    return spec.strength or 0
+  end
+  function mf:upkeep()
+    return spec.upkeep or 0
+  end
+  function mf:stance()
+    return spec.stance or "default"
+  end
+  if spec.active_stance ~= nil then
+    function mf:active_stance()
+      return spec.active_stance
+    end
+  end
+
+  local gen = {}
+  function gen:command_queue_index()
+    return spec.char_cqi or 0
+  end
+  if not spec.no_cqi then
+    function gen:cqi()
+      return spec.char_cqi or 0
+    end
+  end
+  function gen:action_points_remaining_percent()
+    return spec.ap_percent or 0
+  end
+  function gen:has_region()
+    return spec.has_region ~= false
+  end
+  local region = {}
+  function region:province_name()
+    return spec.province_key or "reikland"
+  end
+  function gen:region()
+    return region
+  end
+  function gen:get_forename()
+    return spec.forename or "names_fore"
+  end
+  function gen:get_surname()
+    return spec.surname or "names_sur"
+  end
+  function gen:position_x()
+    return spec.pos_x or 1
+  end
+  function gen:position_y()
+    return spec.pos_y or 2
+  end
+  if spec.logical_x ~= nil then
+    function gen:logical_position_x()
+      return spec.logical_x
+    end
+  end
+  if spec.logical_y ~= nil then
+    function gen:logical_position_y()
+      return spec.logical_y
+    end
+  end
+  function gen:display_position_x()
+    return spec.display_x or 3
+  end
+  function gen:display_position_y()
+    return spec.display_y or 4
+  end
+  function mf:general_character()
+    return gen
+  end
+  w.forces[#w.forces + 1] = mf
+  return mf
+end
+
+do
+  local w = make_world({
+    loc_strings = {
+      ["provinces_onscreen_reikland"] = "瑞克领",
+      names_fore = "弗朗茨",
+      names_sur = "皇帝",
+    },
+    cco_names = { ["1010"] = "卡尔·弗兰兹" },
+    cco_portraits = { ["1010"] = "ui/portraits/units/wh3_main_emp_empire/emp_karl_franz_0.png" },
+  })
+  add_fake_force(w, {
+    mf_cqi = 10,
+    char_cqi = 1010,
+    unit_count = 5,
+    unit_capacity = 24,
+    strength = 700,
+    upkeep = 300,
+    ap_percent = 75,
+    province_key = "reikland",
+    pos_x = 1.5,
+    pos_y = 2.5,
+    display_x = 10.5,
+    display_y = 20.5,
+    stance = "march",
+  })
+  add_fake_force(w, { mf_cqi = 11, char_cqi = 1011, armed = true })
+  add_fake_force(w, { mf_cqi = 12, char_cqi = 1012, has_general = false })
+  add_fake_force(w, { mf_cqi = 13, char_cqi = 1013 })
+
+  state.set_env(w.env)
+  state.set_force_provider(nil)
+  state.reset("empire")
+  local list, set = state.get_player_active_forces()
+  eq("engine filter count", #list, 2)
+  local f = list[1]
+  eq("mf_cqi", f.mf_cqi, 10)
+  eq("char_cqi", f.char_cqi, 1010)
+  eq("leader_name from cco", f.leader_name, "卡尔·弗兰兹")
+  eq("portrait_path from cco", f.portrait_path, "ui/portraits/units/wh3_main_emp_empire/emp_karl_franz_0.png")
+  eq("unit_count", f.unit_count, 5)
+  eq("unit_capacity from engine", f.unit_capacity, 24)
+  eq("strength", f.strength, 700)
+  eq("upkeep", f.upkeep, 300)
+  eq("ap_percent", f.ap_percent, 75)
+  eq("province_key", f.province_key, "reikland")
+  eq("province_name localised", f.province_name, "瑞克领")
+  eq("pos_x", f.pos_x, 1.5)
+  eq("pos_y", f.pos_y, 2.5)
+  eq("display_x", f.display_x, 10.5)
+  eq("display_y", f.display_y, 20.5)
+  eq("stance", f.stance, "march")
+  eq("capacity fallback 20", list[2].unit_capacity, 20)
+  eq("portrait missing empty", list[2].portrait_path, "")
+  eq("set_by_cqi contains active", set[10], true)
+  eq("set_by_cqi excludes armed", set[11], nil)
+  eq("set_by_cqi excludes no-general", set[12], nil)
+
+  w.cco_names = {}
+  local list2 = state.get_player_active_forces()
+  eq("leader_name fallback forename+surname", list2[1].leader_name, "弗朗茨 皇帝")
+end
+
+do -- item_at 优先 + active_stance / logical_position 优先
+  local w = make_world({
+    item_at = true,
+    omit_item = true,
+    loc_strings = { ["provinces_onscreen_reikland"] = "瑞克领" },
+  })
+  add_fake_force(w, {
+    mf_cqi = 21,
+    char_cqi = 2021,
+    unit_count = 3,
+    strength = 400,
+    upkeep = 120,
+    ap_percent = 50,
+    province_key = "reikland",
+    pos_x = 1.5,
+    pos_y = 2.5,
+    logical_x = 7.5,
+    logical_y = 8.5,
+    display_x = 10.5,
+    display_y = 20.5,
+    active_stance = "encamp",
+    stance = "march",
+  })
+  add_fake_force(w, {
+    mf_cqi = 22,
+    char_cqi = 2022,
+    unit_count = 1,
+    strength = 100,
+    upkeep = 30,
+    ap_percent = 100,
+    pos_x = 4,
+    pos_y = 5,
+    stance = "march",
+  })
+  state.set_env(w.env)
+  state.set_force_provider(nil)
+  state.reset("empire")
+  local list, set = state.get_player_active_forces()
+  eq("item_at iteration count", #list, 2)
+  local f1 = list[1]
+  eq("item_at first force mf", f1.mf_cqi, 21)
+  eq("active_stance preferred over stance", f1.stance, "encamp")
+  eq("logical_position_x preferred over position_x", f1.pos_x, 7.5)
+  eq("logical_position_y preferred over position_y", f1.pos_y, 8.5)
+  eq("display_x still display_position_x", f1.display_x, 10.5)
+  eq("display_y still display_position_y", f1.display_y, 20.5)
+  eq("set_by_cqi has item_at force", set[21], true)
+  local f2 = list[2]
+  eq("stance fallback when no active_stance", f2.stance, "march")
+  eq("position_x fallback when no logical", f2.pos_x, 4)
+  eq("position_y fallback when no logical", f2.pos_y, 5)
+end
+
+do -- item_at 存在时优先于 item（即使 item 返回数据也不应被覆盖）
+  local w = make_world({ item_at = true })
+  add_fake_force(w, { mf_cqi = 31, char_cqi = 3031, unit_count = 2 })
+  state.set_env(w.env)
+  state.set_force_provider(nil)
+  state.reset("empire")
+  local list = state.get_player_active_forces()
+  eq("item_at and item both present count", #list, 1)
+  eq("item_at and item both present mf", list[1].mf_cqi, 31)
+end
+
+-- =====================================================================
+-- 3. 编组 CRUD、指令、快照与 reconcile
+-- =====================================================================
+section("state mutations & queries")
+
+local live_forces = {}
+
+local function set_live(list)
+  live_forces = {}
+  for i = 1, #list do
+    local spec = list[i]
+    local f = deep_copy(spec)
+    live_forces[#live_forces + 1] = f
+  end
+  return function()
+    local out = {}
+    local set = {}
+    for i = 1, #live_forces do
+      out[i] = deep_copy(live_forces[i])
+      set[out[i].mf_cqi] = true
+    end
+    return out, set
+  end
+end
+
+local function mk_force(mf, name, units, strength, upkeep)
+  return {
+    mf_cqi = mf,
+    char_cqi = mf + 1000,
+    leader_name = name,
+    portrait_path = "ui/portraits/test_" .. tostring(mf) .. ".png",
+    unit_count = units,
+    unit_capacity = 20,
+    strength = strength,
+    upkeep = upkeep,
+    ap_percent = 50,
+    province_key = "prov",
+    province_name = "行省",
+    pos_x = 1,
+    pos_y = 2,
+    display_x = 3,
+    display_y = 4,
+    stance = "default",
+  }
+end
+
+state.set_env({})
+state.set_force_provider(set_live({ mk_force(1042, "卡皇", 10, 1000, 400) }))
+state.reset("empire")
+
+local change_count = 0
+state.set_on_change(function()
+  change_count = change_count + 1
+end)
+
+do -- reset 基线
+  eq("reset legions empty", #state.get_all_legions(), 0)
+  eq("reset by_mf nil", state.get_legion_by_mf(1042), nil)
+  eq("reset effective directive none", state.get_effective_directive(1042).mode, "none")
+end
+
+do -- create_legion
+  local id1 = state.create_legion(nil, nil)
+  eq("create default id", id1, 1)
+  eq("create default name", state.get_legion(1).name, "军团 #1")
+  eq("create default empty leader", state.get_legion(1).leader_mf_cqi, nil)
+  local id2 = state.create_legion("瑞克领第一军团", nil)
+  eq("create explicit id", id2, 2)
+  eq("create explicit name", state.get_legion(2).name, "瑞克领第一军团")
+  local id3 = state.create_legion("", nil)
+  eq("create empty-name default", state.get_legion(3).name, "军团 #3")
+  local id4 = state.create_legion("初始军团", 1042)
+  eq("create initial leader id", id4, 4)
+  eq("create initial leader", state.get_legion(4).leader_mf_cqi, 1042)
+  eq("create initial members count", #state.get_legion(4).members, 1)
+  eq("create initial by_mf", state.get_legion_by_mf(1042), 4)
+  eq("create returns copied members", state.get_legion(4).members[1], 1042)
+  check("on_change fired", change_count == 4, change_count)
+end
+
+do -- add/remove 与跨团互斥
+  eq("add_member moves from old legion", state.add_member(1, 1042), true)
+  eq("target gets leader", state.get_legion(1).leader_mf_cqi, 1042)
+  eq("target members count", #state.get_legion(1).members, 1)
+  eq("old legion emptied", #state.get_legion(4).members, 0)
+  eq("old legion leader cleared", state.get_legion(4).leader_mf_cqi, nil)
+  eq("index moved", state.get_legion_by_mf(1042), 1)
+
+  eq("add second member", state.add_member(1, 1088), true)
+  eq("leader unchanged", state.get_legion(1).leader_mf_cqi, 1042)
+  eq("members order", state.get_legion(1).members[2], 1088)
+
+  eq("add to other legion moves atomically", state.add_member(2, 1088), true)
+  eq("legion2 auto leader", state.get_legion(2).leader_mf_cqi, 1088)
+  eq("legion1 member removed", #state.get_legion(1).members, 1)
+  eq("legion1 leader intact", state.get_legion(1).leader_mf_cqi, 1042)
+  eq("index for 1088", state.get_legion_by_mf(1088), 2)
+
+  eq("duplicate add returns false", state.add_member(2, 1088), false)
+  eq("add to missing legion false", state.add_member(99, 1042), false)
+
+  eq("move leader out promotes next", state.add_member(2, 1042), true)
+  eq("legion2 keeps leader 1088", state.get_legion(2).leader_mf_cqi, 1088)
+  eq("legion2 members order", state.get_legion(2).members[1], 1088)
+  eq("legion1 emptied by leader move", #state.get_legion(1).members, 0)
+  eq("legion1 leader nil", state.get_legion(1).leader_mf_cqi, nil)
+
+  eq("remove leader promotes next", state.remove_member(2, 1088), true)
+  eq("promoted leader 1042", state.get_legion(2).leader_mf_cqi, 1042)
+  eq("remaining members 1", #state.get_legion(2).members, 1)
+  eq("removed index nil", state.get_legion_by_mf(1088), nil)
+  eq("remove missing member false", state.remove_member(2, 9999), false)
+  eq("remove from missing legion false", state.remove_member(99, 1042), false)
+end
+
+do -- set_leader 与 set_force_directive / set_legion_directive
+  state.reset("empire")
+  state.set_force_provider(set_live({ mk_force(2001, "A", 1, 1, 1) }))
+  local lid = state.create_legion("指令团", 2001)
+  state.add_member(lid, 2002)
+  state.add_member(lid, 2003)
+
+  eq("follow rejection non-member", state.set_force_directive(7000, { mode = "follow" }), false)
+  eq("follow rejected for leader", state.set_force_directive(2001, { mode = "follow" }), false)
+  eq("follow accepted for member", state.set_force_directive(2002, { mode = "follow" }), true)
+  eq("effective follow for member", state.get_effective_directive(2002).mode, "follow")
+  eq("leader follow still none", state.get_effective_directive(2001).mode, "none")
+
+  local fetched = state.get_effective_directive(2002)
+  fetched.mode = "attack"
+  fetched.target_id = 12345
+  eq("effective directive returns copy", state.get_effective_directive(2002).mode, "follow")
+
+  eq("set_leader non-member false", state.set_leader(lid, 5555), false)
+  eq("set_leader ok", state.set_leader(lid, 2002), true)
+  eq("set_leader reorders members[1]", state.get_legion(lid).members[1], 2002)
+  eq("set_leader member count intact", #state.get_legion(lid).members, 3)
+  eq("set_leader clears own follow", state.get_effective_directive(2002).mode, "none")
+  eq("old leader remains member", state.get_legion(lid).members[2], 2001)
+
+  eq("set_force_directive invalid mode -> none", state.set_force_directive(2001, { mode = "bogus" }), true)
+  eq("invalid mode treated as none", state.get_effective_directive(2001).mode, "none")
+
+  eq("set follow for 2001", state.set_force_directive(2001, { mode = "follow" }), true)
+  eq("set_legion_directive ok", state.set_legion_directive(lid, { mode = "garrison", province_key = "reikland" }), true)
+  local leg = state.get_legion(lid)
+  eq("legion directive mode", leg.directive.mode, "garrison")
+  eq("legion directive province", leg.directive.province_key, "reikland")
+  eq("legion directive cleared force overrides", state.get_effective_directive(2001).mode, "garrison")
+
+  eq("set force attack override", state.set_force_directive(2001, { mode = "attack", target_kind = "region", target_id = 77 }), true)
+  local eff = state.get_effective_directive(2001)
+  eq("force override wins", eff.mode, "attack")
+  eq("force override target kind", eff.target_kind, "region")
+  eq("force override target id", eff.target_id, 77)
+  eq("legion directive intact", state.get_legion(lid).directive.mode, "garrison")
+
+  eq("clear force override with none", state.set_force_directive(2001, { mode = "none" }), true)
+  eq("effective falls back to legion", state.get_effective_directive(2001).mode, "garrison")
+  eq("legion directive nonexistent false", state.set_legion_directive(999, { mode = "none" }), false)
+end
+
+do -- rename / delete
+  state.reset("empire")
+  local lid = state.create_legion("旧名", 3001)
+  state.add_member(lid, 3002)
+  state.set_force_directive(3002, { mode = "follow" })
+  state.set_force_directive(3002, { mode = "follow" })
+  eq("rename ok", state.rename_legion(lid, "新名"), true)
+  eq("rename applied", state.get_legion(lid).name, "新名")
+  eq("rename empty false", state.rename_legion(lid, ""), false)
+  eq("rename missing false", state.rename_legion(999, "x"), false)
+
+  state.set_force_directive(3002, { mode = "follow" })
+  eq("delete ok", state.delete_legion(lid), true)
+  eq("delete removes legion", state.get_legion(lid), nil)
+  eq("delete releases members", state.get_legion_by_mf(3001), nil)
+  eq("delete releases member2", state.get_legion_by_mf(3002), nil)
+  eq("delete clears follow directive", state.get_effective_directive(3002).mode, "none")
+  eq("delete follow now rejected", state.set_force_directive(3002, { mode = "follow" }), false)
+  eq("delete missing false", state.delete_legion(lid), false)
+  eq("delete updates order", #state.get_all_legions(), 0)
+end
+
+do -- reconcile 与 snapshot
+  state.reset("empire")
+  local all_specs = {
+    mk_force(501, "主将甲", 10, 1000, 300),
+    mk_force(502, "副将乙", 5, 600, 150),
+    mk_force(503, "副将丙", 4, 400, 100),
+    mk_force(999, "临时将", 2, 100, 50),
+    mk_force(504, "散将丁", 3, 200, 80),
+  }
+  local function filter_live(removed)
+    local cur = {}
+    for i = 1, #all_specs do
+      if not removed[all_specs[i].mf_cqi] then
+        cur[#cur + 1] = all_specs[i]
+      end
+    end
+    state.set_force_provider(set_live(cur))
+  end
+  filter_live({})
+  local lidA = state.create_legion("甲团", 501)
+  state.add_member(lidA, 502)
+  state.add_member(lidA, 503)
+  local lidB = state.create_legion("乙团", 999)
+
+  -- 先设定：军团攻击指令（目标为不存在/将死亡军队），成员各自独立指令
+  state.set_legion_directive(lidA, { mode = "attack", target_kind = "force", target_id = 8888 })
+  state.set_force_directive(502, { mode = "follow" })
+  state.set_force_directive(503, { mode = "attack", target_kind = "region", target_id = "r1" })
+  state.set_force_directive(504, { mode = "attack", target_kind = "force", target_id = 501 })
+
+  filter_live({ [501] = true, [999] = true, [504] = true })
+
+  local changed, snap = state.reconcile()
+  eq("reconcile returns changed=true", changed, true)
+  local la = state.get_legion(lidA)
+  local lb = state.get_legion(lidB)
+  eq("dead leader removed", la.members[1], 502)
+  eq("dead member removed", #la.members, 2)
+  eq("new leader promoted", la.leader_mf_cqi, 502)
+  eq("new leader follow cleared", state.get_effective_directive(502).mode, "attack")
+  eq("dead leader force directive removed", state.get_effective_directive(501).mode, "none")
+  eq("dead non-member directive removed", state.get_effective_directive(504).mode, "none")
+  eq("dead-target legion directive preserved kind", la.directive.target_kind, "force")
+  eq("dead-target legion directive preserved id", la.directive.target_id, 8888)
+  eq("member attack override preserved", state.get_effective_directive(503).mode, "attack")
+  eq("empty legion leader nil", lb.leader_mf_cqi, nil)
+  eq("empty legion members empty", #lb.members, 0)
+
+  eq("snapshot legions count", #snap.legions, 2)
+  local sla = snap.legions[1]
+  eq("snapshot legion id order", sla.id, lidA)
+  eq("snapshot legion name", sla.name, "甲团")
+  eq("snapshot leader name", sla.leader_name, "副将乙")
+  eq("snapshot force_count", sla.force_count, 2)
+  eq("snapshot total_unit_count", sla.total_unit_count, 9)
+  eq("snapshot total_strength", sla.total_strength, 1000)
+  eq("snapshot total_upkeep", sla.total_upkeep, 250)
+  eq("snapshot members[1] mf", sla.members[1].mf_cqi, 502)
+  eq("snapshot member portrait path", sla.members[1].portrait_path, "ui/portraits/test_502.png")
+  eq("snapshot member unit capacity", sla.members[1].unit_capacity, 20)
+  eq("snapshot member effective directive attack (legion)", sla.members[1].effective_directive.mode, "attack")
+  eq("snapshot member2 effective directive attack (override)", sla.members[2].effective_directive.mode, "attack")
+  eq("snapshot member2 effective target", sla.members[2].effective_directive.target_id, "r1")
+  eq("snapshot empty legion leader nil", snap.legions[2].leader, nil)
+  eq("snapshot empty legion force_count", snap.legions[2].force_count, 0)
+  eq("snapshot unassigned count", #snap.unassigned, 0)
+
+  -- 幂等
+  local changed2 = state.reconcile()
+  eq("reconcile idempotent changed=false", changed2, false)
+
+  -- 加入一个散列活跃军队
+  filter_live({ [501] = true, [999] = true })
+  local changed3, snap3 = state.reconcile()
+  eq("reconcile new unassigned force store unchanged", changed3, false)
+  eq("unassigned count 1", #snap3.unassigned, 1)
+  eq("unassigned mf", snap3.unassigned[1].mf_cqi, 504)
+  eq("unassigned effective directive none", snap3.unassigned[1].effective_directive.mode, "none")
+  eq("unassigned legion_id nil", snap3.unassigned[1].legion_id, nil)
+
+  -- 不重不漏：活跃军队 = 军团成员 + 散列
+  local seen = {}
+  local total = 0
+  for i = 1, #snap3.legions do
+    for j = 1, #snap3.legions[i].members do
+      local m = snap3.legions[i].members[j].mf_cqi
+      check("no duplicate force " .. m, seen[m] == nil)
+      seen[m] = true
+      total = total + 1
+    end
+  end
+  for i = 1, #snap3.unassigned do
+    local m = snap3.unassigned[i].mf_cqi
+    check("no duplicate unassigned " .. m, seen[m] == nil)
+    seen[m] = true
+    total = total + 1
+  end
+  eq("all active forces accounted once", total, 3)
+  check("snapshot has 502", seen[502] == true)
+  check("snapshot has 503", seen[503] == true)
+  check("snapshot has 504", seen[504] == true)
+
+  -- get_ui_snapshot 只读实时
+  local ui_snap = state.get_ui_snapshot()
+  eq("get_ui_snapshot legions", #ui_snap.legions, 2)
+  eq("get_ui_snapshot unassigned", #ui_snap.unassigned, 1)
+  eq("get_ui_snapshot does not mutate store", #state.get_legion(lidA).members, 2)
+end
+
+-- =====================================================================
+-- 4. 序列化 / 反序列化 往返与容错
+-- =====================================================================
+section("state serialize/deserialize")
+
+do
+  state.reset("empire")
+  state.set_force_provider(set_live({
+    mk_force(501, "主将", 10, 1000, 300),
+    mk_force(502, "副将", 5, 600, 150),
+    mk_force(503, "散将", 4, 400, 100),
+  }))
+  local lid1 = state.create_legion("瑞克领第一军团", 501)
+  state.add_member(lid1, 502)
+  state.set_legion_directive(lid1, { mode = "garrison", province_key = "reikland" })
+  state.set_force_directive(502, { mode = "follow" })
+  local lid2 = state.create_legion("第二军团", nil)
+  state.set_legion_directive(lid2, { mode = "attack", target_kind = "region", target_id = 42 })
+  state.set_force_directive(503, { mode = "attack", target_kind = "force", target_id = 501 })
+
+  local saved = state.serialize()
+  check("serialize is string", type(saved) == "string")
+  check("serialize contains chinese name", saved:match('"瑞克领第一军团"') ~= nil)
+  check("serialize contains faction_key", saved:match('"faction_key":"empire"') ~= nil)
+
+  state.reset("other")
+  eq("state cleared before load", #state.get_all_legions(), 0)
+
+  local ok = state.deserialize(saved)
+  eq("deserialize returns true", ok, true)
+  local all = state.get_all_legions()
+  eq("restored legion order count", #all, 2)
+  eq("restored legion1 id", all[1].id, 1)
+  eq("restored legion1 chinese name", all[1].name, "瑞克领第一军团")
+  eq("restored legion2 id", all[2].id, 2)
+  eq("restored legion2 name", all[2].name, "第二军团")
+  eq("restored leader", all[1].leader_mf_cqi, 501)
+  eq("restored members count", #all[1].members, 2)
+  eq("restored members int", all[1].members[2], 502)
+  eq("restored directive mode", all[1].directive.mode, "garrison")
+  eq("restored directive province", all[1].directive.province_key, "reikland")
+  eq("restored attack target id int", all[2].directive.target_id, 42)
+  eq("restored index by_mf 501 int key", state.get_legion_by_mf(501), 1)
+  eq("restored index by_mf 502 int key", state.get_legion_by_mf(502), 1)
+  eq("restored force directive follow int key", state.get_effective_directive(502).mode, "follow")
+  eq("restored force directive attack int key", state.get_effective_directive(503).mode, "attack")
+  eq("restored force directive target id", state.get_effective_directive(503).target_id, 501)
+  eq("restored faction key", state.get_ui_snapshot().faction_key, "empire")
+  eq("roundtrip serialize stable", state.serialize(), saved)
+
+  local next_id = state.create_legion("继续编号", nil)
+  eq("next_legion_id restored", next_id, 3)
+end
+
+do -- 损坏与非法输入安全回退
+  local bad_inputs = {
+    "",
+    "{bad json",
+    "123",
+    "[]",
+    "null",
+    '"string"',
+  }
+  for i = 1, #bad_inputs do
+    state.reset("empire")
+    state.create_legion("存在感", 1)
+    local ok = state.deserialize(bad_inputs[i])
+    eq("deserialize bad input " .. i .. " false", ok, false)
+    eq("deserialize bad input " .. i .. " empty", #state.get_all_legions(), 0)
+    eq("deserialize bad input " .. i .. " faction cleared", state.get_ui_snapshot().faction_key, "")
+  end
+  local ok_non_string = state.deserialize({})
+  eq("deserialize table input false", ok_non_string, false)
+end
+
+do -- 脏数据清洗
+  local dirty = [[
+  {
+    "version": "x",
+    "faction_key": 123,
+    "next_legion_id": 1,
+    "legion_order": ["5", "bad", "999"],
+    "legions": {
+      "5": {
+        "id": 5,
+        "name": 123,
+        "leader_mf_cqi": 999,
+        "members": {"1": "12", "2": 12, "3": "bad"},
+        "directive": {"mode": "bogus"}
+      }
+    },
+    "force_directives": {
+      "12": {"mode": "follow"},
+      "bad": {"mode": "attack"}
+    }
+  }
+  ]]
+  state.reset("x")
+  local ok = state.deserialize(dirty)
+  eq("dirty deserialize true", ok, true)
+  local l = state.get_legion(5)
+  check("dirty legion exists", l ~= nil)
+  eq("dirty name default", l.name, "军团 #5")
+  eq("dirty members deduped/valid", #l.members, 1)
+  eq("dirty member int", l.members[1], 12)
+  eq("dirty leader fallback to member", l.leader_mf_cqi, 12)
+  eq("dirty directive mode fallback", l.directive.mode, "none")
+  eq("dirty order keeps valid only", #state.get_all_legions(), 1)
+  eq("dirty follow rejected for leader", state.get_effective_directive(12).mode, "none")
+  local next_id = state.create_legion(nil, nil)
+  eq("dirty next id >= max+1", next_id, 6)
+end
+
+-- =====================================================================
+-- 5. 入口脚本 legion_manager.lua（沙盒 mock）
+-- =====================================================================
+section("entry script legion_manager.lua")
+
+local function make_sandbox_env(w)
+  local e = {}
+  for k, v in pairs(w.env) do
+    e[k] = v
+  end
+  e._G = e
+  setmetatable(e, { __index = _G })
+  return e
+end
+
+local function load_sandbox(path, env)
+  if setfenv ~= nil then
+    local fn, err = loadfile(path)
+    if not fn then
+      error(err)
+    end
+    setfenv(fn, env)
+    return fn
+  end
+  local fn, err = loadfile(path, "t", env)
+  if not fn then
+    error(err)
+  end
+  return fn
+end
+
+local function make_fake_ui()
+  local ui = {
+    state_changed_calls = 0,
+    last_snapshot = nil,
+    env = nil,
+    env_set = false,
+    init_called = false,
+    init_state = nil,
+  }
+  function ui.set_env(e)
+    ui.env = e
+    ui.env_set = true
+  end
+  function ui.init(state_module)
+    ui.init_called = true
+    ui.init_state = state_module
+  end
+  function ui.on_state_changed(snapshot)
+    ui.state_changed_calls = ui.state_changed_calls + 1
+    ui.last_snapshot = snapshot
+  end
+  return ui
+end
+
+local entry_path = root .. "/src/script/campaign/mod/legion_manager.lua"
+local saved_payload = nil
+
+do -- 首次启动：无存档，初始化空状态 + 单监听注册
+  package.loaded["script/legion_manager/state"] = nil
+  package.loaded["script.legion_manager.state"] = nil
+  package.loaded["script/legion_manager/ui"] = nil
+  package.loaded["script.legion_manager.ui"] = nil
+  local fake_ui = make_fake_ui()
+  package.preload["script/legion_manager/ui"] = function()
+    return fake_ui
+  end
+  package.preload["script.legion_manager.ui"] = function()
+    return fake_ui
+  end
+
+  local w = make_world({ cco_names = { ["1101"] = "卡尔·弗兰兹" } })
+  add_fake_force(w, { mf_cqi = 1001, char_cqi = 1101, unit_count = 5, strength = 700, upkeep = 300, ap_percent = 75 })
+  local env = make_sandbox_env(w)
+  local chunk = load_sandbox(entry_path, env)
+  local ok, err = pcall(chunk)
+  check("entry top-level loads", ok, err)
+
+  eq("saving callback registered at load", #w.saving_cbs, 1)
+  eq("loading callback registered at load", #w.loading_cbs, 1)
+  eq("first tick callback registered", #w.first_tick_cbs, 1)
+  eq("no listener registered before first tick", #w.listeners, 0)
+  eq("loading callback not fired yet", #w.load_calls, 0)
+
+  local load_ctx = { tag = "load" }
+  w.loading_cbs[1](load_ctx)
+  eq("loading callback loads key", w.load_calls[1].key, "legion_manager_json")
+  eq("loading callback default is empty string", w.load_calls[1].default, "")
+  eq("loading callback passes context", w.load_calls[1].context, load_ctx)
+
+  local ok_tick, tick_err = pcall(w.first_tick_cbs[1])
+  check("first tick runs", ok_tick, tick_err)
+
+  local lm = env.LEGION_MANAGER
+  check("_G.LEGION_MANAGER exposed", type(lm) == "table" and type(lm.state) == "table" and lm.ui == fake_ui)
+  check("ui.set_env called", fake_ui.env_set == true)
+  check("ui.init called", fake_ui.init_called == true)
+  check("ui.init received state module", fake_ui.init_state == lm.state)
+  check("ui notified after init reconcile", fake_ui.state_changed_calls >= 1)
+  eq("initial state faction key", lm.state.get_ui_snapshot().faction_key, "empire")
+  eq("initial snapshot unassigned 1", #fake_ui.last_snapshot.unassigned, 1)
+  eq("initial snapshot leader name", fake_ui.last_snapshot.unassigned[1].leader_name, "卡尔·弗兰兹")
+  eq("initial state legions empty", #lm.state.get_all_legions(), 0)
+
+  eq("permanent listener count is 1", #w.listeners, 1)
+  local lis = w.listeners[1]
+  eq("listener event FactionTurnStart", lis.event, "FactionTurnStart")
+  eq("listener persistent true", lis.persistent, true)
+  eq("listener name", lis.name, "legion_manager_faction_turn_start")
+  local ctx_human = {
+    faction = function()
+      return {
+        is_human = function()
+          return true
+        end,
+      }
+    end,
+  }
+  local ctx_ai = {
+    faction = function()
+      return {
+        is_human = function()
+          return false
+        end,
+      }
+    end,
+  }
+  eq("condition accepts human faction", lis.condition(ctx_human), true)
+  eq("condition rejects ai faction", lis.condition(ctx_ai), false)
+
+  -- 编组触发 on_change -> UI 刷新
+  local before_calls = fake_ui.state_changed_calls
+  local lid = lm.state.create_legion("测试军团", 1001)
+  eq("entry on_change notifies ui", fake_ui.state_changed_calls, before_calls + 1)
+  eq("ui last snapshot legion name", fake_ui.last_snapshot.legions[1].name, "测试军团")
+  eq("ui last snapshot force_count", fake_ui.last_snapshot.legions[1].force_count, 1)
+  eq("ui last snapshot leader_name", fake_ui.last_snapshot.legions[1].leader_name, "卡尔·弗兰兹")
+
+  -- 存档回调写出 JSON
+  local save_ctx = { tag = "save" }
+  w.saving_cbs[1](save_ctx)
+  eq("save callback key", w.save_calls[1].key, "legion_manager_json")
+  eq("save callback passes context", w.save_calls[1].context, save_ctx)
+  local payload = w.save_calls[1].value
+  check("save callback value string", type(payload) == "string" and #payload > 0)
+  check("saved payload contains legion name", payload:match('"测试军团"') ~= nil, payload)
+  check("saved payload contains faction", payload:match('"faction_key":"empire"') ~= nil, payload)
+  saved_payload = payload
+end
+
+do -- 读档启动 + 玩家回合开始监听触发 reconcile/UI 刷新
+  package.loaded["script/legion_manager/state"] = nil
+  package.loaded["script.legion_manager.state"] = nil
+  package.loaded["script/legion_manager/ui"] = nil
+  package.loaded["script.legion_manager.ui"] = nil
+  local fake_ui = make_fake_ui()
+  package.preload["script/legion_manager/ui"] = function()
+    return fake_ui
+  end
+  package.preload["script.legion_manager.ui"] = function()
+    return fake_ui
+  end
+
+  local w = make_world({
+    cco_names = { ["1101"] = "卡尔·弗兰兹" },
+    named_values = { legion_manager_json = saved_payload },
+  })
+  add_fake_force(w, { mf_cqi = 1001, char_cqi = 1101, unit_count = 5, strength = 700, upkeep = 300, ap_percent = 75 })
+  local env = make_sandbox_env(w)
+  local chunk = load_sandbox(entry_path, env)
+  check("entry2 top-level loads", pcall(chunk))
+
+  w.loading_cbs[1]({ tag = "load2" })
+  w.first_tick_cbs[1]()
+
+  local lm = env.LEGION_MANAGER
+  local state2 = lm.state
+  eq("deserialized legion restored", #state2.get_all_legions(), 1)
+  eq("deserialized legion name", state2.get_legion(1).name, "测试军团")
+  eq("deserialized index restored", state2.get_legion_by_mf(1001), 1)
+  eq("deserialized snapshot name", fake_ui.last_snapshot.legions[1].name, "测试军团")
+  eq("entry2 single listener", #w.listeners, 1)
+
+  -- 队伍被消灭后触发 FactionTurnStart
+  table.remove(w.forces, 1)
+  local calls_before = fake_ui.state_changed_calls
+  w.listeners[1].callback({})
+  eq("turn start notifies ui", fake_ui.state_changed_calls, calls_before + 1)
+  eq("turn start reconciles dead member", #state2.get_legion(1).members, 0)
+  eq("turn start clears leader", state2.get_legion(1).leader_mf_cqi, nil)
+  eq("turn start clears index", state2.get_legion_by_mf(1001), nil)
+  eq("turn start snapshot updated", fake_ui.last_snapshot.legions[1].force_count, 0)
+  check("no entry errors logged", #w.out_msgs == 0, table.concat(w.out_msgs, "; "))
+end
+
+print(string.format("SUMMARY: %d passed, %d failed", passed, failed))
+return failed

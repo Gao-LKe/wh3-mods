@@ -1,0 +1,62 @@
+<?xml version="1.0"?>
+<layout
+	version="142"
+	comment=""
+	precache_condition="">
+	<hierarchy>
+		<root this="7B91AF4D-0B8D-4B8E-8C2B-0B5585D8135A">
+			<better_recruit_filter_bar this="4D3C2B1A-9E8F-4A7B-A6C5-123456789ABC"/>
+		</root>
+	</hierarchy>
+	<components>
+		<root
+			this="7B91AF4D-0B8D-4B8E-8C2B-0B5585D8135A"
+			id="root"
+			tooltipslocalised="true"
+			uniqueguid="7B91AF4D-0B8D-4B8E-8C2B-0B5585D8135A"
+			currentstate="6A5B4C3D-2E1F-4D9C-8B7A-0F1E2D3C4B5A"
+			defaultstate="6A5B4C3D-2E1F-4D9C-8B7A-0F1E2D3C4B5A">
+			<states>
+				<default
+					this="6A5B4C3D-2E1F-4D9C-8B7A-0F1E2D3C4B5A"
+					name="default"
+					width="660"
+					height="48"
+					interactive="true"
+					uniqueguid="6A5B4C3D-2E1F-4D9C-8B7A-0F1E2D3C4B5A"/>
+			</states>
+		</root>
+		<better_recruit_filter_bar
+			this="4D3C2B1A-9E8F-4A7B-A6C5-123456789ABC"
+			id="better_recruit_filter_bar"
+			docking="Bottom Center"
+			component_anchor_point="0.50,0.50"
+			tooltipslocalised="true"
+			uniqueguid="4D3C2B1A-9E8F-4A7B-A6C5-123456789ABC"
+			currentstate="1A2B3C4D-5E6F-4789-ABCD-234567890123"
+			defaultstate="1A2B3C4D-5E6F-4789-ABCD-234567890123">
+			<callbackwithcontextlist>
+				<callback_with_context callback_id="List"/>
+			</callbackwithcontextlist>
+			<states>
+				<default
+					this="1A2B3C4D-5E6F-4789-ABCD-234567890123"
+					name="default"
+					width="660"
+					height="48"
+					interactive="true"
+					uniqueguid="1A2B3C4D-5E6F-4789-ABCD-234567890123"/>
+			</states>
+			<LayoutEngine
+				type="List"
+				spacing="0.00,0.00"
+				itemsperrow="12"
+				sizetocontent="true"
+				horizontal_alignment="Center">
+				<columnwidths>
+					<column width="660"/>
+				</columnwidths>
+			</LayoutEngine>
+		</better_recruit_filter_bar>
+	</components>
+</layout>

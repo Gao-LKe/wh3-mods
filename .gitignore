@@ -1,0 +1,16 @@
+# Logs & temporary debug outputs
+*.log
+*_debug.txt
+loadfast_cache_*.bin
+
+# Python cache
+__pycache__/
+*.py[cod]
+.venv/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+*.bak

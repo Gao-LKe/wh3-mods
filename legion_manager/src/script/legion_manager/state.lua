@@ -1,0 +1,1110 @@
+-- 军团管理 状态核心（Single Source of Truth + Single Writer）
+-- 运行时主存 store + 反向索引 mf_to_legion；所有写操作均通过本模块 Mutation API 完成。
+-- 本模块由入口脚本 require 加载，不依赖全局对象，环境由 set_env(env) 注入。
+
+-- 多路径安全加载 json 模块（兼容 WH3 各运行环境与测试）
+local function load_json_module()
+  local names = {
+    "script.legion_manager.json",
+    "script/legion_manager/json",
+    "legion_manager.json",
+  }
+  if type(require) == "function" then
+    for i = 1, #names do
+      local ok, mod = pcall(require, names[i])
+      if ok and type(mod) == "table" then
+        return mod
+      end
+    end
+  end
+  local ok_file, chunk = pcall(loadfile, "script/legion_manager/json.lua")
+  if ok_file and type(chunk) == "function" then
+    local ok_run, mod = pcall(chunk)
+    if ok_run and type(mod) == "table" then
+      return mod
+    end
+  end
+  return nil
+end
+
+local json = load_json_module()
+
+local M = {}
+
+local env = {}
+local on_change_cb = nil
+local injected_force_provider = nil
+local last_snapshot = nil
+
+local function new_directive(mode, province_key, target_kind, target_id)
+  return {
+    mode = mode or "none",
+    province_key = province_key,
+    target_kind = target_kind,
+    target_id = target_id,
+  }
+end
+
+local function empty_directive()
+  return new_directive("none")
+end
+
+local function copy_directive(d)
+  if type(d) ~= "table" then
+    return empty_directive()
+  end
+  return new_directive(d.mode or "none", d.province_key, d.target_kind, d.target_id)
+end
+
+local function array_copy(arr)
+  local out = {}
+  if type(arr) == "table" then
+    for i = 1, #arr do
+      out[i] = arr[i]
+    end
+  end
+  return out
+end
+
+local function new_empty_store(faction_key)
+  return {
+    version = 1,
+    faction_key = faction_key or "",
+    next_legion_id = 1,
+    legion_order = {},
+    legions = {},
+    force_directives = {},
+  }
+end
+
+local store = new_empty_store("")
+local mf_to_legion = {}
+
+local function notify_change()
+  if type(on_change_cb) == "function" then
+    pcall(on_change_cb)
+  end
+end
+
+local function to_int(v)
+  if type(v) == "number" then
+    if v == math.floor(v) then
+      return v
+    end
+    return nil
+  elseif type(v) == "string" then
+    local n = tonumber(v)
+    if n ~= nil and n == math.floor(n) then
+      return n
+    end
+  end
+  return nil
+end
+
+local function find_member_index(members, mf)
+  for i = 1, #members do
+    if members[i] == mf then
+      return i
+    end
+  end
+  return nil
+end
+
+local function get_legion_raw(id)
+  local lid = to_int(id)
+  if lid == nil then
+    return nil
+  end
+  return store.legions[lid]
+end
+
+-- 移除成员后维护主帅与索引（不负责 notify）
+local function remove_member_internal(legion, mf)
+  local idx = find_member_index(legion.members, mf)
+  if idx == nil then
+    return false
+  end
+  table.remove(legion.members, idx)
+  if mf_to_legion[mf] == legion.id then
+    mf_to_legion[mf] = nil
+  end
+  local fd = store.force_directives[mf]
+  if fd ~= nil and fd.mode == "follow" then
+    store.force_directives[mf] = nil
+  end
+  if legion.leader_mf_cqi == nil or find_member_index(legion.members, legion.leader_mf_cqi) == nil then
+    local new_leader = legion.members[1]
+    legion.leader_mf_cqi = new_leader
+    if new_leader ~= nil then
+      local nfd = store.force_directives[new_leader]
+      if nfd ~= nil and nfd.mode == "follow" then
+        store.force_directives[new_leader] = nil
+      end
+    end
+  end
+  return true
+end
+
+local VALID_LEGION_MODES = { none = true, garrison = true, attack = true }
+local VALID_FORCE_MODES = { none = true, follow = true, attack = true }
+
+local function normalize_legion_directive(d)
+  if type(d) ~= "table" then
+    return empty_directive()
+  end
+  local mode = d.mode
+  if type(mode) ~= "string" or not VALID_LEGION_MODES[mode] then
+    mode = "none"
+  end
+  if mode == "none" then
+    return empty_directive()
+  elseif mode == "garrison" then
+    return new_directive("garrison", d.province_key, nil, nil)
+  end
+  return new_directive("attack", nil, d.target_kind, d.target_id)
+end
+
+local function normalize_force_directive(d)
+  if type(d) ~= "table" then
+    return empty_directive()
+  end
+  local mode = d.mode
+  if type(mode) ~= "string" or not VALID_FORCE_MODES[mode] then
+    mode = "none"
+  end
+  if mode == "none" then
+    return empty_directive()
+  elseif mode == "follow" then
+    return new_directive("follow", nil, nil, nil)
+  end
+  return new_directive("attack", nil, d.target_kind, d.target_id)
+end
+
+local function rebuild_index_from_legions()
+  local index = {}
+  for id, legion in pairs(store.legions) do
+    for _, mf in ipairs(legion.members) do
+      if index[mf] == nil then
+        index[mf] = id
+      end
+    end
+  end
+  mf_to_legion = index
+  return index
+end
+
+-- ---------------- 环境与配置 ----------------
+
+function M.set_env(new_env)
+  env = new_env or {}
+end
+
+function M.set_on_change(cb)
+  on_change_cb = cb
+end
+
+function M.set_force_provider(fn)
+  injected_force_provider = fn
+end
+
+function M.reset(faction_key)
+  store = new_empty_store(type(faction_key) == "string" and faction_key or "")
+  mf_to_legion = {}
+  last_snapshot = nil
+  notify_change()
+end
+
+-- ---------------- 序列化 ----------------
+
+local function copy_directive_map(src_map)
+  local out = {}
+  if type(src_map) == "table" then
+    for k, d in pairs(src_map) do
+      out[k] = copy_directive(d)
+    end
+  end
+  return out
+end
+
+function M.serialize()
+  if json == nil then
+    return ""
+  end
+  local legions_out = {}
+  for id, legion in pairs(store.legions) do
+    legions_out[id] = {
+      id = legion.id,
+      name = legion.name,
+      leader_mf_cqi = legion.leader_mf_cqi,
+      members = array_copy(legion.members),
+      directive = copy_directive(legion.directive),
+    }
+  end
+  local doc = {
+    version = store.version,
+    faction_key = store.faction_key,
+    next_legion_id = store.next_legion_id,
+    legion_order = array_copy(store.legion_order),
+    legions = legions_out,
+    force_directives = copy_directive_map(store.force_directives),
+  }
+  return json.encode(doc)
+end
+
+function M.deserialize(json_str)
+  if json == nil or type(json_str) ~= "string" or json_str == "" then
+    store = new_empty_store("")
+    mf_to_legion = {}
+    last_snapshot = nil
+    return false
+  end
+  local ok_parse, data = pcall(function()
+    local decoded = json.decode(json_str)
+    if type(decoded) ~= "table" or next(decoded) == nil or decoded[1] ~= nil then
+      error("decoded value is not an object")
+    end
+    return decoded
+  end)
+  if not ok_parse or type(data) ~= "table" then
+    store = new_empty_store("")
+    mf_to_legion = {}
+    last_snapshot = nil
+    return false
+  end
+
+  local new_store = new_empty_store("")
+  new_store.version = to_int(data.version) or 1
+  if type(data.faction_key) == "string" then
+    new_store.faction_key = data.faction_key
+  end
+
+  local max_id = 0
+  if type(data.legions) == "table" then
+    for k, raw in pairs(data.legions) do
+      if type(raw) == "table" then
+        local id = to_int(raw.id) or to_int(k)
+        if id ~= nil and id > 0 and new_store.legions[id] == nil then
+          local name = raw.name
+          if type(name) ~= "string" or name == "" then
+            name = "军团 #" .. string.format("%.0f", id)
+          end
+          local members = {}
+          local seen_member = {}
+          if type(raw.members) == "table" then
+            local entries = {}
+            for mk, mv in pairs(raw.members) do
+              local m = to_int(mv)
+              if m ~= nil then
+                entries[#entries + 1] = { key = to_int(mk) or 0, val = m }
+              end
+            end
+            table.sort(entries, function(a, b)
+              return a.key < b.key
+            end)
+            for _, e in ipairs(entries) do
+              if not seen_member[e.val] then
+                seen_member[e.val] = true
+                members[#members + 1] = e.val
+              end
+            end
+          end
+          local leader = to_int(raw.leader_mf_cqi)
+          if leader == nil or not seen_member[leader] then
+            leader = members[1]
+          end
+          new_store.legions[id] = {
+            id = id,
+            name = name,
+            leader_mf_cqi = leader,
+            members = members,
+            directive = normalize_legion_directive(raw.directive),
+          }
+          if id > max_id then
+            max_id = id
+          end
+        end
+      end
+    end
+  end
+
+  -- legion_order：保留合法项并补齐遗漏军团
+  local order = {}
+  local in_order = {}
+  if type(data.legion_order) == "table" then
+    local entries = {}
+    for ok_key, ov in pairs(data.legion_order) do
+      local id = to_int(ov)
+      if id ~= nil then
+        entries[#entries + 1] = { key = to_int(ok_key) or 0, val = id }
+      end
+    end
+    table.sort(entries, function(a, b)
+      return a.key < b.key
+    end)
+    for _, e in ipairs(entries) do
+      if new_store.legions[e.val] ~= nil and not in_order[e.val] then
+        in_order[e.val] = true
+        order[#order + 1] = e.val
+      end
+    end
+  end
+  local missing = {}
+  for id in pairs(new_store.legions) do
+    if not in_order[id] then
+      missing[#missing + 1] = id
+    end
+  end
+  table.sort(missing)
+  for _, id in ipairs(missing) do
+    order[#order + 1] = id
+  end
+  new_store.legion_order = order
+
+  local next_id = to_int(data.next_legion_id) or 1
+  if next_id < max_id + 1 then
+    next_id = max_id + 1
+  end
+  if next_id < 1 then
+    next_id = 1
+  end
+  new_store.next_legion_id = next_id
+
+  -- 跨团互斥：按 legion_order 优先保留第一个归属
+  local index = {}
+  for _, id in ipairs(order) do
+    local legion = new_store.legions[id]
+    local kept = {}
+    for _, mf in ipairs(legion.members) do
+      if index[mf] == nil then
+        index[mf] = id
+        kept[#kept + 1] = mf
+      end
+    end
+    if #kept ~= #legion.members then
+      legion.members = kept
+      if legion.leader_mf_cqi ~= nil and index[legion.leader_mf_cqi] ~= id then
+        legion.leader_mf_cqi = kept[1]
+      end
+    end
+  end
+
+  if type(data.force_directives) == "table" then
+    for k, raw in pairs(data.force_directives) do
+      local mf = to_int(k)
+      if mf ~= nil and type(raw) == "table" then
+        local d = normalize_force_directive(raw)
+        if d.mode ~= "none" then
+          if d.mode == "follow" then
+            local lid = index[mf]
+            local legion = lid ~= nil and new_store.legions[lid] or nil
+            if legion ~= nil and legion.leader_mf_cqi ~= mf then
+              new_store.force_directives[mf] = d
+            end
+          else
+            new_store.force_directives[mf] = d
+          end
+        end
+      end
+    end
+  end
+
+  store = new_store
+  mf_to_legion = index
+  last_snapshot = nil
+  notify_change()
+  return true
+end
+
+-- ---------------- 玩家活跃军队派生读取 ----------------
+
+local function safe_call(obj, method, ...)
+  if obj == nil then
+    return nil
+  end
+  local ok_fn, fn = pcall(function()
+    return obj[method]
+  end)
+  if not ok_fn or type(fn) ~= "function" then
+    return nil
+  end
+  local ok, result = pcall(fn, obj, ...)
+  if ok then
+    return result
+  end
+  return nil
+end
+
+local function first_call(obj, methods)
+  for i = 1, #methods do
+    local v = safe_call(obj, methods[i])
+    if v ~= nil then
+      return v
+    end
+  end
+  return nil
+end
+
+local function localise(key)
+  if key == nil then
+    return ""
+  end
+  local common = env.common
+  if common ~= nil and type(common.get_localised_string) == "function" then
+    local ok, s = pcall(common.get_localised_string, key)
+    if ok and type(s) == "string" then
+      return s
+    end
+  end
+  return tostring(key)
+end
+
+local function fetch_leader_name(gen)
+  if gen == nil then
+    return ""
+  end
+  local ok_cqi, cqi = pcall(function()
+    return gen:cqi()
+  end)
+  if not ok_cqi or cqi == nil then
+    cqi = safe_call(gen, "command_queue_index")
+  end
+  if cqi ~= nil and env.cco ~= nil then
+    local ok_name, name = pcall(function()
+      return env.cco("CcoCampaignCharacter", tostring(cqi)):Call("Name")
+    end)
+    if ok_name and type(name) == "string" and name ~= "" then
+      return name
+    end
+  end
+  local fore = localise(safe_call(gen, "get_forename"))
+  local sur = localise(safe_call(gen, "get_surname"))
+  if sur ~= "" then
+    if fore ~= "" then
+      return fore .. " " .. sur
+    end
+    return sur
+  end
+  return fore
+end
+
+local function fetch_portrait_path(char_cqi)
+  if char_cqi == nil or char_cqi == 0 or env.cco == nil then
+    return ""
+  end
+  local ok_ctx, ctx = pcall(function()
+    return env.cco("CcoCampaignCharacter", tostring(char_cqi))
+  end)
+  if not ok_ctx or ctx == nil then
+    return ""
+  end
+  -- 优先取 Portholes 正脸特写头像（PortraitPath），其次回退竖版兵牌（ImageCardPath）
+  local exprs = {
+    "PortraitPath",
+    "ImageCardPath",
+    "UnitContext.UnitRecordContext.IconPath",
+    "AgentSubtypeRecordContext.AssociatedUnitOverride.IconPath",
+  }
+  for i = 1, #exprs do
+    local ok, path = pcall(function()
+      return ctx:Call(exprs[i])
+    end)
+    if ok and type(path) == "string" and path ~= "" then
+      return path
+    end
+  end
+  return ""
+end
+
+local function build_force_detail(mf)
+  local has_general = safe_call(mf, "has_general")
+  if not has_general then
+    return nil
+  end
+  if safe_call(mf, "is_armed_citizenry") then
+    return nil
+  end
+  local mf_cqi = to_int(safe_call(mf, "command_queue_index"))
+  if mf_cqi == nil then
+    return nil
+  end
+  local gen = safe_call(mf, "general_character")
+  local char_cqi = to_int(first_call(gen, { "cqi", "command_queue_index" })) or 0
+
+  local unit_list = safe_call(mf, "unit_list")
+  local unit_count = safe_call(unit_list, "num_items") or 0
+  local unit_capacity = to_int(safe_call(mf, "unit_capacity"))
+  if unit_capacity == nil or unit_capacity < 1 then
+    unit_capacity = 20
+  end
+  if unit_count > unit_capacity then
+    unit_capacity = unit_count
+  end
+
+  local province_key = ""
+  local province_name = ""
+  if safe_call(gen, "has_region") then
+    local region = safe_call(gen, "region")
+    if region ~= nil then
+      local pk = safe_call(region, "province_name")
+      if pk ~= nil then
+        province_key = tostring(pk)
+        province_name = localise("provinces_onscreen_" .. province_key)
+      end
+    end
+  end
+
+  local stance = first_call(mf, { "active_stance", "stance" })
+  if stance == nil then
+    stance = first_call(gen, { "active_stance", "stance" })
+  end
+  if stance == nil then
+    stance = ""
+  end
+
+  local pos_x = first_call(gen, { "logical_position_x", "position_x", "display_position_x" }) or 0
+  local pos_y = first_call(gen, { "logical_position_y", "position_y", "display_position_y" }) or 0
+  local display_x = first_call(gen, { "display_position_x" }) or pos_x
+  local display_y = first_call(gen, { "display_position_y" }) or pos_y
+
+  return {
+    mf_cqi = mf_cqi,
+    char_cqi = char_cqi,
+    leader_name = fetch_leader_name(gen),
+    portrait_path = fetch_portrait_path(char_cqi),
+    unit_count = unit_count,
+    unit_capacity = unit_capacity,
+    strength = safe_call(mf, "strength") or 0,
+    upkeep = safe_call(mf, "upkeep") or 0,
+    ap_percent = safe_call(gen, "action_points_remaining_percent") or 0,
+    province_key = province_key,
+    province_name = province_name,
+    pos_x = pos_x,
+    pos_y = pos_y,
+    display_x = display_x,
+    display_y = display_y,
+    stance = tostring(stance),
+  }
+end
+
+local function fetch_forces_from_engine()
+  local cm = env.cm
+  if cm == nil then
+    return {}, {}
+  end
+  local ok_key, faction_key = pcall(function()
+    return cm:get_local_faction_name(true)
+  end)
+  if not ok_key or faction_key == nil then
+    return {}, {}
+  end
+  local ok_f, faction = pcall(function()
+    return cm:get_faction(faction_key)
+  end)
+  if not ok_f or faction == nil then
+    return {}, {}
+  end
+  local ok_list, mf_list = pcall(function()
+    return faction:military_force_list()
+  end)
+  if not ok_list or mf_list == nil then
+    return {}, {}
+  end
+  local count = tonumber(safe_call(mf_list, "num_items")) or 0
+  local list = {}
+  local set_by_cqi = {}
+  local function has_method(obj, name)
+    if obj == nil then
+      return false
+    end
+    local ok, fn = pcall(function()
+      return obj[name]
+    end)
+    return ok and type(fn) == "function"
+  end
+  local use_item_at = has_method(mf_list, "item_at")
+  local use_item = has_method(mf_list, "item")
+  for i = 0, count - 1 do
+    local mf = nil
+    if use_item_at then
+      local ok_item, value = pcall(function()
+        return mf_list:item_at(i)
+      end)
+      if ok_item and value ~= nil then
+        mf = value
+      end
+    end
+    if mf == nil and use_item then
+      local ok_item, value = pcall(function()
+        return mf_list:item(i)
+      end)
+      if ok_item then
+        mf = value
+      end
+    end
+    if mf ~= nil then
+      local ok_detail, detail = pcall(build_force_detail, mf)
+      if ok_detail and detail ~= nil then
+        list[#list + 1] = detail
+        set_by_cqi[detail.mf_cqi] = true
+      end
+    end
+  end
+  return list, set_by_cqi
+end
+
+function M.get_player_active_forces()
+  if type(injected_force_provider) == "function" then
+    local ok, list, set_by_cqi = pcall(injected_force_provider)
+    if ok and type(list) == "table" then
+      local set = type(set_by_cqi) == "table" and set_by_cqi or {}
+      if type(set_by_cqi) ~= "table" then
+        for _, item in ipairs(list) do
+          if type(item) == "table" and item.mf_cqi ~= nil then
+            set[item.mf_cqi] = true
+          end
+        end
+      end
+      return list, set
+    end
+    return {}, {}
+  end
+  return fetch_forces_from_engine()
+end
+
+-- ---------------- 渲染快照 ----------------
+
+local function copy_force_view(f)
+  return {
+    mf_cqi = f.mf_cqi,
+    char_cqi = f.char_cqi or 0,
+    leader_name = f.leader_name or "",
+    portrait_path = f.portrait_path or "",
+    unit_count = f.unit_count or 0,
+    unit_capacity = f.unit_capacity or 20,
+    strength = f.strength or 0,
+    upkeep = f.upkeep or 0,
+    ap_percent = f.ap_percent or 0,
+    province_key = f.province_key or "",
+    province_name = f.province_name or "",
+    pos_x = f.pos_x or 0,
+    pos_y = f.pos_y or 0,
+    display_x = f.display_x or 0,
+    display_y = f.display_y or 0,
+    stance = f.stance or "",
+  }
+end
+
+local function build_snapshot(forces_list)
+  local force_by_cqi = {}
+  local ordered_forces = {}
+  for _, f in ipairs(forces_list or {}) do
+    if type(f) == "table" and f.mf_cqi ~= nil then
+      local view = copy_force_view(f)
+      force_by_cqi[view.mf_cqi] = view
+      ordered_forces[#ordered_forces + 1] = view
+    end
+  end
+
+  local assigned = {}
+  local seen_legion = {}
+  local snapshot_legions = {}
+
+  local function process_legion(id)
+    if seen_legion[id] then
+      return
+    end
+    seen_legion[id] = true
+    local legion = store.legions[id]
+    if legion == nil then
+      return
+    end
+    local members_detail = {}
+    local total_unit_count = 0
+    local total_strength = 0
+    local total_upkeep = 0
+    local leader_detail = nil
+    for _, mf in ipairs(legion.members) do
+      local view = force_by_cqi[mf]
+      if view ~= nil and not assigned[mf] then
+        assigned[mf] = true
+        local detail = copy_force_view(view)
+        detail.legion_id = legion.id
+        detail.effective_directive = M.get_effective_directive(mf)
+        members_detail[#members_detail + 1] = detail
+        total_unit_count = total_unit_count + (detail.unit_count or 0)
+        total_strength = total_strength + (detail.strength or 0)
+        total_upkeep = total_upkeep + (detail.upkeep or 0)
+        if mf == legion.leader_mf_cqi then
+          leader_detail = detail
+        end
+      end
+    end
+    if leader_detail == nil and #members_detail > 0 then
+      leader_detail = members_detail[1]
+    end
+    snapshot_legions[#snapshot_legions + 1] = {
+      id = legion.id,
+      name = legion.name,
+      leader_mf_cqi = legion.leader_mf_cqi,
+      leader_name = leader_detail ~= nil and leader_detail.leader_name or "",
+      leader = leader_detail,
+      members = members_detail,
+      force_count = #members_detail,
+      total_unit_count = total_unit_count,
+      total_strength = total_strength,
+      total_upkeep = total_upkeep,
+      directive = copy_directive(legion.directive),
+    }
+  end
+
+  for _, id in ipairs(store.legion_order) do
+    process_legion(id)
+  end
+  for id in pairs(store.legions) do
+    process_legion(id)
+  end
+
+  local unassigned = {}
+  for _, view in ipairs(ordered_forces) do
+    if not assigned[view.mf_cqi] then
+      assigned[view.mf_cqi] = true
+      local detail = copy_force_view(view)
+      detail.legion_id = nil
+      detail.effective_directive = M.get_effective_directive(view.mf_cqi)
+      unassigned[#unassigned + 1] = detail
+    end
+  end
+
+  return {
+    faction_key = store.faction_key,
+    legions = snapshot_legions,
+    unassigned = unassigned,
+  }
+end
+
+function M.get_ui_snapshot()
+  local forces_list = M.get_player_active_forces() or {}
+  local snapshot = build_snapshot(forces_list)
+  last_snapshot = snapshot
+  return snapshot
+end
+
+-- ---------------- 核对（reconcile） ----------------
+
+function M.reconcile()
+  local forces_list, active_set = M.get_player_active_forces()
+  forces_list = forces_list or {}
+  local alive = {}
+  for k, v in pairs(active_set or {}) do
+    if v then
+      alive[k] = true
+    end
+  end
+  for _, f in ipairs(forces_list) do
+    if type(f) == "table" and f.mf_cqi ~= nil then
+      alive[f.mf_cqi] = true
+    end
+  end
+
+  local changed = false
+
+  local function process_legion(legion)
+    local new_members = {}
+    local members_changed = false
+    for _, mf in ipairs(legion.members) do
+      if alive[mf] then
+        new_members[#new_members + 1] = mf
+      else
+        members_changed = true
+        if mf_to_legion[mf] == legion.id then
+          mf_to_legion[mf] = nil
+        end
+        if store.force_directives[mf] ~= nil then
+          store.force_directives[mf] = nil
+        end
+      end
+    end
+    if members_changed then
+      legion.members = new_members
+      changed = true
+    end
+    if legion.leader_mf_cqi == nil or find_member_index(legion.members, legion.leader_mf_cqi) == nil then
+      local new_leader = legion.members[1]
+      if legion.leader_mf_cqi ~= new_leader then
+        legion.leader_mf_cqi = new_leader
+        changed = true
+      end
+      if new_leader ~= nil then
+        local fd = store.force_directives[new_leader]
+        if fd ~= nil and fd.mode == "follow" then
+          store.force_directives[new_leader] = nil
+          changed = true
+        end
+      end
+    end
+  end
+
+  for id, legion in pairs(store.legions) do
+    if store.legions[id] ~= nil then
+      process_legion(legion)
+    end
+  end
+
+  -- 清除已失散/死亡军队的单队指令
+  for mf in pairs(store.force_directives) do
+    if not alive[mf] then
+      store.force_directives[mf] = nil
+      changed = true
+    end
+  end
+  -- 清理非法 follow 指令（非成员或主帅）
+  for mf, d in pairs(store.force_directives) do
+    if d.mode == "follow" then
+      local lid = mf_to_legion[mf]
+      local legion = lid ~= nil and store.legions[lid] or nil
+      if legion == nil or legion.leader_mf_cqi == mf then
+        store.force_directives[mf] = nil
+        changed = true
+      end
+    end
+  end
+
+  mf_to_legion = rebuild_index_from_legions()
+  local snapshot = build_snapshot(forces_list)
+  last_snapshot = snapshot
+  return changed, snapshot
+end
+
+-- ---------------- 查询接口 ----------------
+
+function M.get_legion(id)
+  local legion = get_legion_raw(id)
+  if legion == nil then
+    return nil
+  end
+  return {
+    id = legion.id,
+    name = legion.name,
+    leader_mf_cqi = legion.leader_mf_cqi,
+    members = array_copy(legion.members),
+    directive = copy_directive(legion.directive),
+  }
+end
+
+function M.get_all_legions()
+  local result = {}
+  for _, id in ipairs(store.legion_order) do
+    local legion = M.get_legion(id)
+    if legion ~= nil then
+      result[#result + 1] = legion
+    end
+  end
+  return result
+end
+
+function M.get_legion_by_mf(mf_cqi)
+  local mf = to_int(mf_cqi)
+  if mf == nil then
+    return nil
+  end
+  return mf_to_legion[mf]
+end
+
+function M.get_effective_directive(mf_cqi)
+  local mf = to_int(mf_cqi)
+  if mf == nil then
+    return empty_directive()
+  end
+  local fd = store.force_directives[mf]
+  if fd ~= nil and fd.mode ~= "none" then
+    return copy_directive(fd)
+  end
+  local lid = mf_to_legion[mf]
+  local legion = lid ~= nil and store.legions[lid] or nil
+  if legion ~= nil then
+    return copy_directive(legion.directive)
+  end
+  return empty_directive()
+end
+
+-- ---------------- Mutation 接口 ----------------
+
+function M.create_legion(name, initial_leader_mf_cqi)
+  local id = store.next_legion_id
+  store.next_legion_id = id + 1
+  if type(name) ~= "string" or name == "" then
+    name = "军团 #" .. string.format("%.0f", id)
+  end
+  local legion = {
+    id = id,
+    name = name,
+    leader_mf_cqi = nil,
+    members = {},
+    directive = empty_directive(),
+  }
+  store.legions[id] = legion
+  store.legion_order[#store.legion_order + 1] = id
+
+  local mf = to_int(initial_leader_mf_cqi)
+  if mf ~= nil then
+    local old_id = mf_to_legion[mf]
+    if old_id ~= nil and old_id ~= id then
+      local old = store.legions[old_id]
+      if old ~= nil then
+        remove_member_internal(old, mf)
+      end
+    end
+    local fd = store.force_directives[mf]
+    if fd ~= nil and fd.mode == "follow" then
+      store.force_directives[mf] = nil
+    end
+    legion.members[1] = mf
+    legion.leader_mf_cqi = mf
+    mf_to_legion[mf] = id
+  end
+
+  notify_change()
+  return id
+end
+
+function M.delete_legion(legion_id)
+  local id = to_int(legion_id)
+  local legion = id ~= nil and store.legions[id] or nil
+  if legion == nil then
+    return false
+  end
+  for _, mf in ipairs(legion.members) do
+    if mf_to_legion[mf] == id then
+      mf_to_legion[mf] = nil
+    end
+    local fd = store.force_directives[mf]
+    if fd ~= nil and fd.mode == "follow" then
+      store.force_directives[mf] = nil
+    end
+  end
+  store.legions[id] = nil
+  for i = #store.legion_order, 1, -1 do
+    if store.legion_order[i] == id then
+      table.remove(store.legion_order, i)
+    end
+  end
+  notify_change()
+  return true
+end
+
+function M.rename_legion(legion_id, new_name)
+  local legion = get_legion_raw(legion_id)
+  if legion == nil then
+    return false
+  end
+  if type(new_name) ~= "string" or new_name == "" then
+    return false
+  end
+  legion.name = new_name
+  notify_change()
+  return true
+end
+
+function M.add_member(legion_id, mf_cqi)
+  local target = get_legion_raw(legion_id)
+  local mf = to_int(mf_cqi)
+  if target == nil or mf == nil then
+    return false
+  end
+  if find_member_index(target.members, mf) ~= nil then
+    return false
+  end
+  local old_id = mf_to_legion[mf]
+  if old_id ~= nil and old_id ~= target.id then
+    local old = store.legions[old_id]
+    if old ~= nil then
+      remove_member_internal(old, mf)
+    end
+  elseif old_id == target.id then
+    mf_to_legion[mf] = nil
+  end
+  local fd = store.force_directives[mf]
+  if fd ~= nil and fd.mode == "follow" then
+    store.force_directives[mf] = nil
+  end
+  target.members[#target.members + 1] = mf
+  mf_to_legion[mf] = target.id
+  if target.leader_mf_cqi == nil then
+    target.leader_mf_cqi = mf
+  end
+  notify_change()
+  return true
+end
+
+function M.remove_member(legion_id, mf_cqi)
+  local legion = get_legion_raw(legion_id)
+  local mf = to_int(mf_cqi)
+  if legion == nil or mf == nil then
+    return false
+  end
+  if not remove_member_internal(legion, mf) then
+    return false
+  end
+  notify_change()
+  return true
+end
+
+function M.set_leader(legion_id, mf_cqi)
+  local legion = get_legion_raw(legion_id)
+  local mf = to_int(mf_cqi)
+  if legion == nil or mf == nil then
+    return false
+  end
+  local idx = find_member_index(legion.members, mf)
+  if idx == nil then
+    return false
+  end
+  if idx ~= 1 then
+    table.remove(legion.members, idx)
+    table.insert(legion.members, 1, mf)
+  end
+  legion.leader_mf_cqi = mf
+  local fd = store.force_directives[mf]
+  if fd ~= nil and fd.mode == "follow" then
+    store.force_directives[mf] = nil
+  end
+  notify_change()
+  return true
+end
+
+function M.set_legion_directive(legion_id, directive_tbl)
+  local legion = get_legion_raw(legion_id)
+  if legion == nil then
+    return false
+  end
+  legion.directive = normalize_legion_directive(directive_tbl)
+  for _, mf in ipairs(legion.members) do
+    store.force_directives[mf] = nil
+  end
+  notify_change()
+  return true
+end
+
+function M.set_force_directive(mf_cqi, directive_tbl)
+  local mf = to_int(mf_cqi)
+  if mf == nil then
+    return false
+  end
+  local d = normalize_force_directive(directive_tbl)
+  if d.mode == "follow" then
+    local lid = mf_to_legion[mf]
+    local legion = lid ~= nil and store.legions[lid] or nil
+    if legion == nil or legion.leader_mf_cqi == mf then
+      return false
+    end
+    store.force_directives[mf] = d
+  elseif d.mode == "none" then
+    store.force_directives[mf] = nil
+  else
+    store.force_directives[mf] = d
+  end
+  notify_change()
+  return true
+end
+
+return M

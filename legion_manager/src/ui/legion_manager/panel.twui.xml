@@ -1,0 +1,41 @@
+<?xml version="1.0"?>
+<layout version="142" comment="" precache_condition="">
+	<hierarchy>
+		<root this="ACA3D10F-27AE-4FF4-AB00F39A5A3EEBE6">
+			<legion_mg_panel this="BB40A1C6-7F97-4061-914F10F09852F29F"/>
+		</root>
+	</hierarchy>
+	<components>
+		<legion_mg_panel this="BB40A1C6-7F97-4061-914F10F09852F29F" id="legion_mg_panel" priority="120" tooltipslocalised="true"
+			uniqueguid="BB40A1C6-7F97-4061-914F10F09852F29F" currentstate="B8521AC8-6A63-4F5D-A33F628760C507D9" defaultstate="B8521AC8-6A63-4F5D-A33F628760C507D9">
+			<componentimages>
+				<component_image this="85FCA75C-1465-486A-82E23132399B7913" uniqueguid="85FCA75C-1465-486A-82E23132399B7913" imagepath="ui/skins/default/1x1_blank_white.png"/>
+				<component_image this="F27712EF-2CF7-4DEC-803B852E8AD1FCDF" uniqueguid="F27712EF-2CF7-4DEC-803B852E8AD1FCDF" imagepath="ui/skins/default/panel_back_border.png"/>
+			</componentimages>
+			<states>
+				<active this="B8521AC8-6A63-4F5D-A33F628760C507D9" name="active" uniqueguid="B8521AC8-6A63-4F5D-A33F628760C507D9" width="860" height="560" interactive="true">
+					<imagemetrics>
+						<image this="F0361B48-AC44-4C13-8CC61699A541F7E5" uniqueguid="F0361B48-AC44-4C13-8CC61699A541F7E5" componentimage="85FCA75C-1465-486A-82E23132399B7913" width="860" height="560" colour="#1C1D19FF"/>
+						<image this="F8363D49-6397-47CA-88A265B904E9AF67" uniqueguid="F8363D49-6397-47CA-88A265B904E9AF67" componentimage="F27712EF-2CF7-4DEC-803B852E8AD1FCDF" width="860" height="560" tile="true" margin="30.00,30.00,30.00,30.00"/>
+					</imagemetrics>
+					<component_text
+						text=""
+						textvalign="Center"
+						texthalign="Center"
+						texthbehaviour="Never split"
+						font_m_size="12"
+						font_m_colour="#E8DABFFF"
+						font_m_leading="3"
+						fontcat_name="body_12"/>
+				</active>
+			</states>
+		</legion_mg_panel>
+		<root this="ACA3D10F-27AE-4FF4-AB00F39A5A3EEBE6" id="root" uniqueguid="ACA3D10F-27AE-4FF4-AB00F39A5A3EEBE6" tooltipslocalised="true"
+			currentstate="40480CDE-12E5-40BD-B40379E875F86404" defaultstate="40480CDE-12E5-40BD-B40379E875F86404">
+			<states>
+				<newstate this="40480CDE-12E5-40BD-B40379E875F86404" name="NewState" uniqueguid="40480CDE-12E5-40BD-B40379E875F86404"
+					width="1600" height="900" interactive="false"/>
+			</states>
+		</root>
+	</components>
+</layout>

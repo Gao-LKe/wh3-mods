@@ -1,0 +1,2179 @@
+-- 军团管理 UI 层
+-- 职责：右下角轮盘入口按钮、上下分区折叠军团管理面板、全局单一浮层下拉菜单、
+-- 中文输入子弹窗、镜头定位；通过唯一聚合点击监听（ComponentLClickUp）驱动。
+-- 环境由入口脚本 set_env(env) 注入；严禁使用字符串查找函数，包含判断统一 sub / match。
+
+local M = {}
+
+local env = {}
+local state_ref = nil
+local snapshot = { faction_key = "", legions = {}, unassigned = {} }
+
+local is_zh = true
+local panel_open = false
+local expanded_legions = {}
+local current_page = 1
+local total_page_count = 1
+local status_text = ""
+
+local panel = nil
+local widgets = nil
+local entry = nil
+local group = nil
+local hud = nil
+local menu_panel = nil
+local menu_widgets = nil
+local dialog_panel = nil
+local dialog_widgets = nil
+local menu_state = nil
+local dialog_state = nil
+
+local panel_clicks = {}
+local menu_clicks = {}
+local button_rects = {}
+
+local render_scheduled = false
+local listener_bound = false
+local lifecycle_bound = false
+
+local PREFIX = "legion_mg_"
+local TPL_DIR = "ui/legion_manager/"
+local TPL_PANEL = TPL_DIR .. "panel.twui.xml"
+local TPL_HEADER = TPL_DIR .. "header.twui.xml"
+local TPL_LABEL = TPL_DIR .. "label.twui.xml"
+local TPL_ROW = TPL_DIR .. "row.twui.xml"
+local TPL_SUBROW = TPL_DIR .. "subrow.twui.xml"
+local TPL_BUTTON = TPL_DIR .. "button.twui.xml"
+local TPL_ACCENT = TPL_DIR .. "accent.twui.xml"
+local TPL_INPUT = TPL_DIR .. "input.twui.xml"
+local TPL_ICON = TPL_DIR .. "icon.twui.xml"
+local TPL_PORTRAIT = TPL_DIR .. "portrait_frame.twui.xml"
+local TPL_BADGE = TPL_DIR .. "badge_label.twui.xml"
+local TPL_VALUE = TPL_DIR .. "value_label.twui.xml"
+local ENTRY_TEMPLATE = "ui/templates/round_hud_button_toggle.twui.xml"
+local ENTRY_ICON = "ui/skins/default/legion_manager_wheel.png"
+
+local ICON_BANNER = "ui/skins/default/legion_manager_wheel.png"
+local ICON_ARMY = "ui/skins/default/icon_army.png"
+local ICON_FORCES = "ui/skins/default/icon_forces.png"
+local ICON_INCOME = "ui/skins/default/icon_income.png"
+local ICON_MOVESPEED = "ui/skins/default/icon_movespeed.png"
+local ICON_PROVINCES = "ui/skins/default/icon_provinces.png"
+local ICON_LEADER_STAR = "ui/skins/default/icon_reputation_star_gold.png"
+
+local ID_ENTRY = PREFIX .. "entry"
+local ID_NEW_BTN = PREFIX .. "new_btn"
+local ID_REFRESH_BTN = PREFIX .. "refresh_btn"
+local ID_CLOSE_BTN = PREFIX .. "close_btn"
+local ID_PREV_BTN = PREFIX .. "prev_btn"
+local ID_NEXT_BTN = PREFIX .. "next_btn"
+local ID_MENU_PANEL = PREFIX .. "menu_panel"
+local ID_MENU_TITLE = PREFIX .. "menu_title"
+local ID_MENU_CLOSE = PREFIX .. "menu_close"
+local ID_DIALOG_PANEL = PREFIX .. "dialog_panel"
+local ID_DIALOG_TITLE = PREFIX .. "dialog_title"
+local ID_DIALOG_INPUT = PREFIX .. "dialog_input"
+local ID_DIALOG_OK = PREFIX .. "dialog_ok"
+local ID_DIALOG_CANCEL = PREFIX .. "dialog_cancel"
+
+local ITEM_H_LEGION = 60
+local ITEM_H_MEMBER = 82
+local ITEM_H_UNASSIGNED = 82
+local ITEM_H_SECTION = 28
+local ITEM_H_DIVIDER = 12
+
+local STR = {
+  zh = {
+    title = "军团管理",
+    entry_tip = "军团管理（点击打开/关闭）",
+    new_btn = "+ 新建军团",
+    new_tip = "新建军团",
+    refresh_btn = "刷新",
+    refresh_tip = "从引擎刷新军团与军队数据",
+    close_btn = "×",
+    close_tip = "关闭军团管理面板",
+    section_legions = "军团列表 (%d)",
+    section_unassigned = "散列军队 (%d)",
+    lbl_forces = "%d 支军队",
+    lbl_units = "%d 队兵",
+    lbl_units_ratio = "%d/20",
+    lbl_move = "行动力 %d%%",
+    lbl_leader_tag = " [主帅]",
+    lbl_strength = "战力",
+    lbl_upkeep = "维护",
+    btn_directive = "指令 ▾",
+    btn_rename = "改名",
+    btn_delete = "删除",
+    btn_locate = "定位",
+    btn_setleader = "设帅",
+    btn_remove = "移出",
+    btn_join = "加入军团 ▾",
+    prev_btn = "<",
+    next_btn = ">",
+    page_fmt = "%d / %d",
+    input_ok = "确定",
+    input_cancel = "取消",
+    dialog_create_title = "新建军团",
+    dialog_rename_title = "重命名军团",
+    menu_directive_legion = "军团指令",
+    menu_directive_force = "军队指令",
+    menu_join_title = "加入军团",
+    menu_close = "×",
+    menu_idle_legion = "待命（取消指令）",
+    menu_garrison_phase2 = "驻守行省（二期接入）",
+    menu_rally_phase2 = "集结攻击（二期接入）",
+    menu_single_phase2 = "单独攻击（二期接入）",
+    menu_follow = "跟随主帅",
+    menu_idle_force = "待命（取消指令）",
+    menu_no_legion = "暂无军团，请先新建",
+    dir_none = "待命",
+    dir_follow = "跟随中",
+    dir_garrison = "驻守",
+    dir_garrison_province = "驻守：%s",
+    dir_attack = "攻击",
+    fmt_legion_row = "%s  %s  |  %s %d  |  %s %d  |  %s %d  |  %s %d  |  %s",
+    fmt_member_row = "%s  |  %s %d  |  %s %d  |  %s %d  |  AP %d%%  |  %s  |  %s",
+    fmt_force_row = "%s  |  %s %d  |  %s %d  |  %s %d  |  AP %d%%  |  %s  |  %s",
+    tip_expand = "展开/收起军团成员",
+    tip_directive_legion = "选择军团指令",
+    tip_directive_force = "选择军队指令",
+    tip_rename = "重命名军团",
+    tip_delete = "删除军团",
+    tip_locate = "镜头定位到该军队",
+    tip_setleader = "将该成员设为军团主帅",
+    tip_remove = "将该军队移出军团",
+    tip_join = "将散列军队加入指定军团",
+    tip_idle_legion = "清除军团指令",
+    tip_idle_force = "清除该军队的个人指令",
+    tip_follow = "持续跟随军团主帅移动",
+    tip_phase2 = "指令执行模块将在阶段二接入",
+    tip_prev = "上一页",
+    tip_next = "下一页",
+    status_phase2 = "指令执行模块将在阶段二接入。",
+    status_created = "已新建军团：%s",
+    status_renamed = "已重命名军团为：%s",
+    status_deleted = "已删除军团：%s",
+    status_joined = "已将「%s」加入军团「%s」",
+    status_removed = "已将军队移出军团",
+    status_setleader = "已设为军团主帅",
+    status_follow = "已设为跟随主帅",
+    status_idle = "已清空指令",
+    status_refreshed = "已刷新",
+    status_located = "已定位到军队",
+    status_name_empty = "名称不能为空",
+  },
+  en = {
+    title = "Legion Manager",
+    entry_tip = "Legion Manager (click to open/close)",
+    new_btn = "+ New Legion",
+    new_tip = "Create a new legion",
+    refresh_btn = "Refresh",
+    refresh_tip = "Refresh legion and force data from the engine",
+    close_btn = "×",
+    close_tip = "Close Legion Manager panel",
+    section_legions = "Legions (%d)",
+    section_unassigned = "Unassigned Forces (%d)",
+    lbl_forces = "%d Armies",
+    lbl_units = "%d Units",
+    lbl_units_ratio = "%d/20",
+    lbl_move = "Move %d%%",
+    lbl_leader_tag = " [Leader]",
+    lbl_strength = "Str",
+    lbl_upkeep = "Upk",
+    btn_directive = "Order ▾",
+    btn_rename = "Rename",
+    btn_delete = "Delete",
+    btn_locate = "Locate",
+    btn_setleader = "Lead",
+    btn_remove = "Remove",
+    btn_join = "Join Legion ▾",
+    prev_btn = "<",
+    next_btn = ">",
+    page_fmt = "%d / %d",
+    input_ok = "OK",
+    input_cancel = "Cancel",
+    dialog_create_title = "New Legion",
+    dialog_rename_title = "Rename Legion",
+    menu_directive_legion = "Legion Orders",
+    menu_directive_force = "Force Orders",
+    menu_join_title = "Join Legion",
+    menu_close = "×",
+    menu_idle_legion = "Idle (Cancel Order)",
+    menu_garrison_phase2 = "Garrison Province (Phase 2)",
+    menu_rally_phase2 = "Rally & Attack (Phase 2)",
+    menu_single_phase2 = "Attack Solo (Phase 2)",
+    menu_follow = "Follow Leader",
+    menu_idle_force = "Idle (Cancel Order)",
+    menu_no_legion = "No legions yet — create one first",
+    dir_none = "Idle",
+    dir_follow = "Following",
+    dir_garrison = "Garrison",
+    dir_garrison_province = "Garrison: %s",
+    dir_attack = "Attack",
+    fmt_legion_row = "%s  %s  |  %s %d  |  %s %d  |  %s %d  |  %s %d  |  %s",
+    fmt_member_row = "%s  |  %s %d  |  %s %d  |  %s %d  |  AP %d%%  |  %s  |  %s",
+    fmt_force_row = "%s  |  %s %d  |  %s %d  |  %s %d  |  AP %d%%  |  %s  |  %s",
+    tip_expand = "Expand/collapse legion members",
+    tip_directive_legion = "Choose a legion order",
+    tip_directive_force = "Choose a force order",
+    tip_rename = "Rename this legion",
+    tip_delete = "Delete this legion",
+    tip_locate = "Move the camera to this force",
+    tip_setleader = "Make this member the legion leader",
+    tip_remove = "Remove this force from the legion",
+    tip_join = "Add this unassigned force to a legion",
+    tip_idle_legion = "Clear the legion order",
+    tip_idle_force = "Clear this force's personal order",
+    tip_follow = "Keep following the legion leader",
+    tip_phase2 = "Order execution module will be integrated in Phase 2",
+    tip_prev = "Previous page",
+    tip_next = "Next page",
+    status_phase2 = "Order execution module will be integrated in Phase 2.",
+    status_created = "Created legion: %s",
+    status_renamed = "Renamed legion to: %s",
+    status_deleted = "Deleted legion: %s",
+    status_joined = "Added '%s' to legion '%s'",
+    status_removed = "Removed force from legion",
+    status_setleader = "Set as legion leader",
+    status_follow = "Set to follow leader",
+    status_idle = "Order cleared",
+    status_refreshed = "Refreshed",
+    status_located = "Located force",
+    status_name_empty = "Name cannot be empty",
+  },
+}
+
+local unpack_fn = unpack or table.unpack
+
+local function file_log(msg)
+  local io_lib = env.io or io
+  if type(io_lib) == "table" and type(io_lib.open) == "function" then
+    pcall(function()
+      local f = io_lib.open("legion_manager_debug.log", "a")
+      if f ~= nil then
+        f:write("[ui] " .. tostring(msg) .. "\n")
+        f:close()
+      end
+    end)
+  end
+end
+
+local function log(msg)
+  file_log(msg)
+  if type(env.out) == "function" then
+    pcall(env.out, "[legion_manager][ui] " .. tostring(msg))
+  end
+end
+
+local function T(key, ...)
+  local tbl = is_zh and STR.zh or STR.en
+  local s = tbl[key]
+  if s == nil then
+    s = STR.en[key] or key
+  end
+  if select("#", ...) > 0 then
+    local ok, formatted = pcall(string.format, s, ...)
+    if ok then
+      return formatted
+    end
+  end
+  return s
+end
+
+local function detect_zh()
+  local common = env.common
+  if common ~= nil and type(common.get_context_value) == "function" then
+    local ok, lang = pcall(common.get_context_value, "LocLanguage")
+    if ok and type(lang) == "string" and lang ~= "" then
+      local u = lang:upper()
+      if u == "CN" or u == "ZH" or u:sub(1, 3) == "ZH_" then
+        return true
+      end
+      return false
+    end
+  end
+  return true
+end
+
+-- ---------------- 基础组件辅助 ----------------
+
+local function valid(uic)
+  if uic == nil then
+    return false
+  end
+  local ok, r = pcall(function()
+    return uic:IsValid()
+  end)
+  return ok and r == true
+end
+
+local function read_method(uic, method, fallback, ...)
+  if uic == nil then
+    return fallback
+  end
+  local args = { ... }
+  local ok, val = pcall(function()
+    return uic[method](uic, unpack_fn(args))
+  end)
+  if ok and val ~= nil then
+    return val
+  end
+  return fallback
+end
+
+local function get_position(uic)
+  if not valid(uic) then
+    return 0, 0
+  end
+  local ok, x, y = pcall(function()
+    return uic:Position()
+  end)
+  if ok and type(x) == "number" then
+    return x, (type(y) == "number" and y or 0)
+  end
+  return 0, 0
+end
+
+local function place(uic, x, y, w, h)
+  if not valid(uic) then
+    return
+  end
+  if w ~= nil and h ~= nil then
+    local cw = read_method(uic, "Width", nil)
+    local ch = read_method(uic, "Height", nil)
+    if cw ~= w or ch ~= h then
+      pcall(function()
+        uic:SetCanResizeWidth(true)
+        uic:SetCanResizeHeight(true)
+        uic:Resize(w, h, false)
+      end)
+    end
+  end
+  pcall(function()
+    uic:SetDockingPoint(0)
+    uic:SetDockOffset(0, 0)
+    uic:MoveTo(x, y)
+  end)
+end
+
+local function set_visible(uic, visible)
+  if not valid(uic) then
+    return
+  end
+  local cur = read_method(uic, "Visible", nil)
+  if cur ~= visible then
+    pcall(function()
+      uic:SetVisible(visible)
+    end)
+  end
+end
+
+local function set_text(uic, text)
+  if not valid(uic) then
+    return
+  end
+  local t = tostring(text or "")
+  local ok = pcall(function()
+    uic:SetText(t, "")
+  end)
+  if not ok then
+    pcall(function()
+      uic:SetStateText(t)
+    end)
+  end
+end
+
+local function set_input_text(uic, text)
+  if not valid(uic) then
+    return
+  end
+  local t = tostring(text or "")
+  local ok = pcall(function()
+    uic:SetStateText(t)
+  end)
+  if not ok then
+    pcall(function()
+      uic:SetText(t, "")
+    end)
+  end
+end
+
+local function get_input_text(uic)
+  if not valid(uic) then
+    return ""
+  end
+  local v = read_method(uic, "GetStateText", nil)
+  if type(v) ~= "string" then
+    v = read_method(uic, "GetText", "")
+  end
+  if type(v) ~= "string" then
+    return ""
+  end
+  local trimmed = v:match("^%s*(.-)%s*$")
+  return trimmed or v
+end
+
+local function set_tooltip(uic, text)
+  if not valid(uic) or text == nil then
+    return
+  end
+  pcall(function()
+    uic:SetTooltipText(tostring(text), "", true)
+  end)
+end
+
+local function set_btn_disabled(btn, disabled)
+  if not valid(btn) then
+    return
+  end
+  local cur = read_method(btn, "CurrentState", "")
+  if type(cur) ~= "string" then
+    cur = ""
+  end
+  if disabled then
+    if cur:sub(1, 8) ~= "inactive" then
+      pcall(function()
+        btn:SetState("inactive")
+      end)
+    end
+    pcall(function()
+      btn:SetDisabled(true)
+    end)
+  else
+    if cur:sub(1, 8) == "inactive" then
+      pcall(function()
+        btn:SetState("active")
+      end)
+    end
+    pcall(function()
+      btn:SetDisabled(false)
+    end)
+  end
+end
+
+local function bump_priority(comp, priority)
+  if valid(comp) then
+    pcall(function()
+      comp:PropagatePriority(priority)
+    end)
+  end
+end
+
+local function make(parent, name, template)
+  if parent == nil then
+    return nil
+  end
+  local ok, comp = pcall(function()
+    return env.core:get_or_create_component(PREFIX .. name, template, parent)
+  end)
+  if ok and comp ~= nil then
+    return comp
+  end
+  log("create component failed: " .. tostring(name) .. " tpl=" .. tostring(template) .. " err=" .. tostring(comp))
+  return nil
+end
+
+local function defer(fn)
+  local cm = env.cm
+  if cm ~= nil and type(cm.real_callback) == "function" then
+    local ok = pcall(function()
+      cm:real_callback(fn, 10)
+    end)
+    if ok then
+      return true
+    end
+  end
+  if env.core ~= nil and type(env.core.real_callback) == "function" then
+    local ok = pcall(function()
+      env.core:real_callback(fn, 10)
+    end)
+    if ok then
+      return true
+    end
+  end
+  fn()
+  return false
+end
+
+-- ---------------- 根节点 / HUD 定位 ----------------
+
+local function get_root()
+  local core = env.core
+  if core == nil then
+    return nil
+  end
+  if type(core.is_ui_created) == "function" then
+    local ok_ui, created = pcall(function()
+      return core:is_ui_created()
+    end)
+    if ok_ui and created == false then
+      return nil
+    end
+  end
+  local ok, root = pcall(function()
+    return core:get_ui_root()
+  end)
+  if ok and root ~= nil then
+    return root
+  end
+  return nil
+end
+
+local function get_root_geometry()
+  local rx, ry, rw, rh = 0, 0, 1600, 900
+  local root = get_root()
+  if valid(root) then
+    rx, ry = get_position(root)
+    rw = tonumber(read_method(root, "Width", 1600)) or 1600
+    rh = tonumber(read_method(root, "Height", 900)) or 900
+  end
+  return rx, ry, rw, rh
+end
+
+local function get_hud()
+  if valid(hud) then
+    return hud
+  end
+  local root = get_root()
+  if root == nil then
+    return nil
+  end
+  local ok, h = pcall(env.find_uicomponent, root, "hud_campaign")
+  if ok and h ~= nil then
+    hud = h
+    return hud
+  end
+  return nil
+end
+
+local function get_group(h)
+  if valid(group) then
+    return group
+  end
+  if not valid(h) then
+    return nil
+  end
+  local ok, g = pcall(env.find_uicomponent, h, "faction_buttons_docker", "button_group_management")
+  if ok and g ~= nil then
+    group = g
+    return group
+  end
+  return nil
+end
+
+local function sync_entry_state()
+  if not valid(entry) then
+    return
+  end
+  local cur = read_method(entry, "CurrentState", "")
+  local is_selected = type(cur) == "string" and cur:sub(1, 8) == "selected"
+  if is_selected ~= panel_open then
+    pcall(function()
+      entry:SetState(panel_open and "selected" or "active")
+    end)
+  end
+end
+
+local function ensure_entry()
+  local h = get_hud()
+  if not valid(h) then
+    return nil
+  end
+  local g = get_group(h)
+  if not valid(g) then
+    return nil
+  end
+  if not valid(entry) then
+    local ok, comp = pcall(function()
+      return env.core:get_or_create_component(ID_ENTRY, ENTRY_TEMPLATE, g)
+    end)
+    if not ok or comp == nil then
+      return nil
+    end
+    entry = comp
+    pcall(function()
+      entry:SetImagePath(ENTRY_ICON, 0)
+    end)
+    set_tooltip(entry, T("entry_tip"))
+    pcall(function()
+      g:Layout()
+    end)
+  end
+  sync_entry_state()
+  return entry
+end
+
+-- ---------------- 文本/数据格式化 ----------------
+
+local function fmt_int(v)
+  local n = tonumber(v) or 0
+  if n - n ~= 0 then
+    return 0
+  end
+  return math.floor(n + 0.5)
+end
+
+local function localised(key)
+  local common = env.common
+  if common ~= nil and type(common.get_localised_string) == "function" then
+    local ok, s = pcall(common.get_localised_string, key)
+    if ok and type(s) == "string" and s ~= "" then
+      return s
+    end
+  end
+  return nil
+end
+
+local function directive_text(d)
+  local mode = type(d) == "table" and d.mode or "none"
+  if mode == "follow" then
+    return T("dir_follow")
+  elseif mode == "garrison" then
+    local pk = d.province_key
+    if type(pk) == "string" and pk ~= "" then
+      local prov = localised("provinces_onscreen_" .. pk)
+      if prov ~= nil then
+        return T("dir_garrison_province", prov)
+      end
+      return T("dir_garrison_province", pk)
+    end
+    return T("dir_garrison")
+  elseif mode == "attack" then
+    return T("dir_attack")
+  end
+  return T("dir_none")
+end
+
+local function force_province_text(force)
+  local prov = force.province_name
+  if type(prov) ~= "string" or prov == "" then
+    prov = force.province_key
+  end
+  if type(prov) ~= "string" or prov == "" then
+    return "-"
+  end
+  return prov
+end
+
+local function specs_width(specs, gap)
+  local total = 0
+  for i = 1, #specs do
+    total = total + (specs[i].w or 60)
+    if i > 1 then
+      total = total + gap
+    end
+  end
+  return total
+end
+
+local function layout_buttons(slot, specs, right_x, y, h, clicks)
+  if slot == nil then
+    return 0
+  end
+  local gap = 6
+  local total_w = specs_width(specs, gap)
+  local cur_x = right_x - total_w
+  for i = 1, #specs do
+    local spec = specs[i]
+    local b = slot.buttons[i]
+    local bw = spec.w or 60
+    if valid(b) then
+      place(b, cur_x, y, bw, h)
+      set_text(b, spec.text or "")
+      set_tooltip(b, spec.tip or spec.text or "")
+      set_btn_disabled(b, spec.disabled == true)
+      set_visible(b, true)
+      local bid = slot.button_ids[i]
+      if bid ~= nil and spec.action ~= nil then
+        clicks[bid] = spec.action
+        button_rects[bid] = { x = cur_x, y = y, w = bw, h = h }
+      end
+    end
+    cur_x = cur_x + bw + gap
+  end
+  for i = #specs + 1, slot.button_count do
+    set_visible(slot.buttons[i], false)
+  end
+  return total_w
+end
+
+-- ---------------- 面板控件池 ----------------
+
+local function set_image(uic, path)
+  if not valid(uic) or type(path) ~= "string" or path == "" then
+    return
+  end
+  pcall(function()
+    uic:SetImagePath(path, 0)
+  end)
+end
+
+local function make_row_child(pool_prefix, index, suffix, template, priority)
+  local c = make(panel, pool_prefix .. "_row_" .. index .. "_" .. suffix, template)
+  bump_priority(c, priority or 122)
+  set_visible(c, false)
+  return c
+end
+
+local function ensure_row_slot(pool, prefix, row_template, max_buttons, index)
+  if widgets == nil or not valid(panel) then
+    return nil
+  end
+  local slot = pool[index]
+  if slot == nil then
+    slot = { buttons = {}, button_ids = {}, button_count = max_buttons, decor = {} }
+    slot.row = make(panel, prefix .. "_row_" .. index, row_template)
+    slot.row_id = read_method(slot.row, "Id", "")
+    bump_priority(slot.row, 121)
+    if prefix == "legion" then
+      slot.arrow = make_row_child(prefix, index, "arrow", TPL_BADGE, 122)
+      slot.banner = make_row_child(prefix, index, "banner", TPL_ICON, 122)
+      slot.title = make_row_child(prefix, index, "title", TPL_BADGE, 122)
+      slot.status = make_row_child(prefix, index, "status", TPL_VALUE, 122)
+      slot.ic_army = make_row_child(prefix, index, "ic_army", TPL_ICON, 122)
+      slot.lbl_army = make_row_child(prefix, index, "lbl_army", TPL_VALUE, 122)
+      slot.ic_units = make_row_child(prefix, index, "ic_units", TPL_ICON, 122)
+      slot.lbl_units = make_row_child(prefix, index, "lbl_units", TPL_VALUE, 122)
+      slot.ic_upkeep = make_row_child(prefix, index, "ic_upkeep", TPL_ICON, 122)
+      slot.lbl_upkeep = make_row_child(prefix, index, "lbl_upkeep", TPL_VALUE, 122)
+      slot.decor = {
+        slot.arrow, slot.banner, slot.title, slot.status,
+        slot.ic_army, slot.lbl_army, slot.ic_units, slot.lbl_units, slot.ic_upkeep, slot.lbl_upkeep,
+      }
+    else
+      slot.pframe = make_row_child(prefix, index, "pframe", TPL_PORTRAIT, 122)
+      slot.portrait = make_row_child(prefix, index, "portrait", TPL_ICON, 123)
+      slot.star = make_row_child(prefix, index, "star", TPL_ICON, 125)
+      slot.title = make_row_child(prefix, index, "title", TPL_BADGE, 122)
+      slot.ic_prov = make_row_child(prefix, index, "ic_prov", TPL_ICON, 122)
+      slot.lbl_prov = make_row_child(prefix, index, "lbl_prov", TPL_VALUE, 122)
+      slot.status = make_row_child(prefix, index, "status", TPL_VALUE, 122)
+      slot.ic_units = make_row_child(prefix, index, "ic_units", TPL_ICON, 122)
+      slot.lbl_units = make_row_child(prefix, index, "lbl_units", TPL_VALUE, 122)
+      slot.ic_upkeep = make_row_child(prefix, index, "ic_upkeep", TPL_ICON, 122)
+      slot.lbl_upkeep = make_row_child(prefix, index, "lbl_upkeep", TPL_VALUE, 122)
+      slot.ic_move = make_row_child(prefix, index, "ic_move", TPL_ICON, 122)
+      slot.lbl_move = make_row_child(prefix, index, "lbl_move", TPL_VALUE, 122)
+      slot.decor = {
+        slot.pframe, slot.portrait, slot.star, slot.title,
+        slot.ic_prov, slot.lbl_prov, slot.status,
+        slot.ic_units, slot.lbl_units, slot.ic_upkeep, slot.lbl_upkeep, slot.ic_move, slot.lbl_move,
+      }
+    end
+    for j = 1, max_buttons do
+      local b = make(panel, prefix .. "_row_" .. index .. "_btn_" .. j, TPL_BUTTON)
+      slot.buttons[j] = b
+      slot.button_ids[j] = read_method(b, "Id", "")
+      bump_priority(b, 123)
+    end
+    pool[index] = slot
+  end
+  return slot
+end
+
+local function ensure_section(index)
+  if widgets == nil or not valid(panel) then
+    return nil
+  end
+  local comp = widgets.sections[index]
+  if comp == nil then
+    comp = make(panel, "section_" .. index, TPL_LABEL)
+    bump_priority(comp, 121)
+    widgets.sections[index] = comp
+  end
+  return comp
+end
+
+local function ensure_divider(index)
+  if widgets == nil or not valid(panel) then
+    return nil
+  end
+  local comp = widgets.dividers[index]
+  if comp == nil then
+    comp = make(panel, "divider_" .. index, TPL_ACCENT)
+    bump_priority(comp, 121)
+    widgets.dividers[index] = comp
+  end
+  return comp
+end
+
+local function hide_panel_slots()
+  if widgets == nil then
+    return
+  end
+  local pools = { widgets.legion_rows, widgets.member_rows, widgets.unassigned_rows }
+  for pi = 1, #pools do
+    for _, slot in pairs(pools[pi]) do
+      set_visible(slot.row, false)
+      if type(slot.decor) == "table" then
+        for d = 1, #slot.decor do
+          set_visible(slot.decor[d], false)
+        end
+      end
+      for j = 1, slot.button_count do
+        set_visible(slot.buttons[j], false)
+      end
+    end
+  end
+  for _, c in pairs(widgets.sections) do
+    set_visible(c, false)
+  end
+  for _, c in pairs(widgets.dividers) do
+    set_visible(c, false)
+  end
+end
+
+local function create_panel(h)
+  local p = make(h, "panel", TPL_PANEL)
+  if not valid(p) then
+    return
+  end
+  panel = p
+  widgets = {
+    legion_rows = {},
+    member_rows = {},
+    unassigned_rows = {},
+    sections = {},
+    dividers = {},
+  }
+  widgets.title = make(panel, "title", TPL_HEADER)
+  widgets.new_btn = make(panel, "new_btn", TPL_BUTTON)
+  widgets.refresh_btn = make(panel, "refresh_btn", TPL_BUTTON)
+  widgets.close_btn = make(panel, "close_btn", TPL_BUTTON)
+  widgets.prev_btn = make(panel, "prev_btn", TPL_BUTTON)
+  widgets.next_btn = make(panel, "next_btn", TPL_BUTTON)
+  widgets.page_label = make(panel, "page_label", TPL_LABEL)
+  widgets.status_label = make(panel, "status_label", TPL_LABEL)
+  pcall(function()
+    panel:PropagatePriority(120)
+  end)
+  bump_priority(widgets.title, 121)
+  bump_priority(widgets.new_btn, 121)
+  bump_priority(widgets.refresh_btn, 121)
+  bump_priority(widgets.close_btn, 121)
+  bump_priority(widgets.prev_btn, 121)
+  bump_priority(widgets.next_btn, 121)
+  bump_priority(widgets.page_label, 121)
+  bump_priority(widgets.status_label, 121)
+  set_visible(widgets.prev_btn, false)
+  set_visible(widgets.next_btn, false)
+  set_visible(widgets.page_label, false)
+  set_visible(widgets.status_label, false)
+  set_visible(panel, false)
+end
+
+-- ---------------- 菜单控件池 ----------------
+
+local function create_menu(h)
+  local mp = make(h, "menu_panel", TPL_PANEL)
+  if not valid(mp) then
+    return
+  end
+  menu_panel = mp
+  menu_widgets = { items = {}, count = 0 }
+  menu_widgets.title = make(menu_panel, "menu_title", TPL_HEADER)
+  menu_widgets.close_btn = make(menu_panel, "menu_close", TPL_BUTTON)
+  menu_widgets.close_id = read_method(menu_widgets.close_btn, "Id", ID_MENU_CLOSE)
+  pcall(function()
+    menu_panel:PropagatePriority(145)
+  end)
+  bump_priority(menu_widgets.title, 146)
+  bump_priority(menu_widgets.close_btn, 146)
+  set_visible(menu_panel, false)
+end
+
+local function ensure_menu_item(index)
+  if menu_widgets == nil or not valid(menu_panel) then
+    return nil
+  end
+  local item = menu_widgets.items[index]
+  if item == nil then
+    local comp = make(menu_panel, "menu_item_" .. index, TPL_BUTTON)
+    if not valid(comp) then
+      return nil
+    end
+    item = {
+      comp = comp,
+      id = read_method(comp, "Id", PREFIX .. "menu_item_" .. index),
+    }
+    menu_widgets.items[index] = item
+    menu_widgets.count = menu_widgets.count + 1
+    bump_priority(comp, 146)
+    pcall(function()
+      menu_panel:PropagatePriority(145)
+    end)
+    bump_priority(comp, 146)
+  end
+  return item
+end
+
+-- ---------------- 输入弹窗控件池 ----------------
+
+local function create_dialog(h)
+  local dp = make(h, "dialog_panel", TPL_PANEL)
+  if not valid(dp) then
+    return
+  end
+  dialog_panel = dp
+  dialog_widgets = {}
+  dialog_widgets.title = make(dialog_panel, "dialog_title", TPL_HEADER)
+  dialog_widgets.input = make(dialog_panel, "dialog_input", TPL_INPUT)
+  dialog_widgets.ok = make(dialog_panel, "dialog_ok", TPL_BUTTON)
+  dialog_widgets.cancel = make(dialog_panel, "dialog_cancel", TPL_BUTTON)
+  pcall(function()
+    dialog_panel:PropagatePriority(155)
+  end)
+  bump_priority(dialog_widgets.title, 156)
+  bump_priority(dialog_widgets.input, 156)
+  bump_priority(dialog_widgets.ok, 156)
+  bump_priority(dialog_widgets.cancel, 156)
+  set_visible(dialog_panel, false)
+end
+
+-- ---------------- 前向声明 ----------------
+
+local request_ui_refresh
+local apply_ui
+local render_menu
+local render_dialog
+local close_menu
+
+-- ---------------- 面板渲染 ----------------
+
+local function build_panel_items()
+  local items = {}
+  local legions = (type(snapshot) == "table" and type(snapshot.legions) == "table") and snapshot.legions or {}
+  local unassigned = (type(snapshot) == "table" and type(snapshot.unassigned) == "table") and snapshot.unassigned or {}
+
+  items[#items + 1] = { kind = "section", text = T("section_legions", #legions), height = ITEM_H_SECTION }
+  for i = 1, #legions do
+    local legion = legions[i]
+    if type(legion) == "table" then
+      local is_exp = expanded_legions[legion.id] == true
+      items[#items + 1] = {
+        kind = "legion",
+        legion = legion,
+        expanded = is_exp,
+        height = ITEM_H_LEGION,
+      }
+      if is_exp and type(legion.members) == "table" then
+        for j = 1, #legion.members do
+          local member = legion.members[j]
+          if type(member) == "table" then
+            items[#items + 1] = {
+              kind = "member",
+              legion = legion,
+              force = member,
+              is_leader = (member.mf_cqi == legion.leader_mf_cqi),
+              height = ITEM_H_MEMBER,
+            }
+          end
+        end
+      end
+    end
+  end
+  items[#items + 1] = { kind = "divider", height = ITEM_H_DIVIDER }
+  items[#items + 1] = { kind = "section", text = T("section_unassigned", #unassigned), height = ITEM_H_SECTION }
+  for i = 1, #unassigned do
+    local force = unassigned[i]
+    if type(force) == "table" then
+      items[#items + 1] = { kind = "unassigned", force = force, height = ITEM_H_UNASSIGNED }
+    end
+  end
+  return items
+end
+
+local function paginate_items(items, list_h)
+  local pages = {}
+  local cur = {}
+  local cur_h = 0
+  for i = 1, #items do
+    local it = items[i]
+    if #cur > 0 and cur_h + it.height > list_h then
+      pages[#pages + 1] = cur
+      cur = {}
+      cur_h = 0
+    end
+    cur[#cur + 1] = it
+    cur_h = cur_h + it.height
+  end
+  pages[#pages + 1] = cur
+  return pages
+end
+
+local function render_panel()
+  if not valid(panel) or widgets == nil then
+    return
+  end
+  local rx, ry, rw, rh = get_root_geometry()
+  local panel_w = 860
+  local panel_h = math.floor(math.min(680, math.max(360, rh - 160)))
+  local panel_x = rx + math.floor((rw - panel_w) * 0.56)
+  local min_x = rx + 12
+  local max_x = rx + rw - panel_w - 12
+  if max_x < min_x then
+    max_x = min_x
+  end
+  if panel_x < min_x then
+    panel_x = min_x
+  end
+  if panel_x > max_x then
+    panel_x = max_x
+  end
+  local panel_y = ry + math.floor((rh - panel_h) / 2)
+  if panel_y < ry + 12 then
+    panel_y = ry + 12
+  end
+  place(panel, panel_x, panel_y, panel_w, panel_h)
+  set_visible(panel, true)
+
+  panel_clicks = {}
+  button_rects = {}
+
+  -- 顶栏
+  local title_x = panel_x + 14
+  local top_y = panel_y + 10
+  local top_h = 34
+  local close_w = 34
+  local close_x = panel_x + panel_w - 12 - close_w
+  place(widgets.close_btn, close_x, top_y, close_w, top_h)
+  set_text(widgets.close_btn, T("close_btn"))
+  set_tooltip(widgets.close_btn, T("close_tip"))
+  set_btn_disabled(widgets.close_btn, false)
+  set_visible(widgets.close_btn, true)
+
+  local refresh_w = 64
+  local refresh_x = close_x - 6 - refresh_w
+  place(widgets.refresh_btn, refresh_x, top_y, refresh_w, top_h)
+  set_text(widgets.refresh_btn, T("refresh_btn"))
+  set_tooltip(widgets.refresh_btn, T("refresh_tip"))
+  set_btn_disabled(widgets.refresh_btn, false)
+  set_visible(widgets.refresh_btn, true)
+
+  local new_w = 116
+  local new_x = refresh_x - 6 - new_w
+  place(widgets.new_btn, new_x, top_y, new_w, top_h)
+  set_text(widgets.new_btn, T("new_btn"))
+  set_tooltip(widgets.new_btn, T("new_tip"))
+  set_btn_disabled(widgets.new_btn, false)
+  set_visible(widgets.new_btn, true)
+
+  local title_w = new_x - 6 - title_x
+  if title_w < 100 then
+    title_w = 100
+  end
+  place(widgets.title, title_x, top_y, title_w, top_h)
+  set_text(widgets.title, T("title"))
+  set_visible(widgets.title, true)
+
+  -- 列表区（扁平化虚拟表 + 分页）
+  local top_bar_h = 52
+  local bottom_bar_h = 44
+  local list_x = panel_x + 12
+  local list_y = panel_y + top_bar_h
+  local list_w = panel_w - 24
+  local list_h = panel_h - top_bar_h - bottom_bar_h
+  if list_h < 60 then
+    list_h = 60
+  end
+
+  local items = build_panel_items()
+  local pages = paginate_items(items, list_h)
+  total_page_count = #pages
+  if total_page_count < 1 then
+    total_page_count = 1
+  end
+  if current_page < 1 then
+    current_page = 1
+  end
+  if current_page > total_page_count then
+    current_page = total_page_count
+  end
+  local page_items = pages[current_page] or {}
+
+  hide_panel_slots()
+  local y = list_y
+  local leg_i, mem_i, una_i, sec_i, div_i = 0, 0, 0, 0, 0
+  local content_right = list_x + list_w - 10
+
+  local function render_force_card(slot, force, card_x, card_y, card_w, card_h, is_leader, specs)
+    place(slot.row, card_x, card_y, card_w, card_h)
+    set_text(slot.row, "")
+    set_visible(slot.row, true)
+
+    -- 左侧 68x68 正方形金边领主大头像（1:1 匹配 Portholes 原图比例，零变形）+ 主帅金星
+    place(slot.pframe, card_x + 8, card_y + 5, 68, 68)
+    set_visible(slot.pframe, true)
+    local ppath = (type(force.portrait_path) == "string" and force.portrait_path ~= "") and force.portrait_path or ICON_ARMY
+    place(slot.portrait, card_x + 10, card_y + 7, 64, 64)
+    set_image(slot.portrait, ppath)
+    set_visible(slot.portrait, true)
+    if is_leader then
+      place(slot.star, card_x + 2, card_y + 1, 22, 22)
+      set_image(slot.star, ICON_LEADER_STAR)
+      bump_priority(slot.star, 125)
+      set_visible(slot.star, true)
+    else
+      set_visible(slot.star, false)
+    end
+
+    -- 中间双行信息区
+    local info_x = card_x + 88
+    local top_row_y = card_y + 13
+    local bot_row_y = card_y + 45
+    local leader_text = tostring(force.leader_name or "")
+    if is_leader then
+      leader_text = leader_text .. T("lbl_leader_tag")
+    end
+    place(slot.title, info_x, top_row_y, 210, 22)
+    set_text(slot.title, leader_text)
+    set_visible(slot.title, true)
+
+    place(slot.ic_prov, info_x + 214, top_row_y + 3, 16, 16)
+    set_image(slot.ic_prov, ICON_PROVINCES)
+    set_visible(slot.ic_prov, true)
+    place(slot.lbl_prov, info_x + 234, top_row_y + 1, 130, 20)
+    set_text(slot.lbl_prov, force_province_text(force))
+    set_visible(slot.lbl_prov, true)
+
+    place(slot.status, info_x + 368, top_row_y + 1, 110, 20)
+    set_text(slot.status, "[" .. directive_text(force.effective_directive) .. "]")
+    set_visible(slot.status, true)
+
+    -- 下行：兵牌 13/20 + 金币维护费 + 行动力 100%
+    place(slot.ic_units, info_x, bot_row_y + 1, 16, 16)
+    set_image(slot.ic_units, ICON_FORCES)
+    set_visible(slot.ic_units, true)
+    place(slot.lbl_units, info_x + 20, bot_row_y, 70, 20)
+    set_text(slot.lbl_units, T("lbl_units_ratio", fmt_int(force.unit_count)))
+    set_visible(slot.lbl_units, true)
+
+    place(slot.ic_upkeep, info_x + 96, bot_row_y + 1, 16, 16)
+    set_image(slot.ic_upkeep, ICON_INCOME)
+    set_visible(slot.ic_upkeep, true)
+    place(slot.lbl_upkeep, info_x + 116, bot_row_y, 84, 20)
+    set_text(slot.lbl_upkeep, tostring(fmt_int(force.upkeep)))
+    set_visible(slot.lbl_upkeep, true)
+
+    place(slot.ic_move, info_x + 206, bot_row_y + 1, 16, 16)
+    set_image(slot.ic_move, ICON_MOVESPEED)
+    set_visible(slot.ic_move, true)
+    place(slot.lbl_move, info_x + 226, bot_row_y, 130, 20)
+    set_text(slot.lbl_move, T("lbl_move", fmt_int(force.ap_percent)))
+    set_visible(slot.lbl_move, true)
+
+    layout_buttons(slot, specs, content_right, card_y + math.floor((card_h - 28) / 2), 28, panel_clicks)
+  end
+
+  for ii = 1, #page_items do
+    local it = page_items[ii]
+    local ok_item, err_item = xpcall(function()
+    if it.kind == "section" then
+      sec_i = sec_i + 1
+      local lbl = ensure_section(sec_i)
+      if valid(lbl) then
+        place(lbl, list_x, y + 2, list_w, 24)
+        set_text(lbl, it.text or "")
+        set_visible(lbl, true)
+      end
+    elseif it.kind == "divider" then
+      div_i = div_i + 1
+      local acc = ensure_divider(div_i)
+      if valid(acc) then
+        place(acc, list_x, y + 5, list_w, 2)
+        set_visible(acc, true)
+      end
+    elseif it.kind == "legion" then
+      leg_i = leg_i + 1
+      local legion = it.legion
+      local slot = ensure_row_slot(widgets.legion_rows, "legion", TPL_ROW, 4, leg_i)
+      if slot ~= nil and valid(slot.row) then
+        local arrow = it.expanded and "▼" or "▶"
+        local specs = {
+          {
+            w = 84,
+            text = T("btn_directive"),
+            tip = T("tip_directive_legion"),
+            action = {
+              type = "open_directive_legion",
+              legion_id = legion.id,
+              button_id = slot.button_ids[1],
+            },
+          },
+          {
+            w = 56,
+            text = T("btn_rename"),
+            tip = T("tip_rename"),
+            action = { type = "open_rename", legion_id = legion.id, name = legion.name },
+          },
+          {
+            w = 56,
+            text = T("btn_delete"),
+            tip = T("tip_delete"),
+            action = { type = "delete_legion", legion_id = legion.id, name = legion.name },
+          },
+        }
+        local card_y = y + 2
+        local card_h = 54
+        place(slot.row, list_x, card_y, list_w, card_h)
+        set_text(slot.row, "")
+        set_tooltip(slot.row, T("tip_expand"))
+        set_visible(slot.row, true)
+        if slot.row_id ~= "" then
+          panel_clicks[slot.row_id] = { type = "toggle_expand", legion_id = legion.id }
+        end
+
+        place(slot.arrow, list_x + 10, card_y + 15, 20, 24)
+        set_text(slot.arrow, arrow)
+        set_visible(slot.arrow, true)
+
+        place(slot.banner, list_x + 32, card_y + 10, 34, 34)
+        set_image(slot.banner, ICON_BANNER)
+        set_visible(slot.banner, true)
+
+        local info_x = list_x + 76
+        place(slot.title, info_x, card_y + 6, 260, 22)
+        set_text(slot.title, tostring(legion.name or ""))
+        set_visible(slot.title, true)
+
+        place(slot.status, info_x + 266, card_y + 7, 160, 20)
+        set_text(slot.status, "[" .. directive_text(legion.directive) .. "]")
+        set_visible(slot.status, true)
+
+        place(slot.ic_army, info_x, card_y + 31, 16, 16)
+        set_image(slot.ic_army, ICON_ARMY)
+        set_visible(slot.ic_army, true)
+        place(slot.lbl_army, info_x + 20, card_y + 30, 92, 20)
+        set_text(slot.lbl_army, T("lbl_forces", fmt_int(legion.force_count)))
+        set_visible(slot.lbl_army, true)
+
+        place(slot.ic_units, info_x + 120, card_y + 31, 16, 16)
+        set_image(slot.ic_units, ICON_FORCES)
+        set_visible(slot.ic_units, true)
+        place(slot.lbl_units, info_x + 140, card_y + 30, 92, 20)
+        set_text(slot.lbl_units, T("lbl_units", fmt_int(legion.total_unit_count)))
+        set_visible(slot.lbl_units, true)
+
+        place(slot.ic_upkeep, info_x + 240, card_y + 31, 16, 16)
+        set_image(slot.ic_upkeep, ICON_INCOME)
+        set_visible(slot.ic_upkeep, true)
+        place(slot.lbl_upkeep, info_x + 260, card_y + 30, 100, 20)
+        set_text(slot.lbl_upkeep, tostring(fmt_int(legion.total_upkeep)))
+        set_visible(slot.lbl_upkeep, true)
+
+        layout_buttons(slot, specs, content_right, card_y + 13, 28, panel_clicks)
+      else
+        log("legion slot invalid! idx=" .. tostring(leg_i) .. " row_valid=" .. tostring(slot ~= nil and valid(slot.row)))
+      end
+    elseif it.kind == "member" then
+      mem_i = mem_i + 1
+      local legion = it.legion
+      local force = it.force
+      local is_leader = it.is_leader == true
+      local slot = ensure_row_slot(widgets.member_rows, "member", TPL_SUBROW, 4, mem_i)
+      if slot ~= nil and valid(slot.row) then
+        local specs = {
+          {
+            w = 78,
+            text = T("btn_directive"),
+            tip = T("tip_directive_force"),
+            action = {
+              type = "open_directive_member",
+              legion_id = legion.id,
+              mf_cqi = force.mf_cqi,
+              is_leader = is_leader,
+              button_id = slot.button_ids[1],
+            },
+          },
+          {
+            w = 54,
+            text = T("btn_locate"),
+            tip = T("tip_locate"),
+            action = { type = "locate", force = force },
+          },
+        }
+        if not is_leader then
+          specs[#specs + 1] = {
+            w = 54,
+            text = T("btn_setleader"),
+            tip = T("tip_setleader"),
+            action = { type = "set_leader", legion_id = legion.id, mf_cqi = force.mf_cqi },
+          }
+        end
+        specs[#specs + 1] = {
+          w = 54,
+          text = T("btn_remove"),
+          tip = T("tip_remove"),
+          action = { type = "remove_member", legion_id = legion.id, mf_cqi = force.mf_cqi },
+        }
+        render_force_card(slot, force, list_x + 22, y + 2, list_w - 22, 78, is_leader, specs)
+      end
+    elseif it.kind == "unassigned" then
+      una_i = una_i + 1
+      local force = it.force
+      local slot = ensure_row_slot(widgets.unassigned_rows, "unassigned", TPL_ROW, 4, una_i)
+      if slot ~= nil and valid(slot.row) then
+        local specs = {
+          {
+            w = 78,
+            text = T("btn_directive"),
+            tip = T("tip_directive_force"),
+            action = {
+              type = "open_directive_force",
+              mf_cqi = force.mf_cqi,
+              button_id = slot.button_ids[1],
+            },
+          },
+          {
+            w = 108,
+            text = T("btn_join"),
+            tip = T("tip_join"),
+            action = {
+              type = "open_join",
+              mf_cqi = force.mf_cqi,
+              force_name = force.leader_name,
+              button_id = slot.button_ids[2],
+            },
+          },
+          {
+            w = 54,
+            text = T("btn_locate"),
+            tip = T("tip_locate"),
+            action = { type = "locate", force = force },
+          },
+        }
+        render_force_card(slot, force, list_x, y + 2, list_w, 78, false, specs)
+      else
+        log("unassigned slot invalid! idx=" .. tostring(una_i) .. " row_valid=" .. tostring(slot ~= nil and valid(slot.row)))
+      end
+    end
+    end, function(e)
+      if type(debug) == "table" and type(debug.traceback) == "function" then
+        return debug.traceback(tostring(e), 2)
+      end
+      return tostring(e)
+    end)
+    if not ok_item then
+      log("render item[" .. tostring(ii) .. "] kind=" .. tostring(it.kind) .. " ERROR: " .. tostring(err_item))
+    end
+    y = y + it.height
+  end
+
+  -- 底栏：分页 + 状态提示
+  local bottom_y = panel_y + panel_h - 42
+  local prev_x = panel_x + 14
+  place(widgets.prev_btn, prev_x, bottom_y + 4, 32, 28)
+  set_text(widgets.prev_btn, T("prev_btn"))
+  set_tooltip(widgets.prev_btn, T("tip_prev"))
+  set_btn_disabled(widgets.prev_btn, current_page <= 1)
+  set_visible(widgets.prev_btn, true)
+
+  place(widgets.page_label, prev_x + 38, bottom_y + 4, 84, 28)
+  set_text(widgets.page_label, string.format(T("page_fmt"), current_page, total_page_count))
+  set_visible(widgets.page_label, true)
+
+  local next_x = prev_x + 38 + 84 + 6
+  place(widgets.next_btn, next_x, bottom_y + 4, 32, 28)
+  set_text(widgets.next_btn, T("next_btn"))
+  set_tooltip(widgets.next_btn, T("tip_next"))
+  set_btn_disabled(widgets.next_btn, current_page >= total_page_count)
+  set_visible(widgets.next_btn, true)
+
+  local status_x = next_x + 32 + 12
+  local status_w = panel_x + panel_w - 14 - status_x
+  place(widgets.status_label, status_x, bottom_y + 4, status_w, 28)
+  set_text(widgets.status_label, status_text or "")
+  set_visible(widgets.status_label, true)
+end
+
+-- ---------------- 菜单渲染 ----------------
+
+render_menu = function()
+  if menu_state == nil then
+    if valid(menu_panel) then
+      set_visible(menu_panel, false)
+    end
+    menu_clicks = {}
+    return
+  end
+  if menu_widgets == nil then
+    return
+  end
+  local rx, ry, rw, rh = get_root_geometry()
+  local items = type(menu_state.items) == "table" and menu_state.items or {}
+  local n = #items
+  if n < 1 then
+    n = 1
+  end
+  local menu_w = 244
+  local header_h = 34
+  local item_h = 28
+  local item_gap = 3
+  local menu_h = header_h + n * (item_h + item_gap) + 8
+  local anchor = button_rects[menu_state.anchor_id]
+  local mx, my
+  if type(anchor) == "table" then
+    mx = anchor.x
+    my = anchor.y + anchor.h + 4
+  else
+    mx = rx + math.floor((rw - menu_w) / 2)
+    my = ry + 120
+  end
+  if mx + menu_w > rx + rw - 8 then
+    mx = rx + rw - 8 - menu_w
+  end
+  if mx < rx + 8 then
+    mx = rx + 8
+  end
+  if my + menu_h > ry + rh - 8 then
+    if type(anchor) == "table" then
+      my = anchor.y - menu_h - 4
+    else
+      my = ry + rh - 8 - menu_h
+    end
+  end
+  if my < ry + 8 then
+    my = ry + 8
+  end
+  place(menu_panel, mx, my, menu_w, menu_h)
+  set_visible(menu_panel, true)
+
+  place(menu_widgets.title, mx + 10, my + 4, menu_w - 10 - 34, 26)
+  set_text(menu_widgets.title, menu_state.title or "")
+  set_visible(menu_widgets.title, true)
+  place(menu_widgets.close_btn, mx + menu_w - 30, my + 5, 22, 22)
+  set_text(menu_widgets.close_btn, T("menu_close"))
+  set_tooltip(menu_widgets.close_btn, T("close_tip"))
+  set_btn_disabled(menu_widgets.close_btn, false)
+  set_visible(menu_widgets.close_btn, true)
+
+  menu_clicks = {}
+  local shown = 0
+  for i = 1, #items do
+    local it = items[i]
+    local item = ensure_menu_item(i)
+    if item ~= nil and valid(item.comp) then
+      local iy = my + header_h + (i - 1) * (item_h + item_gap)
+      place(item.comp, mx + 8, iy, menu_w - 16, item_h)
+      set_text(item.comp, it.text or "")
+      set_tooltip(item.comp, it.tip or it.text or "")
+      local disabled = it.disabled == true
+      set_btn_disabled(item.comp, disabled)
+      set_visible(item.comp, true)
+      if not disabled and type(it.on_click) == "function" then
+        menu_clicks[item.id] = { enabled = true, on_click = it.on_click }
+      end
+      shown = i
+    end
+  end
+  if menu_widgets.count > 0 then
+    for i = shown + 1, menu_widgets.count do
+      local item = menu_widgets.items[i]
+      if item ~= nil then
+        set_visible(item.comp, false)
+      end
+    end
+  end
+end
+
+-- ---------------- 输入弹窗渲染 ----------------
+
+render_dialog = function()
+  if dialog_state == nil then
+    if valid(dialog_panel) then
+      set_visible(dialog_panel, false)
+    end
+    return
+  end
+  if dialog_widgets == nil then
+    return
+  end
+  local rx, ry, rw, rh = get_root_geometry()
+  local dw, dh = 420, 148
+  local dx = rx + math.floor((rw - dw) / 2)
+  local dy = ry + math.floor((rh - dh) / 2) - 30
+  if dx < rx + 12 then
+    dx = rx + 12
+  end
+  if dy < ry + 12 then
+    dy = ry + 12
+  end
+  place(dialog_panel, dx, dy, dw, dh)
+  set_visible(dialog_panel, true)
+
+  place(dialog_widgets.title, dx + 16, dy + 8, dw - 32, 28)
+  set_text(dialog_widgets.title, dialog_state.title or "")
+  set_visible(dialog_widgets.title, true)
+
+  place(dialog_widgets.input, dx + 16, dy + 44, dw - 32, 32)
+  if dialog_state.needs_init then
+    set_input_text(dialog_widgets.input, dialog_state.initial_text or "")
+    dialog_state.needs_init = false
+  end
+  pcall(function()
+    dialog_widgets.input:SetInteractive(true)
+  end)
+  set_visible(dialog_widgets.input, true)
+
+  local bw, bh = 96, 30
+  local by = dy + dh - 12 - bh
+  local cancel_x = dx + dw - 16 - bw
+  local ok_x = cancel_x - 8 - bw
+  place(dialog_widgets.ok, ok_x, by, bw, bh)
+  set_text(dialog_widgets.ok, T("input_ok"))
+  set_tooltip(dialog_widgets.ok, T("input_ok"))
+  set_btn_disabled(dialog_widgets.ok, false)
+  set_visible(dialog_widgets.ok, true)
+  place(dialog_widgets.cancel, cancel_x, by, bw, bh)
+  set_text(dialog_widgets.cancel, T("input_cancel"))
+  set_tooltip(dialog_widgets.cancel, T("input_cancel"))
+  set_btn_disabled(dialog_widgets.cancel, false)
+  set_visible(dialog_widgets.cancel, true)
+end
+
+-- ---------------- 统一刷新调度 ----------------
+
+local mount_retry_count = 0
+local mount_retry_scheduled = false
+
+local function schedule_mount_retry()
+  if mount_retry_scheduled or mount_retry_count >= 60 then
+    return
+  end
+  local cm = env.cm
+  if cm == nil or type(cm.real_callback) ~= "function" then
+    return
+  end
+  mount_retry_scheduled = true
+  mount_retry_count = mount_retry_count + 1
+  local ok = pcall(function()
+    cm:real_callback(function()
+      mount_retry_scheduled = false
+      request_ui_refresh()
+    end, 500)
+  end)
+  if not ok then
+    mount_retry_scheduled = false
+  end
+end
+
+apply_ui = function()
+  local h = get_hud()
+  local hud_visible = false
+  if valid(h) then
+    local ok_v, v = pcall(function()
+      return h:VisibleFromRoot()
+    end)
+    if ok_v then
+      hud_visible = v == true
+    else
+      hud_visible = true
+    end
+    -- 轮盘入口按钮随 UI 创建而挂载（面板关闭时也需存在）
+    ensure_entry()
+    if valid(entry) then
+      mount_retry_count = 0
+    else
+      schedule_mount_retry()
+    end
+  end
+
+  if panel_open and valid(h) and hud_visible then
+    if not valid(panel) then
+      create_panel(h)
+    end
+    if valid(panel) then
+      local ok, err = xpcall(render_panel, function(e)
+        if type(debug) == "table" and type(debug.traceback) == "function" then
+          return debug.traceback(tostring(e), 2)
+        end
+        return tostring(e)
+      end)
+      if not ok then
+        log("render panel failed: " .. tostring(err))
+      end
+      set_visible(panel, true)
+    end
+  else
+    if valid(panel) then
+      set_visible(panel, false)
+    end
+    panel_clicks = {}
+  end
+  sync_entry_state()
+
+  if menu_state ~= nil and panel_open and hud_visible and valid(h) then
+    if not valid(menu_panel) then
+      create_menu(h)
+    end
+    local ok, err = pcall(render_menu)
+    if not ok then
+      log("render menu failed: " .. tostring(err))
+    end
+  else
+    if valid(menu_panel) then
+      set_visible(menu_panel, false)
+    end
+    menu_clicks = {}
+  end
+
+  if dialog_state ~= nil and hud_visible and valid(h) then
+    if not valid(dialog_panel) then
+      create_dialog(h)
+    end
+    local ok, err = pcall(render_dialog)
+    if not ok then
+      log("render dialog failed: " .. tostring(err))
+    end
+  else
+    if valid(dialog_panel) then
+      set_visible(dialog_panel, false)
+    end
+  end
+end
+
+request_ui_refresh = function()
+  if render_scheduled then
+    return
+  end
+  render_scheduled = true
+  defer(function()
+    render_scheduled = false
+    local ok, err = pcall(apply_ui)
+    if not ok then
+      log("UI refresh failed: " .. tostring(err))
+    end
+  end)
+end
+
+-- ---------------- 业务动作 ----------------
+
+local function close_panel()
+  panel_open = false
+  menu_state = nil
+  menu_clicks = {}
+  dialog_state = nil
+  request_ui_refresh()
+end
+
+local function toggle_panel()
+  if panel_open then
+    close_panel()
+    return
+  end
+  if state_ref ~= nil and type(state_ref.reconcile) == "function" then
+    local ok, changed, snap = pcall(state_ref.reconcile)
+    if ok and type(snap) == "table" then
+      snapshot = snap
+    end
+  end
+  panel_open = true
+  request_ui_refresh()
+end
+
+local function do_refresh()
+  if state_ref ~= nil and type(state_ref.reconcile) == "function" then
+    local ok, changed, snap = pcall(state_ref.reconcile)
+    if ok and type(snap) == "table" then
+      snapshot = snap
+    end
+  end
+  status_text = T("status_refreshed")
+end
+
+local function locate_force(force)
+  if type(force) ~= "table" then
+    return
+  end
+  local cm = env.cm
+  if cm == nil then
+    return
+  end
+  local d, b, h = 12, 0, 10
+  if type(cm.get_camera_position) == "function" then
+    local ok, packed = pcall(function()
+      local out = { cm:get_camera_position() }
+      return out
+    end)
+    if ok and type(packed) == "table" then
+      -- 与 T0 实证一致：local _, _, d, b, h = cm:get_camera_position()
+      if type(packed[3]) == "number" and type(packed[4]) == "number" and type(packed[5]) == "number" then
+        d, b, h = packed[3], packed[4], packed[5]
+      end
+    end
+  end
+  local x = tonumber(force.display_x) or tonumber(force.pos_x) or 0
+  local y = tonumber(force.display_y) or tonumber(force.pos_y) or 0
+  if type(cm.scroll_camera_from_current) == "function" then
+    pcall(function()
+      cm:scroll_camera_from_current(false, 0.5, { x, y, d, b, h })
+    end)
+  end
+  status_text = T("status_located")
+end
+
+close_menu = function()
+  menu_state = nil
+  menu_clicks = {}
+end
+
+local function open_menu(trigger_id, anchor_id, title, items)
+  if menu_state ~= nil and menu_state.trigger_id == trigger_id then
+    close_menu()
+    request_ui_refresh()
+    return
+  end
+  menu_state = {
+    trigger_id = trigger_id,
+    anchor_id = anchor_id,
+    title = title,
+    items = items or {},
+  }
+  request_ui_refresh()
+end
+
+local function open_dialog(mode, legion_id, initial_name)
+  close_menu()
+  local title_key = "dialog_create_title"
+  if mode == "rename" then
+    title_key = "dialog_rename_title"
+  end
+  dialog_state = {
+    mode = mode,
+    legion_id = legion_id,
+    title = T(title_key),
+    initial_text = (mode == "rename" and tostring(initial_name or "") or ""),
+    needs_init = true,
+  }
+end
+
+local function confirm_dialog()
+  if dialog_state == nil then
+    return
+  end
+  local text = ""
+  if dialog_widgets ~= nil and valid(dialog_widgets.input) then
+    text = get_input_text(dialog_widgets.input)
+  end
+  if type(text) ~= "string" then
+    text = ""
+  end
+  local mode = dialog_state.mode
+  if mode == "create" then
+    local id = nil
+    if state_ref ~= nil and type(state_ref.create_legion) == "function" then
+      local ok, created = pcall(state_ref.create_legion, text, nil)
+      if ok then
+        id = created
+      end
+    end
+    if id ~= nil and state_ref ~= nil then
+      local legion = state_ref.get_legion ~= nil and state_ref.get_legion(id) or nil
+      local display_name = text
+      if type(legion) == "table" and type(legion.name) == "string" then
+        display_name = legion.name
+      end
+      status_text = T("status_created", tostring(display_name))
+      expanded_legions[id] = true
+    end
+    dialog_state = nil
+  elseif mode == "rename" then
+    if text == "" then
+      status_text = T("status_name_empty")
+      return
+    end
+    if state_ref ~= nil and type(state_ref.rename_legion) == "function" then
+      local ok, renamed = pcall(state_ref.rename_legion, dialog_state.legion_id, text)
+      if ok and renamed then
+        status_text = T("status_renamed", text)
+        dialog_state = nil
+      end
+    else
+      dialog_state = nil
+    end
+  end
+end
+
+local function build_directive_legion_menu(legion_id, button_id)
+  local items = {
+    {
+      text = T("menu_idle_legion"),
+      tip = T("tip_idle_legion"),
+      on_click = function()
+        if state_ref ~= nil and type(state_ref.set_legion_directive) == "function" then
+          state_ref.set_legion_directive(legion_id, { mode = "none" })
+        end
+        status_text = T("status_idle")
+      end,
+    },
+    {
+      text = T("menu_garrison_phase2"),
+      tip = T("tip_phase2"),
+      on_click = function()
+        status_text = T("status_phase2")
+      end,
+    },
+    {
+      text = T("menu_rally_phase2"),
+      tip = T("tip_phase2"),
+      on_click = function()
+        status_text = T("status_phase2")
+      end,
+    },
+  }
+  open_menu(button_id, button_id, T("menu_directive_legion"), items)
+end
+
+local function build_directive_member_menu(legion_id, mf_cqi, is_leader, button_id)
+  local items = {}
+  if not is_leader then
+    items[#items + 1] = {
+      text = T("menu_follow"),
+      tip = T("tip_follow"),
+      on_click = function()
+        if state_ref ~= nil and type(state_ref.set_force_directive) == "function" then
+          state_ref.set_force_directive(mf_cqi, { mode = "follow" })
+        end
+        status_text = T("status_follow")
+      end,
+    }
+  end
+  items[#items + 1] = {
+    text = T("menu_idle_force"),
+    tip = T("tip_idle_force"),
+    on_click = function()
+      if state_ref ~= nil and type(state_ref.set_force_directive) == "function" then
+        state_ref.set_force_directive(mf_cqi, { mode = "none" })
+      end
+      status_text = T("status_idle")
+    end,
+  }
+  items[#items + 1] = {
+    text = T("menu_single_phase2"),
+    tip = T("tip_phase2"),
+    on_click = function()
+      status_text = T("status_phase2")
+    end,
+  }
+  open_menu(button_id, button_id, T("menu_directive_force"), items)
+end
+
+local function build_directive_force_menu(mf_cqi, button_id)
+  local items = {
+    {
+      text = T("menu_idle_force"),
+      tip = T("tip_idle_force"),
+      on_click = function()
+        if state_ref ~= nil and type(state_ref.set_force_directive) == "function" then
+          state_ref.set_force_directive(mf_cqi, { mode = "none" })
+        end
+        status_text = T("status_idle")
+      end,
+    },
+    {
+      text = T("menu_single_phase2"),
+      tip = T("tip_phase2"),
+      on_click = function()
+        status_text = T("status_phase2")
+      end,
+    },
+  }
+  open_menu(button_id, button_id, T("menu_directive_force"), items)
+end
+
+local function build_join_menu(mf_cqi, force_name, button_id)
+  local legions = (type(snapshot) == "table" and type(snapshot.legions) == "table") and snapshot.legions or {}
+  local items = {}
+  if #legions == 0 then
+    items[1] = { text = T("menu_no_legion"), disabled = true }
+  else
+    for i = 1, #legions do
+      local legion = legions[i]
+      if type(legion) == "table" then
+        local target_id = legion.id
+        local target_name = tostring(legion.name or "")
+        items[#items + 1] = {
+          text = target_name,
+          on_click = function()
+            if state_ref ~= nil and type(state_ref.add_member) == "function" then
+              local ok, added = pcall(state_ref.add_member, target_id, mf_cqi)
+              if ok and added then
+                expanded_legions[target_id] = true
+                status_text = T("status_joined", tostring(force_name or ""), target_name)
+              end
+            end
+          end,
+        }
+      end
+    end
+  end
+  open_menu(button_id, button_id, T("menu_join_title"), items)
+end
+
+local function handle_action(action)
+  if type(action) ~= "table" then
+    return
+  end
+  local t = action.type
+  if t == "toggle_expand" then
+    local id = action.legion_id
+    if expanded_legions[id] then
+      expanded_legions[id] = nil
+    else
+      expanded_legions[id] = true
+    end
+  elseif t == "open_directive_legion" then
+    build_directive_legion_menu(action.legion_id, action.button_id)
+  elseif t == "open_directive_member" then
+    build_directive_member_menu(action.legion_id, action.mf_cqi, action.is_leader == true, action.button_id)
+  elseif t == "open_directive_force" then
+    build_directive_force_menu(action.mf_cqi, action.button_id)
+  elseif t == "open_join" then
+    build_join_menu(action.mf_cqi, action.force_name, action.button_id)
+  elseif t == "open_rename" then
+    open_dialog("rename", action.legion_id, action.name)
+  elseif t == "delete_legion" then
+    if state_ref ~= nil and type(state_ref.delete_legion) == "function" then
+      local ok, deleted = pcall(state_ref.delete_legion, action.legion_id)
+      if ok and deleted then
+        expanded_legions[action.legion_id] = nil
+        status_text = T("status_deleted", tostring(action.name or ""))
+      end
+    end
+  elseif t == "locate" then
+    locate_force(action.force)
+  elseif t == "set_leader" then
+    if state_ref ~= nil and type(state_ref.set_leader) == "function" then
+      local ok, done = pcall(state_ref.set_leader, action.legion_id, action.mf_cqi)
+      if ok and done then
+        status_text = T("status_setleader")
+      end
+    end
+  elseif t == "remove_member" then
+    if state_ref ~= nil and type(state_ref.remove_member) == "function" then
+      local ok, done = pcall(state_ref.remove_member, action.legion_id, action.mf_cqi)
+      if ok and done then
+        status_text = T("status_removed")
+      end
+    end
+  end
+end
+
+local function is_menu_trigger_action(action)
+  if type(action) ~= "table" then
+    return false
+  end
+  return action.type == "open_directive_legion"
+    or action.type == "open_directive_member"
+    or action.type == "open_directive_force"
+    or action.type == "open_join"
+end
+
+local function handle_click(id)
+  if type(id) ~= "string" or id:sub(1, 10) ~= PREFIX then
+    return
+  end
+  local action = panel_clicks[id]
+
+  -- 浮层菜单：关闭按钮 / 菜单项 / 点击其他控件自动收起
+  if menu_state ~= nil then
+    if menu_widgets ~= nil and id == menu_widgets.close_id then
+      close_menu()
+      request_ui_refresh()
+      return
+    end
+    local menu_item = menu_clicks[id]
+    if menu_item ~= nil then
+      if menu_item.enabled ~= false and type(menu_item.on_click) == "function" then
+        close_menu()
+        local ok, err = pcall(menu_item.on_click)
+        if not ok then
+          log("menu action failed: " .. tostring(err))
+        end
+        request_ui_refresh()
+      end
+      return
+    end
+    if id ~= ID_ENTRY and not is_menu_trigger_action(action) then
+      close_menu()
+      request_ui_refresh()
+    end
+  end
+
+  if id == ID_ENTRY then
+    toggle_panel()
+    return
+  end
+
+  -- 输入子弹窗
+  if dialog_state ~= nil then
+    if id == ID_DIALOG_OK then
+      local ok, err = pcall(confirm_dialog)
+      if not ok then
+        log("dialog confirm failed: " .. tostring(err))
+      end
+      request_ui_refresh()
+      return
+    elseif id == ID_DIALOG_CANCEL then
+      dialog_state = nil
+      request_ui_refresh()
+      return
+    elseif id:sub(1, 22) == ID_DIALOG_INPUT or id == ID_DIALOG_PANEL then
+      return
+    else
+      -- 弹窗打开期间屏蔽被遮挡控件点击
+      return
+    end
+  end
+
+  if id == ID_CLOSE_BTN then
+    close_panel()
+    return
+  end
+  if id == ID_NEW_BTN then
+    open_dialog("create")
+    request_ui_refresh()
+    return
+  end
+  if id == ID_REFRESH_BTN then
+    do_refresh()
+    request_ui_refresh()
+    return
+  end
+  if id == ID_PREV_BTN then
+    if current_page > 1 then
+      current_page = current_page - 1
+    end
+    request_ui_refresh()
+    return
+  end
+  if id == ID_NEXT_BTN then
+    if current_page < total_page_count then
+      current_page = current_page + 1
+    end
+    request_ui_refresh()
+    return
+  end
+
+  if action ~= nil then
+    local ok, err = pcall(handle_action, action)
+    if not ok then
+      log("action failed: " .. tostring(err))
+    end
+    request_ui_refresh()
+    return
+  end
+end
+
+-- ---------------- 生命周期 ----------------
+
+local function reset_ui_components()
+  entry = nil
+  group = nil
+  hud = nil
+  panel = nil
+  widgets = nil
+  menu_panel = nil
+  menu_widgets = nil
+  dialog_panel = nil
+  dialog_widgets = nil
+  menu_state = nil
+  dialog_state = nil
+  panel_clicks = {}
+  menu_clicks = {}
+  button_rects = {}
+  expanded_legions = {}
+  current_page = 1
+  total_page_count = 1
+  panel_open = false
+end
+
+local function bind_click_listener()
+  if listener_bound then
+    return
+  end
+  local core = env.core
+  if core == nil or type(core.add_listener) ~= "function" then
+    return
+  end
+  local ok, err = pcall(function()
+    core:add_listener(
+      "legion_manager_ui_click",
+      "ComponentLClickUp",
+      function(context)
+        if context == nil then
+          return false
+        end
+        local ok_id, id = pcall(function()
+          return context.string
+        end)
+        return ok_id and type(id) == "string" and id:sub(1, 10) == "legion_mg_"
+      end,
+      function(context)
+        local id = context.string
+        defer(function()
+          local ok_click, click_err = pcall(handle_click, id)
+          if not ok_click then
+            log("click failed: " .. tostring(click_err))
+          end
+        end)
+      end,
+      true
+    )
+  end)
+  if ok then
+    listener_bound = true
+  else
+    log("add_listener failed: " .. tostring(err))
+  end
+end
+
+local function bind_lifecycle()
+  if lifecycle_bound then
+    return
+  end
+  lifecycle_bound = true
+  local core = env.core
+  if core == nil then
+    return
+  end
+  if type(core.add_ui_created_callback) == "function" then
+    pcall(function()
+      core:add_ui_created_callback(function()
+        request_ui_refresh()
+      end)
+    end)
+  end
+  if type(core.add_ui_destroyed_callback) == "function" then
+    pcall(function()
+      core:add_ui_destroyed_callback(function()
+        reset_ui_components()
+      end)
+    end)
+  end
+end
+
+-- ---------------- 模块接口 ----------------
+
+function M.set_env(new_env)
+  env = new_env or {}
+end
+
+function M.init(state_module)
+  state_ref = state_module
+  is_zh = detect_zh()
+  bind_click_listener()
+  bind_lifecycle()
+  request_ui_refresh()
+end
+
+function M.on_state_changed(snap)
+  if type(snap) == "table" then
+    snapshot = snap
+  end
+  if panel_open then
+    request_ui_refresh()
+  end
+end
+
+return M

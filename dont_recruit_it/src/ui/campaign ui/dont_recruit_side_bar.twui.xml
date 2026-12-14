@@ -1,0 +1,53 @@
+<?xml version="1.0"?>
+<layout
+	version="142"
+	comment=""
+	precache_condition="">
+	<hierarchy>
+		<root this="9F1A2B3D-4D5E-4678-9ABC112233440001">
+			<dont_recruit_side_bar this="9F1A2B3D-4D5E-4678-9ABC112233440002"/>
+		</root>
+	</hierarchy>
+	<components>
+		<root
+			this="9F1A2B3D-4D5E-4678-9ABC112233440001"
+			id="root"
+			tooltipslocalised="true"
+			uniqueguid="9F1A2B3D-4D5E-4678-9ABC112233440001"
+			currentstate="9F1A2B3D-4D5E-4678-9ABC112233440003"
+			defaultstate="9F1A2B3D-4D5E-4678-9ABC112233440003">
+			<states>
+				<default
+					this="9F1A2B3D-4D5E-4678-9ABC112233440003"
+					name="default"
+					width="1600"
+					height="900"
+					uniqueguid="9F1A2B3D-4D5E-4678-9ABC112233440003"/>
+			</states>
+		</root>
+		<dont_recruit_side_bar
+			this="9F1A2B3D-4D5E-4678-9ABC112233440002"
+			id="dont_recruit_side_bar"
+			docking="Top Left"
+			priority="140"
+			tooltipslocalised="true"
+			uniqueguid="9F1A2B3D-4D5E-4678-9ABC112233440002"
+			currentstate="9F1A2B3D-4D5E-4678-9ABC112233440004"
+			defaultstate="9F1A2B3D-4D5E-4678-9ABC112233440004">
+			<componentimages>
+				<component_image
+					this="9F1A2B3D-4D5E-4678-9ABC112233440010"
+					uniqueguid="9F1A2B3D-4D5E-4678-9ABC112233440010"/>
+			</componentimages>
+			<states>
+				<sidebar
+					this="9F1A2B3D-4D5E-4678-9ABC112233440004"
+					name="sidebar"
+					width="46"
+					height="40"
+					interactive="false"
+					uniqueguid="9F1A2B3D-4D5E-4678-9ABC112233440004"/>
+			</states>
+		</dont_recruit_side_bar>
+	</components>
+</layout>

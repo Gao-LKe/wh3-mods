@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<layout version="142" comment="" precache_condition="">
+	<hierarchy>
+		<root this="F7DC0DC6-CD61-4AE2-91132509DBD0BCBA">
+			<legion_mg_portrait_frame this="8C528296-7481-4BDD-AA561138C3252B17"/>
+		</root>
+	</hierarchy>
+	<components>
+		<legion_mg_portrait_frame this="8C528296-7481-4BDD-AA561138C3252B17" id="legion_mg_portrait_frame" priority="120" tooltipslocalised="true"
+			uniqueguid="8C528296-7481-4BDD-AA561138C3252B17" currentstate="DF420AAF-E2B0-4A3A-A6E3C3BCFB841BE3" defaultstate="DF420AAF-E2B0-4A3A-A6E3C3BCFB841BE3">
+			<componentimages>
+				<component_image this="41A380E9-C62E-4C51-88E16B4D808CF615" uniqueguid="41A380E9-C62E-4C51-88E16B4D808CF615" imagepath="ui/skins/default/1x1_blank_white.png"/>
+			</componentimages>
+			<states>
+				<active this="DF420AAF-E2B0-4A3A-A6E3C3BCFB841BE3" name="active" uniqueguid="DF420AAF-E2B0-4A3A-A6E3C3BCFB841BE3" width="68" height="68" interactive="false">
+					<imagemetrics>
+						<image this="B9A106F9-7E4E-4588-911AD1456BD9B524" uniqueguid="B9A106F9-7E4E-4588-911AD1456BD9B524" componentimage="41A380E9-C62E-4C51-88E16B4D808CF615" width="68" height="68" colour="#A6864BFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="763F7EEA-369F-4185-AFA77D86CB614BFD" uniqueguid="763F7EEA-369F-4185-AFA77D86CB614BFD" componentimage="41A380E9-C62E-4C51-88E16B4D808CF615" width="66" height="66" colour="#12100DFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+					</imagemetrics>
+				</active>
+			</states>
+		</legion_mg_portrait_frame>
+		<root this="F7DC0DC6-CD61-4AE2-91132509DBD0BCBA" id="root" uniqueguid="F7DC0DC6-CD61-4AE2-91132509DBD0BCBA" tooltipslocalised="true"
+			currentstate="04B2F0E4-BCD7-4A59-824CE0509ECA091A" defaultstate="04B2F0E4-BCD7-4A59-824CE0509ECA091A">
+			<states>
+				<newstate this="04B2F0E4-BCD7-4A59-824CE0509ECA091A" name="NewState" uniqueguid="04B2F0E4-BCD7-4A59-824CE0509ECA091A"
+					width="1600" height="900" interactive="false"/>
+			</states>
+		</root>
+	</components>
+</layout>
