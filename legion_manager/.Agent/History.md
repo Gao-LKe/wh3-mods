@@ -53,3 +53,14 @@
 - 修复合击顺序：去掉 `stage_position` 里副队距目标 ≤5 格即视为到位的跳过条件，副队总是先扇形铺开一步，全部副队步骤结束后主帅才发起攻击。单测 orders 319 全绿，已打包同步 `data/`。
 - 移除面板拖动（相关模板属性、监听、位置记忆与 root Adopt 全部回退），恢复面板/菜单层级，修复更多操作下拉菜单被面板遮挡。单测 ui 222 / state 322 / orders 319 全绿，已打包同步 `data/`。
 - HP 横条填充颜色由 #EEA499 改为淡绿 #98C379。单测 ui 222 / state 322 / orders 319 全绿，已打包同步 `data/`。
+- 进度条内百分比数字改为黑色（`bar_label.twui.xml` `font_m_colour="#000000FF"`）。已打包同步 `data/`。
+- 整合 army_templates：新增 `templates.lua`（军队普通兵种读取、模板默认名/构成摘要、原版招募卡扫描与本地优先/全局兜底异步补招）；state 新增随存档 JSON 持久化的模板存储 API；成员「更多操作」加入保存模板/模板招募/删除模板；入口加载并注入 templates 模块。单测 state 350 / ui 255 / orders 319 / templates 18 全绿，已打包同步 `data/`。
+- 模板删除并入「模板招募」列表：移除更多操作中的独立删除模板入口，菜单项新增右侧删除按钮支持，删除后刷新模板列表。单测 ui 256 全绿，已打包同步 `data/`。
+- 模板列表删除行为调整：删除模板后直接刷新模板列表，不再写入「已删除模板」状态提示。单测 ui 256 全绿，已打包同步 `data/`。
+- 修复跟随姿态不生效：移除 `on_leader_adopts_stance` 对非 `none` 指令的忽略，主帅切换姿态时始终同步副队；同步后调用 `state.notify_state_changed()` 通知 UI 立即刷新军团行姿态显示。单测 orders 321 / state 350 / ui 256 / templates 18 全绿，已打包同步 `data/`。
+- 横条百分比文字模板颜色恢复为 `#FFF8D7FF`（保留白色）。
+- 全量代码审查与健壮性修复：
+  1. `templates.lua`：模板招募前先对目标将领 `char_cqi` 执行 `Select(false)` 并轮询校验 `cuim:get_char_selected_cqi()` 防错招；招募成功判定兼顾军队兵牌容器 `ChildCount()` 增长与国库减少（兼容古墓王/野兽人等 0 费兵种），待招数量自动扣除已在招排队卡（`QueuedUnit*` / `temp_merc_*`）；`get_card_unit_key` 新增 `ctx_id -> unit_key` 静态缓存。
+  2. `state.lua` + `ui.lua`：`force_detail_cache` 仅缓存 `leader_name/portrait_path` 及与 `hp_unit_count` 绑定的 `hp_percent`，实时读取 `ap_percent/unit_count/unit_capacity/upkeep/strength`；打开面板优先调用 `state.reconcile()` 获取最新状态；切换主帅前先 `cancel_legion` 清理在途队列；F 快捷键在面板未开时校验 `hud_campaign` 可见性。
+  3. `orders.lua`：`scripted_move_guard` 改为绑定 `step.token` 精确延迟释放避免跨步竞态误标；`CharacterFinishedMovingEvent` 与 `ForceAdoptsStance` 常驻监听前置 `state.get_legion_by_mf(mf_cqi)` O(1) 过滤与玩家派系校验；`can_char_reach_position` 传入当前真实 `info.stance`。
+  4. 四套离线单测全绿（state 355 / orders 332 / ui 270 / templates 28，共 985 项），重新打包部署 `data/`。

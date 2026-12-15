@@ -730,6 +730,15 @@ do
   w:trigger_event("ForceAdoptsStance", ctx)
   eq("stance event back default escort1", w.force_defs[502].stance, DEFAULT)
   eq("stance event back default escort2", w.force_defs[503].stance, DEFAULT)
+  state.set_legion_directive(lid, { mode = "attack", target_kind = "force", target_id = 900 })
+  local notified = 0
+  state.set_on_change(function() notified = notified + 1 end)
+  notified = 0
+  w.force_defs[501].stance = CAMP
+  w:trigger_event("ForceAdoptsStance", ctx)
+  eq("stance event non-follow directive still syncs", w.force_defs[502].stance, CAMP)
+  check("stance event notifies state change for UI", notified >= 1, notified)
+  state.set_on_change(nil)
 end
 
 do
@@ -1722,6 +1731,98 @@ do
 end
 
 -- =====================================================================
+
+-- =====================================================================
+-- 9. 回归：令牌化守卫 / 常驻监听 O(1) 过滤 / 可达性使用当前姿态
+-- =====================================================================
+section("9. scripted guard token, listener prefilter & stance reachability")
+
+do
+  -- 第 1 步 halt 后 600ms 延迟清理不应误清第 2 步（同一主帅）的守卫令牌
+  local w = standard_world()
+  add_enemy_force(w)
+  w.char_defs[2002].ap = 0
+  w:set_char_pos(1001, 10, 10)
+  bind(w)
+  local lid = make_legion(501, { 502 })
+  orders.order_attack_legion(lid, { kind = "force", id = 900 })
+  eq("guard race step1 attack issued", #w.attacks, 1)
+  w:fire_halt(1001)
+  -- 目标后撤触发敌逃直追，150ms 后同一主帅派发第 2 步攻击
+  w:set_char_pos(1900, 25, 15)
+  w:advance(150)
+  eq("guard race step2 attack issued", #w.attacks, 2)
+  check("guard race busy after step2", orders.is_busy())
+  w.moving[1001] = true
+  -- 推进跨过第 1 步 600ms 延迟清理定时器
+  w:advance(450)
+  eq("guard race busy after old timer", orders.is_busy(), true)
+  w:trigger_event("CharacterFinishedMovingEvent", {
+    character = function() return w:get_char(1001) end,
+  })
+  w:advance(20)
+  eq("guard race scripted event not manual", orders.is_busy(), true)
+  eq("guard race directive kept", state.get_legion(lid).directive.mode, "attack")
+  -- 第 2 步 token 仍保留，再次事件仍识别为脚本移动
+  w:trigger_event("CharacterFinishedMovingEvent", {
+    character = function() return w:get_char(1001) end,
+  })
+  w:advance(20)
+  eq("guard race guard token retained", orders.is_busy(), true)
+  orders.cancel_queue()
+end
+
+do
+  -- AI 派系 / 未入团军队事件在 get_legion_by_mf 处短路，不查询 military force 详情
+  local w = standard_world()
+  w:add_char({ cqi = 1099, x = 40, y = 40, ap = 100, forename = "Solo" })
+  w:add_force({ cqi = 599, faction = "player", general = w.char_defs[1099], units = { {} } })
+  add_enemy_force(w)
+  bind(w)
+  local queries = {}
+  local orig_lookup = w.cm.get_military_force_by_cqi
+  function w.cm:get_military_force_by_cqi(cqi)
+    queries[#queries + 1] = cqi
+    return orig_lookup(self, cqi)
+  end
+  w:trigger_event("CharacterFinishedMovingEvent", {
+    character = function() return w:get_char(1900) end,
+  })
+  eq("event prefilter ai faction skips force lookup", #queries, 0)
+  w:trigger_event("CharacterFinishedMovingEvent", {
+    character = function() return w:get_char(1099) end,
+  })
+  eq("event prefilter unlegioned player skips force lookup", #queries, 0)
+end
+
+do
+  -- 副队处于强行军姿态时，can_reach_position_in_stance 收到强行军姿态参数
+  local MARCH = "MILITARY_FORCE_ACTIVE_STANCE_TYPE_MARCH"
+  local w = standard_world()
+  w.force_defs[501].stance = MARCH
+  w.force_defs[503].stance = MARCH
+  w:set_char_pos(1001, 10, 10)
+  w:set_char_pos(2003, 30, 30)
+  local seen_stances = {}
+  local ch = w:get_char(2003)
+  local orig_reach = ch.can_reach_position_in_stance
+  function ch:can_reach_position_in_stance(x, y, stance)
+    seen_stances[#seen_stances + 1] = stance
+    return orig_reach(self, x, y, stance)
+  end
+  bind(w)
+  local lid = make_legion(501, { 503 })
+  orders.order_follow_legion(lid)
+  check("stance reach calls recorded", #seen_stances > 0, #seen_stances)
+  local all_march = true
+  for i = 1, #seen_stances do
+    if seen_stances[i] ~= MARCH then
+      all_march = false
+    end
+  end
+  eq("stance reach uses active march stance", all_march, true)
+  orders.cancel_queue()
+end
 
 print(string.format("orders tests: %d passed, %d failed", passed, failed))
 return failed

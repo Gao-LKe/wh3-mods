@@ -10,6 +10,7 @@ local DEBUG_LOG = true
 local env = {}
 local state_ref = nil
 local orders_ref = nil
+local templates_ref = nil
 local snapshot = { faction_key = "", legions = {}, unassigned = {} }
 
 local is_zh = true
@@ -204,6 +205,23 @@ local STR = {
     tip_recruit_units = "打开原版招募部队界面",
     menu_recruit_elite = "精英招募",
     tip_recruit_elite = "打开原版精英部队招募界面",
+    menu_save_template = "保存模板",
+    tip_save_template = "将当前军队普通兵种构成保存为模板（不含领主与英雄）",
+    menu_template_recruit = "模板招募",
+    tip_template_recruit = "选择已保存的军队模板并补齐招募",
+    menu_template_delete = "删除模板",
+    tip_template_delete = "删除已保存的军队模板",
+    dialog_save_template_title = "保存军队模板",
+    menu_template_pick_title = "选择军队模板",
+    menu_template_delete_title = "删除军队模板",
+    menu_no_templates = "当前种族暂无已保存模板",
+    menu_invalid_army = "未找到有效的己方军队",
+    menu_template_item_fmt = "%s（%d 队）",
+    status_template_saved = "已保存模板「%s」（%d 队）",
+    status_template_name_empty = "模板名称不能为空",
+    status_template_no_units = "当前军队除领主/英雄外没有普通兵种，无法保存模板",
+    status_template_deleted = "已删除模板「%s」",
+    status_template_save_failed = "保存模板失败",
     tip_join = "将散列军队加入指定军团",
     tip_idle_legion = "清除作战目标，团内副队默认跟随主帅",
     tip_idle_force = "清除该军队的个人指令",
@@ -365,6 +383,27 @@ local STR = {
     tip_setleader = "Make this member the legion leader",
     tip_remove = "Remove this force from the legion",
     tip_join = "Add this unassigned force to a legion",
+    menu_recruit_units = "Recruit Units",
+    tip_recruit_units = "Open the vanilla unit recruitment screen",
+    menu_recruit_elite = "Elite Recruitment",
+    tip_recruit_elite = "Open the vanilla Regiments of Renown screen",
+    menu_save_template = "Save Template",
+    tip_save_template = "Save this army's regular unit composition as a template (excluding Lord & Heroes)",
+    menu_template_recruit = "Recruit from Template",
+    tip_template_recruit = "Choose a saved army template and recruit missing units",
+    menu_template_delete = "Delete Template",
+    tip_template_delete = "Delete a saved army template",
+    dialog_save_template_title = "Save Army Template",
+    menu_template_pick_title = "Choose Army Template",
+    menu_template_delete_title = "Delete Army Template",
+    menu_no_templates = "No saved templates for this race yet",
+    menu_invalid_army = "No valid player army found",
+    menu_template_item_fmt = "%s (%d units)",
+    status_template_saved = "Saved template '%s' (%d units)",
+    status_template_name_empty = "Template name cannot be empty",
+    status_template_no_units = "This army has no regular units (only Lord/Heroes) to save",
+    status_template_deleted = "Deleted template '%s'",
+    status_template_save_failed = "Failed to save template",
     tip_idle_legion = "Clear combat target; escorts follow the leader by default",
     tip_idle_force = "Clear this force's personal order",
     tip_follow = "Keep following the legion leader",
@@ -1272,6 +1311,26 @@ local function ensure_menu_item(index)
   return item
 end
 
+local function ensure_menu_delete(index)
+  if menu_widgets == nil or not valid(menu_panel) then
+    return nil, nil
+  end
+  local item = menu_widgets.items[index]
+  if item == nil then
+    return nil, nil
+  end
+  if item.del_comp == nil then
+    local comp = make(menu_panel, "menu_del_" .. index, TPL_BUTTON)
+    if not valid(comp) then
+      return nil, nil
+    end
+    item.del_comp = comp
+    item.del_id = read_method(comp, "Id", PREFIX .. "menu_del_" .. index)
+    bump_priority(comp, 146)
+  end
+  return item.del_comp, item.del_id
+end
+
 -- ---------------- 输入弹窗控件池 ----------------
 
 local function create_dialog(h)
@@ -2028,7 +2087,10 @@ render_menu = function()
       local item = ensure_menu_item(slot)
       if item ~= nil and valid(item.comp) then
         local iy = my + header_h + (slot - 1) * (item_h + item_gap)
-        place(item.comp, mx + 8, iy, menu_w - 16, item_h)
+        local has_del = type(it.on_delete) == "function"
+        local del_w = 46
+        local main_w = has_del and (menu_w - 16 - del_w - 4) or (menu_w - 16)
+        place(item.comp, mx + 8, iy, main_w, item_h)
         set_text(item.comp, it.text or "")
         set_tooltip(item.comp, it.tip or it.text or "")
         local disabled = it.disabled == true
@@ -2036,6 +2098,21 @@ render_menu = function()
         set_visible(item.comp, true)
         if not disabled and type(it.on_click) == "function" then
           menu_clicks[item.id] = { enabled = true, on_click = it.on_click }
+        end
+        if has_del then
+          local del_comp, del_id = ensure_menu_delete(slot)
+          if del_comp ~= nil and valid(del_comp) then
+            place(del_comp, mx + 8 + main_w + 4, iy, del_w, item_h)
+            set_text(del_comp, T("btn_delete"))
+            set_tooltip(del_comp, it.delete_tip or T("tip_template_delete"))
+            set_btn_disabled(del_comp, false)
+            set_visible(del_comp, true)
+            if del_id ~= nil then
+              menu_clicks[del_id] = { enabled = true, on_click = it.on_delete }
+            end
+          end
+        elseif item.del_comp ~= nil then
+          set_visible(item.del_comp, false)
         end
       end
     end
@@ -2045,6 +2122,9 @@ render_menu = function()
       local item = menu_widgets.items[i]
       if item ~= nil then
         set_visible(item.comp, false)
+        if item.del_comp ~= nil then
+          set_visible(item.del_comp, false)
+        end
       end
     end
   end
@@ -2257,17 +2337,17 @@ local function toggle_panel()
     close_panel()
     return
   end
-  -- 打开面板优先复用最近一次状态快照，避免每次打开全量扫描军队属性
-  local got_cached = false
-  if state_ref ~= nil and type(state_ref.get_last_snapshot) == "function" then
-    local ok, snap = pcall(state_ref.get_last_snapshot)
+  -- 打开面板时优先 reconcile 刷新快照，确保本回合内兵力/行动力/行省等变化立即生效
+  local got_snapshot = false
+  if state_ref ~= nil and type(state_ref.reconcile) == "function" then
+    local ok, changed, snap = pcall(state_ref.reconcile)
     if ok and type(snap) == "table" then
       snapshot = snap
-      got_cached = true
+      got_snapshot = true
     end
   end
-  if not got_cached and state_ref ~= nil and type(state_ref.reconcile) == "function" then
-    local ok, changed, snap = pcall(state_ref.reconcile)
+  if not got_snapshot and state_ref ~= nil and type(state_ref.get_last_snapshot) == "function" then
+    local ok, snap = pcall(state_ref.get_last_snapshot)
     if ok and type(snap) == "table" then
       snapshot = snap
     end
@@ -2345,6 +2425,55 @@ local function open_menu(trigger_id, anchor_id, title, items, width, opts)
   request_ui_refresh()
 end
 
+-- ---------------- 军队模板辅助 ----------------
+
+local function get_member_army(mf_cqi, char_cqi)
+  if templates_ref == nil or type(templates_ref.get_army_info) ~= "function" then
+    return nil
+  end
+  local ok, army = pcall(templates_ref.get_army_info, char_cqi, mf_cqi)
+  if ok and type(army) == "table" then
+    return army
+  end
+  return nil
+end
+
+local function default_template_name(army, zh)
+  local list = {}
+  if state_ref ~= nil and type(state_ref.list_templates) == "function" then
+    local ok, res = pcall(state_ref.list_templates, army.culture)
+    if ok and type(res) == "table" then
+      list = res
+    end
+  end
+  if templates_ref ~= nil and type(templates_ref.next_default_name) == "function" then
+    local ok, name = pcall(templates_ref.next_default_name, army.culture, army.lord_name, list, zh)
+    if ok and type(name) == "string" and name ~= "" then
+      return name
+    end
+  end
+  return zh and "军队模板 #1" or "Army Template #1"
+end
+
+local function open_save_template_dialog(mf_cqi, char_cqi)
+  close_menu()
+  local army = get_member_army(mf_cqi, char_cqi)
+  if army == nil then
+    status_text = T("menu_invalid_army")
+    request_ui_refresh()
+    return
+  end
+  dialog_state = {
+    mode = "save_template",
+    mf_cqi = tonumber(mf_cqi) or 0,
+    char_cqi = tonumber(char_cqi) or 0,
+    title = T("dialog_save_template_title"),
+    initial_text = default_template_name(army, is_zh),
+    needs_init = true,
+  }
+  request_ui_refresh()
+end
+
 local function open_dialog(mode, legion_id, initial_name)
   close_menu()
   local title_key = "dialog_create_title"
@@ -2404,6 +2533,42 @@ local function confirm_dialog()
     else
       dialog_state = nil
     end
+  elseif mode == "save_template" then
+    if text == "" then
+      status_text = T("status_template_name_empty")
+      return
+    end
+    local army = get_member_army(dialog_state.mf_cqi, dialog_state.char_cqi)
+    if army == nil then
+      status_text = T("menu_invalid_army")
+      dialog_state = nil
+      return
+    end
+    local comp = nil
+    if templates_ref ~= nil and type(templates_ref.read_army_composition) == "function" then
+      local ok, res = pcall(templates_ref.read_army_composition, army.mf)
+      if ok and type(res) == "table" then
+        comp = res
+      end
+    end
+    if comp == nil or (tonumber(comp.total) or 0) <= 0 then
+      status_text = T("status_template_no_units")
+      dialog_state = nil
+      return
+    end
+    local saved = nil
+    if state_ref ~= nil and type(state_ref.save_template) == "function" then
+      local ok, res = pcall(state_ref.save_template, army.culture, text, comp.ordered)
+      if ok and type(res) == "table" then
+        saved = res
+      end
+    end
+    if saved ~= nil then
+      status_text = T("status_template_saved", tostring(saved.name or text), tonumber(saved.total) or 0)
+    else
+      status_text = T("status_template_save_failed")
+    end
+    dialog_state = nil
   end
 end
 
@@ -2915,8 +3080,81 @@ local function open_vanilla_recruit_for(char_cqi, native_button_id)
 end
 
 -- 成员卡片「更多操作」下拉列：后续扩展按钮直接往 items 追加即可
-local function build_member_more_menu(button_id, char_cqi)
+local function build_template_recruit_menu(button_id, mf_cqi, char_cqi)
+  local items = {}
+  local army = get_member_army(mf_cqi, char_cqi)
+  if army == nil then
+    items[1] = { text = T("menu_invalid_army"), disabled = true }
+  else
+    local list = {}
+    if state_ref ~= nil and type(state_ref.list_templates) == "function" then
+      local ok, res = pcall(state_ref.list_templates, army.culture)
+      if ok and type(res) == "table" then
+        list = res
+      end
+    end
+    if #list == 0 then
+      items[1] = { text = T("menu_no_templates"), disabled = true }
+    else
+      for i = 1, #list do
+        local tpl = list[i]
+        local tip = ""
+        if templates_ref ~= nil and type(templates_ref.format_composition_summary) == "function" then
+          local ok_tip, res_tip = pcall(templates_ref.format_composition_summary, tpl.units, 8, is_zh)
+          if ok_tip and type(res_tip) == "string" then
+            tip = res_tip
+          end
+        end
+        items[#items + 1] = {
+          text = string.format(T("menu_template_item_fmt"), tostring(tpl.name or ""), tonumber(tpl.total) or 0),
+          tip = tip ~= "" and tip or nil,
+          delete_tip = T("tip_template_delete"),
+          on_delete = function()
+            local removed = false
+            if state_ref ~= nil and type(state_ref.remove_template) == "function" then
+              local ok, res = pcall(state_ref.remove_template, tpl.id)
+              removed = ok and res == true
+            end
+            if removed then
+              build_template_recruit_menu(button_id, mf_cqi, char_cqi)
+            end
+          end,
+          on_click = function()
+            local target_army = get_member_army(mf_cqi, char_cqi)
+            if target_army == nil then
+              status_text = T("menu_invalid_army")
+              return
+            end
+            close_panel()
+            if templates_ref ~= nil and type(templates_ref.apply_template) == "function" then
+              local ok_apply, err_apply = pcall(templates_ref.apply_template, {
+                army = target_army,
+                tpl = tpl,
+                char_cqi = tonumber(char_cqi) or 0,
+                is_zh = is_zh,
+                on_status = function(msg)
+                  status_text = tostring(msg or "")
+                  if panel_open then
+                    request_ui_refresh()
+                  end
+                end,
+              })
+              if not ok_apply then
+                log("apply_template failed: " .. tostring(err_apply))
+                status_text = "Error: " .. tostring(err_apply)
+              end
+            end
+          end,
+        }
+      end
+    end
+  end
+  open_menu(button_id, button_id, T("menu_template_pick_title"), items, 300, { up = true, align_right = true })
+end
+
+local function build_member_more_menu(button_id, char_cqi, mf_cqi)
   local target_cqi = tonumber(char_cqi) or 0
+  local target_mf = tonumber(mf_cqi) or 0
   local items = {
     {
       text = T("menu_recruit_units"),
@@ -2930,6 +3168,20 @@ local function build_member_more_menu(button_id, char_cqi)
       tip = T("tip_recruit_elite"),
       on_click = function()
         open_vanilla_recruit_for(target_cqi, "button_renown")
+      end,
+    },
+    {
+      text = T("menu_save_template"),
+      tip = T("tip_save_template"),
+      on_click = function()
+        open_save_template_dialog(target_mf, target_cqi)
+      end,
+    },
+    {
+      text = T("menu_template_recruit"),
+      tip = T("tip_template_recruit"),
+      on_click = function()
+        build_template_recruit_menu(button_id, target_mf, target_cqi)
       end,
     },
   }
@@ -2953,7 +3205,7 @@ local function handle_action(action)
   elseif t == "open_join" then
     build_join_menu(action.mf_cqi, action.force_name, action.button_id)
   elseif t == "open_member_more" then
-    build_member_more_menu(action.button_id, action.char_cqi)
+    build_member_more_menu(action.button_id, action.char_cqi, action.mf_cqi)
   elseif t == "open_rename" then
     open_dialog("rename", action.legion_id, action.name)
   elseif t == "delete_legion" then
@@ -2968,6 +3220,7 @@ local function handle_action(action)
   elseif t == "locate" then
     locate_force(action.force)
   elseif t == "set_leader" then
+    cancel_legion_orders(action.legion_id)
     if state_ref ~= nil and type(state_ref.set_leader) == "function" then
       local ok, done = pcall(state_ref.set_leader, action.legion_id, action.mf_cqi)
       if ok and done then
@@ -3179,6 +3432,18 @@ local function is_toggle_hotkey(key_name)
   return low == "f" or low == "script_f"
 end
 
+local function is_hud_visible()
+  local h = get_hud()
+  if not valid(h) then
+    return false
+  end
+  local v = read_method(h, "VisibleFromRoot", nil)
+  if v == nil then
+    v = read_method(h, "Visible", false)
+  end
+  return v == true
+end
+
 local function bind_hotkey_listener()
   if hotkey_bound then
     return
@@ -3204,10 +3469,17 @@ local function bind_hotkey_listener()
         if dialog_state ~= nil then
           return
         end
+        if not panel_open and not is_hud_visible() then
+          return
+        end
         defer(function()
-          if dialog_state == nil then
-            toggle_panel()
+          if dialog_state ~= nil then
+            return
           end
+          if not panel_open and not is_hud_visible() then
+            return
+          end
+          toggle_panel()
         end)
       end,
       true
@@ -3251,9 +3523,10 @@ function M.set_env(new_env)
   env = new_env or {}
 end
 
-function M.init(state_module, orders_module)
+function M.init(state_module, orders_module, templates_module)
   state_ref = state_module
   orders_ref = orders_module
+  templates_ref = templates_module
   is_zh = detect_zh()
   bind_click_listener()
   bind_hotkey_listener()

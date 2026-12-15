@@ -77,6 +77,8 @@ local function new_empty_store(faction_key)
     legion_order = {},
     legions = {},
     post_battle_legion_id = nil,
+    next_template_id = 1,
+    templates = {},
   }
 end
 
@@ -102,6 +104,56 @@ local function to_int(v)
     end
   end
   return nil
+end
+
+local function sanitize_template_text(s)
+  s = tostring(s or "")
+  s = s:gsub("[\t\r\n]+", " ")
+  s = s:match("^%s*(.-)%s*$") or ""
+  return s
+end
+
+local function normalize_template_units(units_ordered)
+  local out = {}
+  if type(units_ordered) ~= "table" then
+    return out
+  end
+  for i = 1, #units_ordered do
+    local item = units_ordered[i]
+    if type(item) == "table" then
+      local key = sanitize_template_text(item.key)
+      local count = to_int(item.count)
+      if key ~= "" and count ~= nil and count > 0 then
+        out[#out + 1] = { key = key, count = count }
+      end
+    end
+  end
+  return out
+end
+
+local function calc_template_total(units)
+  local total = 0
+  for i = 1, #(units or {}) do
+    total = total + (to_int(units[i].count) or 0)
+  end
+  return total
+end
+
+local function copy_template(tpl)
+  if type(tpl) ~= "table" then
+    return nil
+  end
+  local units = {}
+  for i = 1, #(tpl.units or {}) do
+    units[i] = { key = tpl.units[i].key, count = tpl.units[i].count }
+  end
+  return {
+    id = tpl.id,
+    culture = tpl.culture,
+    name = tpl.name,
+    units = units,
+    total = tpl.total or calc_template_total(units),
+  }
 end
 
 local function find_member_index(members, mf)
@@ -187,6 +239,11 @@ function M.invalidate_force_cache()
   force_detail_cache = {}
 end
 
+-- 外部事件（如姿态切换）后主动通知 UI 重新构建快照
+function M.notify_state_changed()
+  notify_change()
+end
+
 function M.get_last_snapshot()
   return last_snapshot
 end
@@ -215,6 +272,21 @@ function M.serialize()
       directive = copy_directive(legion.directive),
     }
   end
+  local templates_out = {}
+  for i = 1, #store.templates do
+    local tpl = store.templates[i]
+    local units_out = {}
+    for j = 1, #(tpl.units or {}) do
+      units_out[j] = { key = tpl.units[j].key, count = tpl.units[j].count }
+    end
+    templates_out[i] = {
+      id = tpl.id,
+      culture = tpl.culture,
+      name = tpl.name,
+      units = units_out,
+      total = tpl.total,
+    }
+  end
   local doc = {
     version = store.version,
     faction_key = store.faction_key,
@@ -222,6 +294,8 @@ function M.serialize()
     legion_order = array_copy(store.legion_order),
     legions = legions_out,
     post_battle_legion_id = store.post_battle_legion_id,
+    next_template_id = store.next_template_id,
+    templates = templates_out,
   }
   return json.encode(doc)
 end
@@ -367,6 +441,56 @@ function M.deserialize(json_str)
   if pb_id ~= nil and new_store.legions[pb_id] ~= nil then
     new_store.post_battle_legion_id = pb_id
   end
+
+  local max_tpl_id = 0
+  if type(data.templates) == "table" then
+    local entries = {}
+    for k, raw in pairs(data.templates) do
+      if type(raw) == "table" then
+        entries[#entries + 1] = { key = to_int(k) or 0, raw = raw }
+      end
+    end
+    table.sort(entries, function(a, b)
+      local ai = to_int(a.raw.id) or a.key
+      local bi = to_int(b.raw.id) or b.key
+      if ai ~= bi then
+        return ai < bi
+      end
+      return a.key < b.key
+    end)
+    local seen_tpl = {}
+    for _, entry in ipairs(entries) do
+      local raw = entry.raw
+      local id = to_int(raw.id)
+      local culture = sanitize_template_text(raw.culture)
+      local name = sanitize_template_text(raw.name)
+      local units = normalize_template_units(raw.units)
+      if id == nil or id <= 0 then
+        id = max_tpl_id + 1
+      end
+      if id > 0 and not seen_tpl[id] and culture ~= "" and name ~= "" and #units > 0 then
+        seen_tpl[id] = true
+        new_store.templates[#new_store.templates + 1] = {
+          id = id,
+          culture = culture,
+          name = name,
+          units = units,
+          total = calc_template_total(units),
+        }
+        if id > max_tpl_id then
+          max_tpl_id = id
+        end
+      end
+    end
+  end
+  local next_tpl_id = to_int(data.next_template_id) or 1
+  if next_tpl_id < max_tpl_id + 1 then
+    next_tpl_id = max_tpl_id + 1
+  end
+  if next_tpl_id < 1 then
+    next_tpl_id = 1
+  end
+  new_store.next_template_id = next_tpl_id
 
   store = new_store
   mf_to_legion = index
@@ -575,34 +699,35 @@ local function build_force_detail(mf)
   local gen = safe_call(mf, "general_character")
   local char_cqi = to_int(first_call(gen, { "cqi", "command_queue_index" })) or 0
 
-  -- 重属性（CCO 头像/血量、单位列表、维护费、行动力等）缓存；轻量位置/行省信息每次刷新
-  local cached = force_detail_cache[mf_cqi]
-  if cached ~= nil and char_cqi ~= 0 and cached.char_cqi ~= 0 and cached.char_cqi ~= char_cqi then
-    cached = nil
+  -- 轻量数值字段每次实时读取；仅昂贵 CCO 属性（头像/名称/血量）按 mf_cqi 缓存
+  local unit_list = safe_call(mf, "unit_list")
+  local unit_count = safe_call(unit_list, "num_items") or 0
+  local unit_capacity = to_int(safe_call(mf, "unit_capacity"))
+  if unit_capacity == nil or unit_capacity < 1 then
+    unit_capacity = 20
   end
-  if cached == nil then
-    local unit_list = safe_call(mf, "unit_list")
-    local unit_count = safe_call(unit_list, "num_items") or 0
-    local unit_capacity = to_int(safe_call(mf, "unit_capacity"))
-    if unit_capacity == nil or unit_capacity < 1 then
-      unit_capacity = 20
-    end
-    if unit_count > unit_capacity then
-      unit_capacity = unit_count
-    end
+  if unit_count > unit_capacity then
+    unit_capacity = unit_count
+  end
+
+  local cached = force_detail_cache[mf_cqi]
+  if cached == nil or (char_cqi ~= 0 and cached.char_cqi ~= 0 and cached.char_cqi ~= char_cqi) then
     cached = {
       char_cqi = char_cqi,
       leader_name = fetch_leader_name(gen),
       portrait_path = fetch_portrait_path(char_cqi),
-      unit_count = unit_count,
-      unit_capacity = unit_capacity,
-      strength = safe_call(mf, "strength") or 0,
-      upkeep = safe_call(mf, "upkeep") or 0,
-      ap_percent = safe_call(gen, "action_points_remaining_percent") or 0,
       hp_percent = fetch_force_hp_percent(mf, mf_cqi),
+      hp_unit_count = unit_count,
     }
     force_detail_cache[mf_cqi] = cached
+  elseif cached.hp_unit_count ~= unit_count then
+    cached.hp_percent = fetch_force_hp_percent(mf, mf_cqi)
+    cached.hp_unit_count = unit_count
   end
+
+  local strength = safe_call(mf, "strength") or 0
+  local upkeep = safe_call(mf, "upkeep") or 0
+  local ap_percent = safe_call(gen, "action_points_remaining_percent") or 0
 
   local province_key = ""
   local province_name = ""
@@ -635,11 +760,11 @@ local function build_force_detail(mf)
     char_cqi = cached.char_cqi,
     leader_name = cached.leader_name,
     portrait_path = cached.portrait_path,
-    unit_count = cached.unit_count,
-    unit_capacity = cached.unit_capacity,
-    strength = cached.strength,
-    upkeep = cached.upkeep,
-    ap_percent = cached.ap_percent,
+    unit_count = unit_count,
+    unit_capacity = unit_capacity,
+    strength = strength,
+    upkeep = upkeep,
+    ap_percent = ap_percent,
     hp_percent = cached.hp_percent,
     province_key = province_key,
     province_name = province_name,
@@ -1144,6 +1269,79 @@ function M.set_legion_directive(legion_id, directive_tbl)
   legion.directive = normalize_legion_directive(directive_tbl)
   notify_change()
   return true
+end
+
+-- ---------------- 军队模板存储（随本存档 JSON 持久化） ----------------
+
+function M.list_templates(culture)
+  local out = {}
+  local filter = type(culture) == "string" and culture ~= "" and culture or nil
+  for i = 1, #store.templates do
+    local tpl = store.templates[i]
+    if filter == nil or tpl.culture == filter then
+      out[#out + 1] = copy_template(tpl)
+    end
+  end
+  return out
+end
+
+function M.get_template(template_id)
+  local tid = to_int(template_id)
+  if tid == nil then
+    return nil
+  end
+  for i = 1, #store.templates do
+    if store.templates[i].id == tid then
+      return copy_template(store.templates[i])
+    end
+  end
+  return nil
+end
+
+function M.save_template(culture, name, units_ordered)
+  local c = sanitize_template_text(culture)
+  local n = sanitize_template_text(name)
+  local units = normalize_template_units(units_ordered)
+  if c == "" or n == "" or #units == 0 then
+    return nil
+  end
+  local total = calc_template_total(units)
+  for i = 1, #store.templates do
+    local existing = store.templates[i]
+    if existing.culture == c and existing.name == n then
+      existing.units = units
+      existing.total = total
+      notify_change()
+      return copy_template(existing)
+    end
+  end
+  local id = store.next_template_id
+  store.next_template_id = id + 1
+  local tpl = {
+    id = id,
+    culture = c,
+    name = n,
+    units = units,
+    total = total,
+  }
+  store.templates[#store.templates + 1] = tpl
+  notify_change()
+  return copy_template(tpl)
+end
+
+function M.remove_template(template_id)
+  local tid = to_int(template_id)
+  if tid == nil then
+    return false
+  end
+  for i = 1, #store.templates do
+    if store.templates[i].id == tid then
+      table.remove(store.templates, i)
+      notify_change()
+      return true
+    end
+  end
+  return false
 end
 
 return M

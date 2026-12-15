@@ -427,20 +427,27 @@ do
   eq("set_by_cqi excludes armed", set[11], nil)
   eq("set_by_cqi excludes no-general", set[12], nil)
 
-  -- 重属性缓存：引擎字段/CCO 变化后未失效前复用旧值
-  mf10._spec.unit_count = 9
+  -- 轻量数值实时读取；昂贵 CCO 属性命中缓存（unit_count 不变）
   mf10._spec.strength = 1111
   mf10._spec.upkeep = 999
   mf10._spec.ap_percent = 10
   w.cco_force_hp["10"] = 0.5
   w.cco_names = {}
   local cached_list = state.get_player_active_forces()
-  eq("cache unit_count stale", cached_list[1].unit_count, 5)
-  eq("cache strength stale", cached_list[1].strength, 700)
-  eq("cache upkeep stale", cached_list[1].upkeep, 300)
-  eq("cache ap_percent stale", cached_list[1].ap_percent, 75)
+  eq("live unit_count", cached_list[1].unit_count, 5)
+  eq("live strength", cached_list[1].strength, 1111)
+  eq("live upkeep", cached_list[1].upkeep, 999)
+  eq("live ap_percent", cached_list[1].ap_percent, 10)
   eq("cache hp_percent stale", cached_list[1].hp_percent, 80)
   eq("cache leader_name stale", cached_list[1].leader_name, "卡尔·弗兰兹")
+  eq("cache portrait_path stale", cached_list[1].portrait_path, "ui/portraits/units/wh3_main_emp_empire/emp_karl_franz_0.png")
+  -- unit_count 变化：unit_count 实时更新并自动刷新 hp_percent，leader_name/portrait 继续复用
+  mf10._spec.unit_count = 9
+  local refreshed_list = state.get_player_active_forces()
+  eq("unit_count change live", refreshed_list[1].unit_count, 9)
+  eq("unit_count change hp_percent refresh", refreshed_list[1].hp_percent, 50)
+  eq("unit_count change leader_name reused", refreshed_list[1].leader_name, "卡尔·弗兰兹")
+  eq("unit_count change portrait_path reused", refreshed_list[1].portrait_path, "ui/portraits/units/wh3_main_emp_empire/emp_karl_franz_0.png")
   -- 失效后重新扫描并读取新值
   state.invalidate_force_cache()
   local list2 = state.get_player_active_forces()
@@ -922,6 +929,57 @@ do -- 脏数据清洗
   eq("dirty follow rejected for leader", state.get_effective_directive(12).mode, "none")
   local next_id = state.create_legion(nil, nil)
   eq("dirty next id >= max+1", next_id, 6)
+end
+
+-- =====================================================================
+-- 4b. 军队模板存储（随存档 JSON）
+-- =====================================================================
+section("state templates")
+
+do
+  state.reset("empire")
+  eq("templates initially empty", #state.list_templates("empire"), 0)
+  eq("invalid template empty culture rejected", state.save_template("", "x", { { key = "a", count = 1 } }), nil)
+  eq("invalid template empty name rejected", state.save_template("empire", "  ", { { key = "a", count = 1 } }), nil)
+  eq("invalid template empty units rejected", state.save_template("empire", "x", {}), nil)
+
+  local tpl = state.save_template("empire", " 步兵模板 ", {
+    { key = "sword", count = 4 },
+    { key = "archer", count = 2 },
+    { key = "bad", count = 0 },
+  })
+  check("template saved", tpl ~= nil)
+  eq("template id 1", tpl ~= nil and tpl.id, 1)
+  eq("template name trimmed", tpl ~= nil and tpl.name, "步兵模板")
+  eq("template total", tpl ~= nil and tpl.total, 6)
+  eq("template units filtered", tpl ~= nil and #tpl.units, 2)
+  eq("template list count", #state.list_templates("empire"), 1)
+  eq("template list culture filter", #state.list_templates("bretonnia"), 0)
+
+  local tpl_same = state.save_template("empire", "步兵模板", { { key = "sword", count = 5 } })
+  eq("template same name overwrite same id", tpl_same ~= nil and tpl_same.id, 1)
+  eq("template same name overwrite total", tpl_same ~= nil and tpl_same.total, 5)
+  eq("template overwrite count still 1", #state.list_templates("empire"), 1)
+
+  local tpl_other = state.save_template("bretonnia", "步兵模板", { { key = "knight", count = 3 } })
+  eq("template different culture new id", tpl_other ~= nil and tpl_other.id, 2)
+  eq("template other culture list", #state.list_templates("bretonnia"), 1)
+
+  local saved = state.serialize()
+  state.reset("other")
+  eq("template cleared on reset", #state.list_templates("empire"), 0)
+  eq("template deserialize ok", state.deserialize(saved), true)
+  local restored = state.list_templates("empire")
+  eq("template restored count", #restored, 1)
+  eq("template restored id", restored[1] ~= nil and restored[1].id, 1)
+  eq("template restored name", restored[1] ~= nil and restored[1].name, "步兵模板")
+  eq("template restored units", restored[1] ~= nil and restored[1].units[1].key, "sword")
+  eq("template restored total", restored[1] ~= nil and restored[1].total, 5)
+  eq("template next id after deserialize", state.save_template("empire", "新模板", { { key = "x", count = 1 } }).id, 3)
+  eq("template remove missing false", state.remove_template(999), false)
+  eq("template remove ok", state.remove_template(2), true)
+  eq("template remove bretonnia", #state.list_templates("bretonnia"), 0)
+  check("template serialize omits removed", state.serialize():match("knight") == nil)
 end
 
 -- =====================================================================

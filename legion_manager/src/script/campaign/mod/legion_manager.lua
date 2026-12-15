@@ -8,6 +8,7 @@ LEGION_MANAGER_DEBUG_LOG = true
 local state = nil
 local orders = nil
 local ui = nil
+local templates = nil
 local pending_loaded_json = nil
 
 local SAVE_KEY = "legion_manager_json"
@@ -171,6 +172,18 @@ cm:add_first_tick_callback(function()
     end
   end
 
+  templates = load_module({
+    "script.legion_manager.templates",
+    "script/legion_manager/templates",
+    "legion_manager.templates",
+  }, "script/legion_manager/templates.lua")
+  if templates ~= nil and type(templates.set_env) == "function" then
+    local ok_env, env_err = pcall(templates.set_env, env)
+    if not ok_env then
+      log("templates.set_env failed: " .. tostring(env_err))
+    end
+  end
+
   local initialized = false
   if type(pending_loaded_json) == "string" and pending_loaded_json ~= "" then
     initialized = state.deserialize(pending_loaded_json)
@@ -198,7 +211,7 @@ cm:add_first_tick_callback(function()
   end
 
   if ui ~= nil and type(ui.init) == "function" then
-    local ok_init, init_err = pcall(ui.init, state, orders)
+    local ok_init, init_err = pcall(ui.init, state, orders, templates)
     if not ok_init then
       log("ui.init failed: " .. tostring(init_err))
     end
@@ -251,5 +264,5 @@ cm:add_first_tick_callback(function()
     true
   )
 
-  _G.LEGION_MANAGER = { state = state, orders = orders, ui = ui }
+  _G.LEGION_MANAGER = { state = state, orders = orders, ui = ui, templates = templates }
 end)

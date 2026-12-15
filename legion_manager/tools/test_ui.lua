@@ -238,8 +238,40 @@ function mock_orders.get_player_provinces(anchor_mf) return mock_orders.province
 function mock_orders.get_nearby_enemy_forces(anchor_mf) return mock_orders.enemy_forces end
 function mock_orders.get_nearby_enemy_provinces(anchor_mf) return mock_orders.enemy_provinces end
 
+local template_calls = { apply = {} }
+local mock_templates = {}
+function mock_templates.get_army_info(char_cqi, mf_cqi)
+  local mf = tonumber(mf_cqi) or 0
+  return {
+    mf = "mock_mf_" .. tostring(mf),
+    mf_cqi = mf,
+    char_cqi = char_cqi,
+    culture = "empire",
+    lord_name = "路德维希",
+  }
+end
+function mock_templates.read_army_composition(army_mf)
+  return {
+    counts = { sword = 3, archer = 2 },
+    ordered = { { key = "sword", count = 3 }, { key = "archer", count = 2 } },
+    total = 5,
+  }
+end
+function mock_templates.format_composition_summary(units, max_items, zh)
+  return "剑士 x3\n弓箭手 x2"
+end
+function mock_templates.next_default_name(culture, lord_name, list, zh)
+  return (zh and (tostring(lord_name or "") .. " 模板 #" .. tostring(#(list or {}) + 1)) or ("Template #" .. tostring(#(list or {}) + 1)))
+end
+function mock_templates.apply_template(opts)
+  template_calls.apply[#template_calls.apply + 1] = { army = opts.army, tpl = opts.tpl, char_cqi = opts.char_cqi }
+  if type(opts.on_status) == "function" then
+    opts.on_status("mock template recruiting")
+  end
+end
+
 ui.set_env(env)
-ui.init(state, mock_orders)
+ui.init(state, mock_orders, mock_templates)
 state.set_on_change(function()
   ui.on_state_changed(state.get_ui_snapshot())
 end)
@@ -392,6 +424,47 @@ check("hidden elite not clicked", native_calls.elite_clicks == 1)
 check("panel kept open when elite hidden", registry["legion_mg_panel"] ~= nil and registry["legion_mg_panel"].visible == true)
 check("hidden elite status shown", registry["legion_mg_status_label"] ~= nil and registry["legion_mg_status_label"].text == "当前没有可招募的精英部队", registry["legion_mg_status_label"] and registry["legion_mg_status_label"].text)
 native_button_visible.button_renown = true
+
+-- 军队模板：更多操作中的保存模板 / 模板招募 / 删除模板
+click("legion_mg_member_row_2_btn_4")
+check("member more item 3 save template", registry["legion_mg_menu_item_3"] ~= nil and registry["legion_mg_menu_item_3"].text == "保存模板", registry["legion_mg_menu_item_3"] and registry["legion_mg_menu_item_3"].text)
+check("member more item 4 template recruit", registry["legion_mg_menu_item_4"] ~= nil and registry["legion_mg_menu_item_4"].text == "模板招募", registry["legion_mg_menu_item_4"] and registry["legion_mg_menu_item_4"].text)
+check("member more no separate delete item", registry["legion_mg_menu_item_5"] == nil or registry["legion_mg_menu_item_5"].visible == false)
+click("legion_mg_menu_item_3")
+check("save template dialog visible", registry["legion_mg_dialog_panel"] ~= nil and registry["legion_mg_dialog_panel"].visible == true)
+check("save template dialog title", registry["legion_mg_dialog_title"] ~= nil and registry["legion_mg_dialog_title"].text == "保存军队模板")
+check("save template default name", registry["legion_mg_dialog_input"] ~= nil and registry["legion_mg_dialog_input"].text == "路德维希 模板 #1", registry["legion_mg_dialog_input"] and registry["legion_mg_dialog_input"].text)
+registry["legion_mg_dialog_input"].text = "模板A"
+click("legion_mg_dialog_ok")
+check("save template stored in state", #state.list_templates("empire") == 1 and state.list_templates("empire")[1].name == "模板A", #state.list_templates("empire"))
+check("save template stored total", state.list_templates("empire")[1] ~= nil and state.list_templates("empire")[1].total == 5)
+check("save template status", registry["legion_mg_status_label"].text == "已保存模板「模板A」（5 队）", registry["legion_mg_status_label"].text)
+check("save template dialog closed", registry["legion_mg_dialog_panel"].visible == false)
+
+click("legion_mg_member_row_2_btn_4")
+click("legion_mg_menu_item_4")
+check("template pick menu visible", registry["legion_mg_menu_panel"] ~= nil and registry["legion_mg_menu_panel"].visible == true)
+check("template pick menu title", registry["legion_mg_menu_title"].text == "选择军队模板", registry["legion_mg_menu_title"] and registry["legion_mg_menu_title"].text)
+check("template pick first item", registry["legion_mg_menu_item_1"] ~= nil and registry["legion_mg_menu_item_1"].text == "模板A（5 队）", registry["legion_mg_menu_item_1"] and registry["legion_mg_menu_item_1"].text)
+check("template pick tooltip summary", registry["legion_mg_menu_item_1"] ~= nil and registry["legion_mg_menu_item_1"].tooltip == "剑士 x3\n弓箭手 x2", registry["legion_mg_menu_item_1"] and registry["legion_mg_menu_item_1"].tooltip)
+click("legion_mg_menu_item_1")
+check("template apply called", #template_calls.apply == 1)
+check("template apply tpl name", template_calls.apply[1] ~= nil and template_calls.apply[1].tpl.name == "模板A")
+check("template apply army mf", template_calls.apply[1] ~= nil and template_calls.apply[1].army.mf_cqi == 102)
+check("template apply char_cqi passed", template_calls.apply[1] ~= nil and template_calls.apply[1].char_cqi == 1102, template_calls.apply[1] and template_calls.apply[1].char_cqi)
+check("panel closed before template apply", registry["legion_mg_panel"].visible == false)
+click("legion_mg_entry")
+check("panel reopened after template apply", registry["legion_mg_panel"] ~= nil and registry["legion_mg_panel"].visible == true)
+
+click("legion_mg_member_row_2_btn_4")
+click("legion_mg_menu_item_4")
+check("template pick again title", registry["legion_mg_menu_title"].text == "选择军队模板", registry["legion_mg_menu_title"] and registry["legion_mg_menu_title"].text)
+check("template pick has delete button", registry["legion_mg_menu_del_1"] ~= nil and registry["legion_mg_menu_del_1"].visible == true and registry["legion_mg_menu_del_1"].text == "删除", registry["legion_mg_menu_del_1"] and registry["legion_mg_menu_del_1"].text)
+click("legion_mg_menu_del_1")
+check("template deleted from state in pick menu", #state.list_templates("empire") == 0)
+check("template delete keeps previous status", registry["legion_mg_status_label"].text == "mock template recruiting", registry["legion_mg_status_label"].text)
+check("template pick refreshed empty", registry["legion_mg_menu_item_1"] ~= nil and registry["legion_mg_menu_item_1"].text == "当前种族暂无已保存模板", registry["legion_mg_menu_item_1"] and registry["legion_mg_menu_item_1"].text)
+
 
 -- 定位：成员第 2 个按钮为查看位置，不弹指令菜单
 local menu_before = registry["legion_mg_menu_panel"]
@@ -587,6 +660,45 @@ check("restored unassigned status hidden", registry["legion_mg_unassigned_row_1_
 click("legion_mg_close_btn")
 check("panel hidden", registry["legion_mg_panel"].visible == false)
 check("entry active", registry["legion_mg_entry"].state == "active")
+
+-- 打开面板实时同步：面板关闭期间修改 AP / 新增散列军队，重新打开立即反映
+forces[1].ap_percent = 55
+forces[#forces + 1] = mk_force(301, "新来将军", 5, 400, 120, 70, "stirland")
+hud.visible = false
+press_shortcut("f")
+check("hud hidden F keeps panel closed", registry["legion_mg_panel"].visible == false)
+hud.visible = true
+press_shortcut("f")
+check("hud visible F opens panel", registry["legion_mg_panel"].visible == true)
+check("unassigned row 1 AP refreshed on F open", registry["legion_mg_unassigned_row_1_lbl_move"] ~= nil
+  and registry["legion_mg_unassigned_row_1_lbl_move"].text == "行动力 55%",
+  registry["legion_mg_unassigned_row_1_lbl_move"] and registry["legion_mg_unassigned_row_1_lbl_move"].text)
+check("new unassigned force row rendered", registry["legion_mg_unassigned_row_4_title"] ~= nil
+  and registry["legion_mg_unassigned_row_4_title"].text:match("新来将军") ~= nil,
+  registry["legion_mg_unassigned_row_4_title"] and registry["legion_mg_unassigned_row_4_title"].text)
+click("legion_mg_close_btn")
+forces[1].ap_percent = 45
+click("legion_mg_entry")
+check("entry open refreshes AP", registry["legion_mg_panel"].visible == true
+  and registry["legion_mg_unassigned_row_1_lbl_move"] ~= nil
+  and registry["legion_mg_unassigned_row_1_lbl_move"].text == "行动力 45%",
+  registry["legion_mg_unassigned_row_1_lbl_move"] and registry["legion_mg_unassigned_row_1_lbl_move"].text)
+
+-- 设帅联动 cancel_legion
+click("legion_mg_new_btn")
+registry["legion_mg_dialog_input"].text = "第二军团"
+click("legion_mg_dialog_ok")
+local legions_now = state.get_all_legions()
+check("second legion created", #legions_now == 1 and legions_now[1].name == "第二军团")
+local legion2_id = legions_now[1] and legions_now[1].id
+state.add_member(legion2_id, 101)
+state.add_member(legion2_id, 102)
+click("legion_mg_member_row_2_btn_1")
+check("set_leader cancelled legion orders", last_order_call() ~= nil
+  and last_order_call().name == "cancel_legion" and last_order_call().legion_id == legion2_id,
+  last_order_call() and last_order_call().name)
+check("set_leader changed state leader", state.get_legion(legion2_id).leader_mf_cqi == 102,
+  state.get_legion(legion2_id) and state.get_legion(legion2_id).leader_mf_cqi)
 
 print(string.format("SUMMARY: %d passed, %d failed", passed, failed))
 if #out_msgs > 0 then

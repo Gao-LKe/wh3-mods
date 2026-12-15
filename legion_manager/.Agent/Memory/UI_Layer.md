@@ -34,14 +34,14 @@
 - 待办：游戏内实机验证入口挂载、中文输入、菜单/弹窗层级与 `lua_mod_log.txt` 零报错。
 
 ## 快捷键
-- 常驻监听 `ShortcutPressed`（key `legion_manager_ui_hotkey`）：匹配 `f` / `script_f` / `key_f` 时 `defer` 后切换面板开关（输入弹窗打开时忽略，避免输入字母 F 被拦截）；入口按钮 tooltip 已标注按 F。
+- 常驻监听 `ShortcutPressed`（key `legion_manager_ui_hotkey`）：匹配 `f` / `script_f` / `key_f` 时 `defer` 后切换面板开关（输入弹窗打开时忽略；面板未开时额外校验 `hud_campaign` 可见性 `VisibleFromRoot()/Visible()`）；入口按钮 tooltip 已标注按 F。
 
 ## 成员卡片扩展（2026-12-15）
 - 下行信息区：原「行动力」位置改为 `HP：xx%`（`force.hp_percent`，来自 `CcoCampaignMilitaryForce.AverageHealthPercentage/HealthPercent` 优先、`CcoCampaignUnit.HealthPercent` 平均回退）；行动力图标与文本右移到 HP 右侧。
 - 成员卡片「移出」按钮右侧新增 `▾` 更多操作下拉按钮（`open_member_more` → `build_member_more_menu`）；下拉列 items 预留扩展，当前显示占位「暂无可用操作」，后续成员扩展按钮直接往 items 表追加。
 
 ## 性能缓存（2026-12-15）
-- 打开面板（点击/按 F）复用 `state.get_last_snapshot()`，不再每次打开全量扫描；`刷新` 按钮调用 `state.invalidate_force_cache()` 后重新 `reconcile()`。
+- 打开面板（点击/按 F）优先调用 `state.reconcile()` 获取实时行动力/兵牌/维护费快照（重 CCO 属性命中缓存）；`刷新` 按钮调用 `state.invalidate_force_cache()` 后重新 `reconcile()`；切换主帅 `set_leader` 前先 `cancel_legion_orders(legion_id)` 清理旧主帅在途队列。
 
 ## 成员卡片布局 v2 & 快捷键（2026-12-15）
 - 成员卡片高度 112，按参考图分列：头像框 | 名称/人员 | HP/行动力/维护费（纵向三行） | 当前指令/所在位置 | 右侧 2x2 按钮（设帅 | 图标下拉 / 查看位置 | 移出）。
@@ -74,3 +74,12 @@
 - 面板固定为默认居中偏右位置，不实现拖动：曾尝试 `moveable="Movable XP"`、`SetMoveable/Adopt`、`ComponentMoved` 记忆等方案，但拖动后会复位且 Adopt 到 root 会导致浮层菜单被面板遮挡，现已全部移除。
 - 面板仍挂 `hud_campaign`：面板优先级 120、子控件 121/122；浮层菜单 145/146、弹窗 155/156，保证成员「更多操作」下拉列与菜单始终在面板之上。
 - 军团行：状态去掉 `|` 前缀，固定放在 `info_x + 140` 与下方 `xx 队` 标签左对齐；`lbl_units` 中英文标签为 `%d 队` / `%d Units`。
+
+- 进度条内百分比文字保留原模板白色 `#FFF8D7FF`。
+
+## 军队模板整合（2026-12-15）
+- 成员卡片「更多操作」下拉列新增：`保存模板` / `模板招募`（位于原「招募部队」「精英招募」之后）。
+- 保存模板：复用现有中文输入弹窗（mode=`save_template`），默认名按 `领主名 模板 #n` 生成；确认时通过 `templates.read_army_composition` 读取普通兵种（排除领主/英雄），调用 `state.save_template(culture, name, units)` 存入当前存档 JSON，状态栏提示 `已保存模板「x」（n 队）`。
+- 模板招募：点击打开 `选择军队模板` 浮层菜单（`MENU_PAGE_SIZE=8` 自动分页），仅列出当前军队 `culture` 的模板；条目文本 `模板名（n 队）`，tooltip 展示兵种构成摘要；点击关闭本面板后调用 `templates.apply_template`（先 `Select(false)` 并轮询确认 `cuim:get_char_selected_cqi()` 选中目标将领，扣除已在招排队卡 `QueuedUnit*`/`temp_merc_*`，通过兵牌容器 `ChildCount()` 增长或国库减少判定入队成功以兼容 0 费兵种，并静态缓存 `ctx_id -> unit_key`）。
+- 删除模板内置在「模板招募」列表中：每个模板项右侧带「删除」按钮（菜单项支持 `on_delete`），删除后直接刷新模板列表（不修改状态栏提示）。
+- UI 通过 `ui.init(state, orders, templates)` 注入模板服务模块。

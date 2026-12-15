@@ -19,6 +19,13 @@
 - 2026-12-15：军队快照新增 `hp_percent`（军队平均血量百分比，优先 `CcoCampaignMilitaryForce.AverageHealthPercentage/HealthPercent`，回退 `CcoCampaignUnit.HealthPercent` 求平均）。
 
 ## 军队重属性缓存（2026-12-15）
-- `force_detail_cache[mf_cqi]` 缓存 `leader_name / portrait_path / unit_count / unit_capacity / strength / upkeep / ap_percent / hp_percent / char_cqi`；位置、行省、姿态等轻量字段每次刷新。
+- `force_detail_cache[mf_cqi]` 仅缓存昂贵稳定的 CCO 字段 `char_cqi / leader_name / portrait_path` 及与 `hp_unit_count` 绑定的 `hp_percent`；`unit_count / unit_capacity / strength / upkeep / ap_percent` 与位置、行省、姿态等轻量字段每次 `reconcile()` 实时刷新。
 - `invalidate_force_cache()` 清空缓存；清理时机：玩家回合开始（入口 FactionTurnStart）、UI 刷新按钮、战后 `on_post_battle`、`set_env/reset`。
-- 打开面板 `toggle_panel` 优先使用 `get_last_snapshot()`，不调用 `reconcile()` 全量扫描；`do_refresh` 才清缓存并重新扫描。`peek/get_last_snapshot` 供 UI 读取最近快照。
+- 打开面板 `toggle_panel` 优先调用 `reconcile()` 获取实时快照（保留重属性缓存命中）；`do_refresh` 先清重属性缓存再重新扫描。`peek/get_last_snapshot` 供 UI 按需读取最近快照。
+
+## 军队模板存储（2026-12-15）
+- store 新增 `next_template_id` 与 `templates` 数组；模板结构 `{ id, culture, name, units={{key,count}}, total }`，随本存档 JSON 序列化/反序列化（不再使用跨存档 `army_templates.txt`）。
+- 新增 API：`list_templates(culture)`（空 culture 返回全部）、`get_template(id)`、`save_template(culture, name, units)`（同 culture+name 覆盖更新，返回深拷贝）、`remove_template(id)`；所有写操作 `notify_change()`。
+- 反序列化兼容旧存档（无 templates 字段按空处理），清洗非法项并按最大 id 修复 `next_template_id`。
+
+- 外部事件（姿态切换等）可调用 `state.notify_state_changed()` 主动触发 on_change/UI 快照刷新。

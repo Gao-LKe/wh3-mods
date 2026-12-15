@@ -230,25 +230,32 @@ local function mark_manual_controlled(mf_cqi)
   manual_controlled[mf] = current_turn_number()
 end
 
-local function clear_scripted_guard(mf_cqi, delay_ms)
+local function clear_scripted_guard(mf_cqi, token, delay_ms)
   local mf = to_int(mf_cqi)
   if mf == nil then
     return
+  end
+  local function do_clear()
+    if token ~= nil then
+      if scripted_move_guard[mf] == token then
+        scripted_move_guard[mf] = nil
+      end
+    else
+      scripted_move_guard[mf] = nil
+    end
   end
   if delay_ms ~= nil and delay_ms > 0 then
     local cm = env.cm
     if cm ~= nil and type(cm.real_callback) == "function" then
       local ok = pcall(function()
-        cm:real_callback(function()
-          scripted_move_guard[mf] = nil
-        end, delay_ms)
+        cm:real_callback(do_clear, delay_ms)
       end)
       if ok then
         return
       end
     end
   end
-  scripted_move_guard[mf] = nil
+  do_clear()
 end
 
 local function list_count(list)
@@ -903,8 +910,9 @@ local function can_char_reach_position(info, x, y)
   if info == nil or info.gen == nil or info.ap <= 0 then
     return false
   end
+  local stance = (type(info.stance) == "string" and info.stance ~= "") and info.stance or STANCE_DEFAULT
   local ok, can = pcall(function()
-    return info.gen:can_reach_position_in_stance(x, y, "MILITARY_FORCE_ACTIVE_STANCE_TYPE_DEFAULT")
+    return info.gen:can_reach_position_in_stance(x, y, stance)
   end)
   if ok and type(can) == "boolean" then
     return can
@@ -1281,9 +1289,9 @@ finish_step = function(step, reason)
   end
   if step.mf_cqi ~= nil and (step.kind == STEP_KIND_MOVE or step.kind == STEP_KIND_ATTACK) then
     if reason == "halt" or reason == "timeout" then
-      clear_scripted_guard(step.mf_cqi, 600)
+      clear_scripted_guard(step.mf_cqi, step.token, 600)
     else
-      scripted_move_guard[to_int(step.mf_cqi)] = nil
+      clear_scripted_guard(step.mf_cqi, step.token, 0)
     end
   end
   cleanup_step(step)
@@ -1443,7 +1451,7 @@ local function execute_move_step(step, actor)
   end
   log("issue move mf=" .. tostring(step.mf_cqi) .. " from=" .. tostring(actor.pos_x) .. "," .. tostring(actor.pos_y)
     .. " to=" .. tostring(step.tx) .. "," .. tostring(step.ty) .. " ap=" .. tostring(actor.ap))
-  scripted_move_guard[step.mf_cqi] = true
+  scripted_move_guard[step.mf_cqi] = step.token
   pcall(function()
     cm:enable_movement_for_character(actor.char_str)
   end)
@@ -1481,7 +1489,7 @@ local function execute_attack_step(step, actor)
   end
   log("issue attack mf=" .. tostring(step.mf_cqi) .. " kind=" .. tostring(target.kind)
     .. " target=" .. tostring(target.id))
-  scripted_move_guard[step.mf_cqi] = true
+  scripted_move_guard[step.mf_cqi] = step.token
   pcall(function()
     cm:enable_movement_for_character(actor.char_str)
   end)
@@ -1598,7 +1606,7 @@ cancel_queue_internal = function(status_key)
     in_flight = nil
     step._finished = true
     if step.mf_cqi ~= nil then
-      scripted_move_guard[to_int(step.mf_cqi)] = nil
+      clear_scripted_guard(step.mf_cqi, step.token, 0)
     end
     cleanup_step(step)
   end
@@ -1631,7 +1639,7 @@ function M.cancel_legion(legion_id)
       in_flight = nil
       step._finished = true
       if step.mf_cqi ~= nil then
-        scripted_move_guard[to_int(step.mf_cqi)] = nil
+        clear_scripted_guard(step.mf_cqi, step.token, 0)
       end
       cleanup_step(step)
     end
@@ -3124,19 +3132,23 @@ local function on_leader_finished_moving(context)
   if mf_cqi == nil then
     return
   end
-  if scripted_move_guard[mf_cqi] then
+  if scripted_move_guard[mf_cqi] ~= nil then
+    if in_flight ~= nil and in_flight.mf_cqi == mf_cqi and scripted_move_guard[mf_cqi] == in_flight.token then
+      trace("ignore finished moving for in-flight scripted mf=" .. tostring(mf_cqi))
+      return
+    end
     scripted_move_guard[mf_cqi] = nil
     trace("character finished moving is scripted mf=" .. tostring(mf_cqi))
-    return
-  end
-  local info = get_force_info(mf_cqi)
-  if info == nil or info.faction_key ~= get_player_key() then
     return
   end
   local ok_id, lid = pcall(function()
     return state.get_legion_by_mf(mf_cqi)
   end)
   if not ok_id or lid == nil then
+    return
+  end
+  local info = get_force_info(mf_cqi)
+  if info == nil or info.faction_key ~= get_player_key() then
     return
   end
   local ok_leg, legion = pcall(function()
@@ -3215,18 +3227,16 @@ local function on_leader_adopts_stance(context)
   if not ok_leg or legion == nil or legion.leader_mf_cqi ~= mf_cqi then
     return
   end
-  local directive = legion.directive or { mode = "none" }
-  if directive.mode ~= "none" then
-    trace("stance event ignore non-follow legion=" .. tostring(lid) .. " mode=" .. tostring(directive.mode))
-    return
-  end
   local info = get_force_info(mf_cqi)
-  if info == nil then
+  if info == nil or info.faction_key ~= get_player_key() then
     return
   end
   local changed = sync_legion_follow_stance(legion, info, nil, "leader_event")
   trace("stance leader event legion=" .. tostring(lid) .. " stance=" .. tostring(info.stance)
     .. " changed=" .. tostring(changed))
+  if state ~= nil and type(state.notify_state_changed) == "function" then
+    pcall(state.notify_state_changed)
+  end
 end
 
 local function arm_stance_listener()
