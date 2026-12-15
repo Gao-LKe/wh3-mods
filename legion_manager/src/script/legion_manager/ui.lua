@@ -5,6 +5,8 @@
 
 local M = {}
 
+local DEBUG_LOG = false
+
 local env = {}
 local state_ref = nil
 local orders_ref = nil
@@ -129,6 +131,7 @@ local STR = {
     menu_join_title = "加入军团",
     menu_close = "×",
     menu_idle_legion = "待命（取消指令）",
+    menu_follow_default = "跟随主帅（默认）",
     menu_garrison = "驻守行省...",
     menu_rally = "集结攻击...",
     menu_single = "单独攻击...",
@@ -171,7 +174,7 @@ local STR = {
     tip_setleader = "将该成员设为军团主帅",
     tip_remove = "将该军队移出军团",
     tip_join = "将散列军队加入指定军团",
-    tip_idle_legion = "清除军团指令",
+    tip_idle_legion = "清除作战目标，团内副队默认跟随主帅",
     tip_idle_force = "清除该军队的个人指令",
     tip_follow = "持续跟随军团主帅移动",
     tip_garrison = "选择当前或相邻己方行省驻守并自动迎击省内敌军",
@@ -197,6 +200,7 @@ local STR = {
     status_rally_order = "已下达集结攻击敌军：%s",
     status_attack_order = "已下达攻击敌军：%s",
     orders_conquer_done = "目标行省已全部攻占，转为原地待命",
+    orders_post_battle_follow = "战斗结束，军团已转为跟随主帅",
     status_order_failed = "指令下达失败",
     status_no_orders = "指令引擎未加载",
     err_no_state = "指令引擎尚未就绪",
@@ -216,6 +220,7 @@ local STR = {
     err_no_ap = "行动力不足",
     orders_cancelled = "指令队列已取消",
     orders_waiting_allies = "等待军团大部分军队集结到位后再进攻",
+    orders_garrison_avoid = "敌军实力明显占优，军团暂缓出击并继续驻守",
     status_refreshed = "已刷新",
     status_located = "已定位到军队",
     status_name_empty = "名称不能为空",
@@ -259,6 +264,7 @@ local STR = {
     menu_join_title = "Join Legion",
     menu_close = "×",
     menu_idle_legion = "Idle (Cancel Order)",
+    menu_follow_default = "Follow Leader (Default)",
     menu_garrison = "Garrison Province...",
     menu_rally = "Rally & Attack...",
     menu_single = "Attack Solo...",
@@ -301,7 +307,7 @@ local STR = {
     tip_setleader = "Make this member the legion leader",
     tip_remove = "Remove this force from the legion",
     tip_join = "Add this unassigned force to a legion",
-    tip_idle_legion = "Clear the legion order",
+    tip_idle_legion = "Clear combat target; escorts follow the leader by default",
     tip_idle_force = "Clear this force's personal order",
     tip_follow = "Keep following the legion leader",
     tip_garrison = "Garrison a nearby province (within 1 hop) and engage enemies inside it",
@@ -327,6 +333,7 @@ local STR = {
     status_rally_order = "Rally & attack army ordered: %s",
     status_attack_order = "Attack army ordered: %s",
     orders_conquer_done = "Province conquered; standing by",
+    orders_post_battle_follow = "Battle finished; legion set to follow leader",
     status_order_failed = "Failed to issue the order",
     status_no_orders = "Order engine not loaded",
     err_no_state = "Order engine is not ready",
@@ -346,6 +353,7 @@ local STR = {
     err_no_ap = "Not enough action points",
     orders_cancelled = "Order queue cancelled",
     orders_waiting_allies = "Waiting for most of the legion to gather before attacking",
+    orders_garrison_avoid = "Enemy is too strong; holding garrison and avoiding battle",
     status_refreshed = "Refreshed",
     status_located = "Located force",
     status_name_empty = "Name cannot be empty",
@@ -355,6 +363,9 @@ local STR = {
 local unpack_fn = unpack or table.unpack
 
 local function file_log(msg)
+  if DEBUG_LOG ~= true then
+    return
+  end
   local io_lib = env.io or io
   if type(io_lib) == "table" and type(io_lib.open) == "function" then
     pcall(function()
@@ -815,11 +826,10 @@ local function set_idle_legion(legion_id)
   status_text = T("status_idle")
 end
 
-local function set_idle_force(mf_cqi)
-  if state_ref ~= nil and type(state_ref.set_force_directive) == "function" then
-    pcall(state_ref.set_force_directive, mf_cqi, { mode = "none" })
+local function cancel_legion_orders(legion_id)
+  if orders_ref ~= nil and type(orders_ref.cancel_legion) == "function" then
+    pcall(orders_ref.cancel_legion, legion_id)
   end
-  status_text = T("status_idle")
 end
 
 local function force_province_text(force)
@@ -1319,7 +1329,7 @@ local function render_panel()
   local leg_i, mem_i, una_i, sec_i, div_i = 0, 0, 0, 0, 0
   local content_right = list_x + list_w - 10
 
-  local function render_force_card(slot, force, card_x, card_y, card_w, card_h, is_leader, specs)
+  local function render_force_card(slot, force, card_x, card_y, card_w, card_h, is_leader, specs, hide_status)
     place(slot.row, card_x, card_y, card_w, card_h)
     set_text(slot.row, "")
     set_visible(slot.row, true)
@@ -1367,8 +1377,12 @@ local function render_panel()
     set_visible(slot.lbl_prov, true)
 
     place(slot.status, info_x + 368, top_row_y + 1, 110, 20)
-    set_text(slot.status, "[" .. directive_text(force.effective_directive) .. "]")
-    set_visible(slot.status, true)
+    if hide_status then
+      set_visible(slot.status, false)
+    else
+      set_text(slot.status, "[" .. directive_text(force.effective_directive) .. "]")
+      set_visible(slot.status, true)
+    end
 
     -- 下行：兵牌 13/20 + 金币维护费 + 行动力 100%
     place(slot.ic_units, info_x, bot_row_y + 1, 16, 16)
@@ -1467,7 +1481,13 @@ local function render_panel()
         set_visible(slot.title, true)
 
         place(slot.status, info_x + 266, card_y + 7, 160, 20)
-        set_text(slot.status, "[" .. directive_text(legion.directive) .. "]")
+        local legion_directive = legion.directive
+        local legion_mode = type(legion_directive) == "table" and legion_directive.mode or "none"
+        if legion_mode == "none" and (tonumber(legion.force_count) or 0) >= 2 then
+          set_text(slot.status, "[" .. T("dir_follow") .. "]")
+        else
+          set_text(slot.status, "[" .. directive_text(legion_directive) .. "]")
+        end
         set_visible(slot.status, true)
 
         place(slot.ic_army, info_x, card_y + 31, 16, 16)
@@ -1504,18 +1524,6 @@ local function render_panel()
       if slot ~= nil and valid(slot.row) then
         local specs = {
           {
-            w = 78,
-            text = T("btn_directive"),
-            tip = T("tip_directive_force"),
-            action = {
-              type = "open_directive_member",
-              legion_id = legion.id,
-              mf_cqi = force.mf_cqi,
-              is_leader = is_leader,
-              button_id = slot.button_ids[1],
-            },
-          },
-          {
             w = 32,
             text = "",
             icon = ICON_LOCATE,
@@ -1546,16 +1554,6 @@ local function render_panel()
       if slot ~= nil and valid(slot.row) then
         local specs = {
           {
-            w = 78,
-            text = T("btn_directive"),
-            tip = T("tip_directive_force"),
-            action = {
-              type = "open_directive_force",
-              mf_cqi = force.mf_cqi,
-              button_id = slot.button_ids[1],
-            },
-          },
-          {
             w = 108,
             text = T("btn_join"),
             tip = T("tip_join"),
@@ -1563,7 +1561,7 @@ local function render_panel()
               type = "open_join",
               mf_cqi = force.mf_cqi,
               force_name = force.leader_name,
-              button_id = slot.button_ids[2],
+              button_id = slot.button_ids[1],
             },
           },
           {
@@ -1574,7 +1572,7 @@ local function render_panel()
             action = { type = "locate", force = force },
           },
         }
-        render_force_card(slot, force, list_x, y + 2, list_w, 78, false, specs)
+        render_force_card(slot, force, list_x, y + 2, list_w, 78, false, specs, true)
       else
         log("unassigned slot invalid! idx=" .. tostring(una_i) .. " row_valid=" .. tostring(slot ~= nil and valid(slot.row)))
       end
@@ -2265,84 +2263,19 @@ local function build_directive_legion_menu(legion_id, button_id)
       end,
     },
     {
-      text = T("menu_idle_legion"),
+      text = T("menu_follow_default"),
       tip = T("tip_idle_legion"),
       on_click = function()
-        set_idle_legion(legion_id)
+        if orders_ref ~= nil and type(orders_ref.order_follow_legion) == "function" then
+          local order_ok, msg_key = call_order("order_follow_legion", legion_id)
+          finish_order(order_ok, msg_key, T("status_follow"))
+        else
+          set_idle_legion(legion_id)
+        end
       end,
     },
   }
   open_menu(button_id, button_id, T("menu_directive_legion"), items)
-end
-
-local function build_directive_member_menu(mf_cqi, is_leader, button_id)
-  local items = {}
-  if not is_leader then
-    items[#items + 1] = {
-      text = T("menu_follow"),
-      tip = T("tip_follow"),
-      on_click = function()
-        if orders_ref ~= nil then
-          local order_ok, msg_key = call_order("order_follow_unit", mf_cqi)
-          finish_order(order_ok, msg_key, T("status_follow"))
-        else
-          if state_ref ~= nil and type(state_ref.set_force_directive) == "function" then
-            pcall(state_ref.set_force_directive, mf_cqi, { mode = "follow" })
-          end
-          status_text = T("status_follow")
-        end
-      end,
-    }
-  end
-  items[#items + 1] = {
-    text = T("menu_attack_enemy"),
-    tip = T("tip_single"),
-    on_click = function()
-      build_enemy_force_menu("order_attack_unit", mf_cqi, mf_cqi, button_id, "status_attack_order")
-    end,
-  }
-  items[#items + 1] = {
-    text = T("menu_conquer_province"),
-    tip = T("tip_conquer_force"),
-    on_click = function()
-      build_conquer_province_menu("order_conquer_unit", mf_cqi, mf_cqi, button_id)
-    end,
-  }
-  items[#items + 1] = {
-    text = T("menu_idle_force"),
-    tip = T("tip_idle_force"),
-    on_click = function()
-      set_idle_force(mf_cqi)
-    end,
-  }
-  open_menu(button_id, button_id, T("menu_directive_force"), items)
-end
-
-local function build_directive_force_menu(mf_cqi, button_id)
-  local items = {
-    {
-      text = T("menu_attack_enemy"),
-      tip = T("tip_single"),
-      on_click = function()
-        build_enemy_force_menu("order_attack_unit", mf_cqi, mf_cqi, button_id, "status_attack_order")
-      end,
-    },
-    {
-      text = T("menu_conquer_province"),
-      tip = T("tip_conquer_force"),
-      on_click = function()
-        build_conquer_province_menu("order_conquer_unit", mf_cqi, mf_cqi, button_id)
-      end,
-    },
-    {
-      text = T("menu_idle_force"),
-      tip = T("tip_idle_force"),
-      on_click = function()
-        set_idle_force(mf_cqi)
-      end,
-    },
-  }
-  open_menu(button_id, button_id, T("menu_directive_force"), items)
 end
 
 local function build_join_menu(mf_cqi, force_name, button_id)
@@ -2388,15 +2321,12 @@ local function handle_action(action)
     end
   elseif t == "open_directive_legion" then
     build_directive_legion_menu(action.legion_id, action.button_id)
-  elseif t == "open_directive_member" then
-    build_directive_member_menu(action.mf_cqi, action.is_leader == true, action.button_id)
-  elseif t == "open_directive_force" then
-    build_directive_force_menu(action.mf_cqi, action.button_id)
   elseif t == "open_join" then
     build_join_menu(action.mf_cqi, action.force_name, action.button_id)
   elseif t == "open_rename" then
     open_dialog("rename", action.legion_id, action.name)
   elseif t == "delete_legion" then
+    cancel_legion_orders(action.legion_id)
     if state_ref ~= nil and type(state_ref.delete_legion) == "function" then
       local ok, deleted = pcall(state_ref.delete_legion, action.legion_id)
       if ok and deleted then
@@ -2414,6 +2344,7 @@ local function handle_action(action)
       end
     end
   elseif t == "remove_member" then
+    cancel_legion_orders(action.legion_id)
     if state_ref ~= nil and type(state_ref.remove_member) == "function" then
       local ok, done = pcall(state_ref.remove_member, action.legion_id, action.mf_cqi)
       if ok and done then
@@ -2428,8 +2359,6 @@ local function is_menu_trigger_action(action)
     return false
   end
   return action.type == "open_directive_legion"
-    or action.type == "open_directive_member"
-    or action.type == "open_directive_force"
     or action.type == "open_join"
 end
 
@@ -2659,8 +2588,14 @@ function M.on_state_changed(snap)
   end
 end
 
--- 指令引擎状态回调：刷新停止按钮可见性与队列进度展示。
-function M.on_orders_status()
+-- 指令引擎状态回调：更新状态栏并刷新停止按钮可见性与队列进度展示。
+function M.on_orders_status(msg_key)
+  if type(msg_key) == "string" and msg_key ~= "" then
+    local text = order_message(msg_key)
+    if text ~= nil then
+      status_text = text
+    end
+  end
   if panel_open then
     request_ui_refresh()
   end

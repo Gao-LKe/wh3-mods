@@ -29,6 +29,7 @@ local function make_comp(id, template, parent)
     id = id, template = template, parent = parent,
     visible = false, text = "", state = "active", disabled = false,
     x = 0, y = 0, w = 100, h = 30, priority = 0,
+    tooltip = "", image = "",
   }
   function c:IsValid() return true end
   function c:Id() return self.id end
@@ -41,11 +42,11 @@ local function make_comp(id, template, parent)
   function c:SetText(t) self.text = tostring(t or "") end
   function c:SetStateText(t) self.text = tostring(t or "") end
   function c:GetStateText() return self.text end
-  function c:SetTooltipText() end
+  function c:SetTooltipText(t) self.tooltip = tostring(t or "") end
   function c:SetState(s) self.state = tostring(s) end
   function c:CurrentState() return self.state end
   function c:SetDisabled(v) self.disabled = v == true end
-  function c:SetImagePath() end
+  function c:SetImagePath(p) self.image = tostring(p or "") end
   function c:SetCanResizeWidth() end
   function c:SetCanResizeHeight() end
   function c:Resize(w, h) self.w = w; self.h = h end
@@ -107,6 +108,7 @@ function common.get_localised_string(key)
   local map = {
     provinces_onscreen_reikland = "瑞克领",
     provinces_onscreen_stirland = "斯蒂尔兰",
+    provinces_onscreen_sylvan = "希尔瓦尼亚",
   }
   return map[key] or key
 end
@@ -168,21 +170,27 @@ local mock_orders = {
     { province_key = "reikland", province_name = "瑞克领", region_count = 4 },
     { province_key = "stirland", province_name = "斯蒂尔兰", region_count = 3 },
   },
-  targets = {
+  enemy_forces = {
     { kind = "force", id = 901, name = "曼弗雷德", faction_name = "吸血鬼伯爵", province_name = "席尔瓦尼亚", unit_count = 12 },
-    { kind = "region", id = "region_esch", name = "埃申", faction_name = "吸血鬼伯爵", province_name = "席尔瓦尼亚", unit_count = 0 },
+  },
+  enemy_provinces = {
+    { province_key = "sylvan", province_name = "希尔瓦尼亚", enemy_region_count = 2 },
   },
 }
 local default_provinces = mock_orders.provinces
-local default_targets = mock_orders.targets
+local default_enemy_forces = mock_orders.enemy_forces
+local default_enemy_provinces = mock_orders.enemy_provinces
 
 function mock_orders.is_busy() return mock_orders.busy end
 function mock_orders.cancel_queue()
   order_calls[#order_calls + 1] = { name = "cancel_queue" }
   mock_orders.busy = false
 end
-function mock_orders.order_follow_unit(mf_cqi)
-  order_calls[#order_calls + 1] = { name = "order_follow_unit", mf_cqi = mf_cqi }
+function mock_orders.cancel_legion(legion_id)
+  order_calls[#order_calls + 1] = { name = "cancel_legion", legion_id = legion_id }
+end
+function mock_orders.order_follow_legion(legion_id)
+  order_calls[#order_calls + 1] = { name = "order_follow_legion", legion_id = legion_id }
   if mock_orders.follow_fail then
     return false, "err_not_in_legion"
   end
@@ -196,12 +204,13 @@ function mock_orders.order_attack_legion(legion_id, target)
   order_calls[#order_calls + 1] = { name = "order_attack_legion", legion_id = legion_id, target = target }
   return true, "orders_ok"
 end
-function mock_orders.order_attack_unit(mf_cqi, target)
-  order_calls[#order_calls + 1] = { name = "order_attack_unit", mf_cqi = mf_cqi, target = target }
+function mock_orders.order_conquer_legion(legion_id, province_key)
+  order_calls[#order_calls + 1] = { name = "order_conquer_legion", legion_id = legion_id, province_key = province_key }
   return true, "orders_ok"
 end
-function mock_orders.get_player_provinces() return mock_orders.provinces end
-function mock_orders.get_visible_enemy_targets() return mock_orders.targets end
+function mock_orders.get_player_provinces(anchor_mf) return mock_orders.provinces end
+function mock_orders.get_nearby_enemy_forces(anchor_mf) return mock_orders.enemy_forces end
+function mock_orders.get_nearby_enemy_provinces(anchor_mf) return mock_orders.enemy_provinces end
 
 ui.set_env(env)
 ui.init(state, mock_orders)
@@ -232,6 +241,15 @@ check("unassigned row 1 visible", registry["legion_mg_unassigned_row_1"] ~= nil 
 check("unassigned row title has leader", registry["legion_mg_unassigned_row_1_title"] ~= nil and registry["legion_mg_unassigned_row_1_title"].text:match("卡尔·弗兰兹") ~= nil, registry["legion_mg_unassigned_row_1_title"] and registry["legion_mg_unassigned_row_1_title"].text)
 check("section label rendered", registry["legion_mg_section_1"] ~= nil and registry["legion_mg_section_1"].text:match("军团列表") ~= nil)
 
+-- 散列卡片：无指令按钮、仅加入军团与定位、隐藏状态标签
+local una_btn1 = registry["legion_mg_unassigned_row_1_btn_1"]
+local una_btn2 = registry["legion_mg_unassigned_row_1_btn_2"]
+local una_btn3 = registry["legion_mg_unassigned_row_1_btn_3"]
+check("unassigned button 1 is join", una_btn1 ~= nil and una_btn1.text == "加入军团 ▾", una_btn1 and una_btn1.text)
+check("unassigned button 2 is locate icon", una_btn2 ~= nil and una_btn2.text == "" and una_btn2.visible == true)
+check("unassigned has no directive button", una_btn3 ~= nil and una_btn3.visible == false)
+check("unassigned row 1 status hidden", registry["legion_mg_unassigned_row_1_status"] ~= nil and registry["legion_mg_unassigned_row_1_status"].visible == false)
+
 -- 新建军团
 click("legion_mg_new_btn")
 check("dialog visible", registry["legion_mg_dialog_panel"] ~= nil and registry["legion_mg_dialog_panel"].visible == true)
@@ -243,24 +261,75 @@ check("legion name", legions[1] and legions[1].name == "第一军团")
 check("dialog hidden", registry["legion_mg_dialog_panel"].visible == false)
 check("legion row visible", registry["legion_mg_legion_row_1"] ~= nil and registry["legion_mg_legion_row_1"].visible == true)
 check("legion row title", registry["legion_mg_legion_row_1_title"] ~= nil and registry["legion_mg_legion_row_1_title"].text:match("第一军团") ~= nil, registry["legion_mg_legion_row_1_title"] and registry["legion_mg_legion_row_1_title"].text)
+check("empty legion status idle", registry["legion_mg_legion_row_1_status"].text == "[待命]", registry["legion_mg_legion_row_1_status"].text)
 
--- 加入两名成员（101 为主帅，102 为普通成员）
-state.add_member(legions[1].id, 101)
-state.add_member(legions[1].id, 102)
+-- 加入主帅成员 101：1 人军团默认 [待命]
+local legion_id = legions[1].id
+state.add_member(legion_id, 101)
 check("member row 1 visible after add", registry["legion_mg_member_row_1"] ~= nil and registry["legion_mg_member_row_1"].visible == true)
-check("member row 2 visible after add", registry["legion_mg_member_row_2"] ~= nil and registry["legion_mg_member_row_2"].visible == true)
 check("leader star marker", registry["legion_mg_member_row_1_star"] ~= nil and registry["legion_mg_member_row_1_star"].visible == true)
 check("legion auto expanded", registry["legion_mg_member_row_1"] ~= nil)
+check("single-member legion status idle", registry["legion_mg_legion_row_1_status"].text == "[待命]", registry["legion_mg_legion_row_1_status"].text)
+check("leader member status idle", registry["legion_mg_member_row_1_status"].text == "[待命]", registry["legion_mg_member_row_1_status"].text)
 
--- 成员指令菜单：非主帅 -> 跟随主帅
+-- 加入副队成员 102：2 人军团默认 [跟随主帅]，副队 [跟随主帅]
+state.add_member(legion_id, 102)
+check("member row 2 visible after add", registry["legion_mg_member_row_2"] ~= nil and registry["legion_mg_member_row_2"].visible == true)
+check("two-member legion status follow", registry["legion_mg_legion_row_1_status"].text == "[跟随主帅]", registry["legion_mg_legion_row_1_status"].text)
+check("leader member status still idle", registry["legion_mg_member_row_1_status"].text == "[待命]", registry["legion_mg_member_row_1_status"].text)
+check("escort member status follow", registry["legion_mg_member_row_2_status"].text == "[跟随主帅]", registry["legion_mg_member_row_2_status"].text)
+
+-- 成员卡片按钮：仅定位、设帅（非主帅）、移出；不再有指令按钮
+local mem1_btn1 = registry["legion_mg_member_row_1_btn_1"]
+local mem1_btn2 = registry["legion_mg_member_row_1_btn_2"]
+local mem1_btn3 = registry["legion_mg_member_row_1_btn_3"]
+check("leader member button 1 locate icon", mem1_btn1 ~= nil and mem1_btn1.text == "" and mem1_btn1.visible == true)
+check("leader member button 2 remove", mem1_btn2 ~= nil and mem1_btn2.text == "移出", mem1_btn2 and mem1_btn2.text)
+check("leader member button 3 hidden", mem1_btn3 ~= nil and mem1_btn3.visible == false)
+local mem2_btn1 = registry["legion_mg_member_row_2_btn_1"]
+local mem2_btn2 = registry["legion_mg_member_row_2_btn_2"]
+local mem2_btn3 = registry["legion_mg_member_row_2_btn_3"]
+local mem2_btn4 = registry["legion_mg_member_row_2_btn_4"]
+check("escort member button 1 locate icon", mem2_btn1 ~= nil and mem2_btn1.text == "" and mem2_btn1.visible == true)
+check("escort member button 2 setleader", mem2_btn2 ~= nil and mem2_btn2.text == "设帅", mem2_btn2 and mem2_btn2.text)
+check("escort member button 3 remove", mem2_btn3 ~= nil and mem2_btn3.text == "移出", mem2_btn3 and mem2_btn3.text)
+check("escort member button 4 hidden", mem2_btn4 ~= nil and mem2_btn4.visible == false)
+
+-- 定位：成员第 1 个按钮即为定位按钮，不弹指令菜单
+local menu_before = registry["legion_mg_menu_panel"]
+local scroll_before = #scroll_calls
 click("legion_mg_member_row_2_btn_1")
-check("menu visible", registry["legion_mg_menu_panel"] ~= nil and registry["legion_mg_menu_panel"].visible == true)
-check("menu title", registry["legion_mg_menu_title"] and registry["legion_mg_menu_title"].text == "军队指令")
-check("menu item 1 text follow", registry["legion_mg_menu_item_1"] and registry["legion_mg_menu_item_1"].text == "跟随主帅")
-click("legion_mg_menu_item_1")
-check("follow order dispatched", last_order_call() ~= nil and last_order_call().name == "order_follow_unit" and last_order_call().mf_cqi == 102, last_order_call() and last_order_call().name)
-check("follow status", registry["legion_mg_status_label"].text == "已设为跟随主帅")
-check("menu closed", registry["legion_mg_menu_panel"].visible == false)
+check("member locate scrolls camera", #scroll_calls == scroll_before + 1)
+check("member locate duration", scroll_calls[#scroll_calls].duration == 0.5)
+check("member locate uses live d,b,h", scroll_calls[#scroll_calls].pos[3] == 3.5 and scroll_calls[#scroll_calls].pos[4] == 0.5 and scroll_calls[#scroll_calls].pos[5] == 9)
+check("member locate opens no directive menu", menu_before == nil or registry["legion_mg_menu_panel"].visible == false)
+
+-- 军团指令菜单：4 项（驻守行省 / 攻击敌军 / 攻占行省 / 跟随主帅（默认））
+click("legion_mg_legion_row_1_btn_1")
+check("legion menu visible", registry["legion_mg_menu_panel"] ~= nil and registry["legion_mg_menu_panel"].visible == true)
+check("legion menu title", registry["legion_mg_menu_title"].text == "军团指令")
+check("legion menu item 1 garrison", registry["legion_mg_menu_item_1"].text == "驻守行省...", registry["legion_mg_menu_item_1"].text)
+check("legion menu item 2 attack enemy", registry["legion_mg_menu_item_2"].text == "攻击敌军...", registry["legion_mg_menu_item_2"].text)
+check("legion menu item 3 conquer province", registry["legion_mg_menu_item_3"].text == "攻占行省...", registry["legion_mg_menu_item_3"].text)
+check("legion menu item 4 follow default", registry["legion_mg_menu_item_4"].text == "跟随主帅（默认）", registry["legion_mg_menu_item_4"].text)
+check("legion menu item 4 tip updated", registry["legion_mg_menu_item_4"].tooltip == "清除作战目标，团内副队默认跟随主帅", registry["legion_mg_menu_item_4"].tooltip)
+check("legion menu has exactly 4 items", registry["legion_mg_menu_item_5"] == nil or registry["legion_mg_menu_item_5"].visible == false)
+
+-- 跟随主帅（默认）
+click("legion_mg_menu_item_4")
+check("follow legion dispatched", last_order_call() ~= nil and last_order_call().name == "order_follow_legion" and last_order_call().legion_id == legion_id, last_order_call() and last_order_call().name)
+check("follow legion status", registry["legion_mg_status_label"].text == "已设为跟随主帅", registry["legion_mg_status_label"].text)
+check("menu closed after follow", registry["legion_mg_menu_panel"].visible == false)
+check("state directive none after follow", state.get_legion(legion_id).directive.mode == "none")
+
+-- 跟随主帅（默认）在 orders 缺失接口时回退 set_idle_legion
+local saved_follow = mock_orders.order_follow_legion
+mock_orders.order_follow_legion = nil
+click("legion_mg_legion_row_1_btn_1")
+click("legion_mg_menu_item_4")
+check("follow fallback status idle", registry["legion_mg_status_label"].text == "已清空指令", registry["legion_mg_status_label"].text)
+check("follow fallback directive none", state.get_legion(legion_id).directive.mode == "none")
+mock_orders.order_follow_legion = saved_follow
 
 -- 停止按钮：仅在指令队列忙碌时可见
 check("stop hidden when idle", registry["legion_mg_stop_btn"] ~= nil and registry["legion_mg_stop_btn"].visible == false)
@@ -274,8 +343,9 @@ check("stop hidden after cancel", registry["legion_mg_stop_btn"].visible == fals
 
 -- 指令失败文案（orders 返回 msg_key）
 mock_orders.follow_fail = true
-click("legion_mg_member_row_2_btn_1")
-click("legion_mg_menu_item_1")
+click("legion_mg_legion_row_1_btn_1")
+click("legion_mg_menu_item_4")
+check("follow failure localized", last_order_call() ~= nil and last_order_call().name == "order_follow_legion")
 check("order failure message localized", registry["legion_mg_status_label"].text == "该军队不在军团中", registry["legion_mg_status_label"].text)
 mock_orders.follow_fail = false
 
@@ -285,59 +355,47 @@ check("rename dialog visible", registry["legion_mg_dialog_panel"].visible == tru
 check("rename initial text", registry["legion_mg_dialog_input"].text == "第一军团")
 registry["legion_mg_dialog_input"].text = "帝国第一军团"
 click("legion_mg_dialog_ok")
-check("rename applied", state.get_legion(legions[1].id).name == "帝国第一军团")
-
--- 定位
-click("legion_mg_member_row_2_btn_2")
-check("camera scrolled", #scroll_calls == 1)
-check("camera duration", scroll_calls[1].duration == 0.5)
-check("camera uses live d,b,h", scroll_calls[1].pos[3] == 3.5 and scroll_calls[1].pos[4] == 0.5 and scroll_calls[1].pos[5] == 9)
+check("rename applied", state.get_legion(legion_id).name == "帝国第一军团")
+check("rename status", registry["legion_mg_status_label"].text == "已重命名军团为：帝国第一军团")
 
 -- 军团指令：驻守行省选择
 click("legion_mg_legion_row_1_btn_1")
-check("legion menu title", registry["legion_mg_menu_title"].text == "军团指令")
-check("legion menu item 1 garrison", registry["legion_mg_menu_item_1"].text == "驻守行省...")
-check("legion menu item 2 rally", registry["legion_mg_menu_item_2"].text == "集结攻击...")
-check("legion menu item 3 idle", registry["legion_mg_menu_item_3"].text == "待命（取消指令）")
 click("legion_mg_menu_item_1")
 check("province menu title", registry["legion_mg_menu_title"].text == "选择驻守行省")
-check("province item 1", registry["legion_mg_menu_item_1"].text == "瑞克领")
-check("province item 2", registry["legion_mg_menu_item_2"].text == "斯蒂尔兰")
+check("province item 1", registry["legion_mg_menu_item_1"].text == "瑞克领", registry["legion_mg_menu_item_1"].text)
+check("province item 2", registry["legion_mg_menu_item_2"].text == "斯蒂尔兰", registry["legion_mg_menu_item_2"].text)
 click("legion_mg_menu_item_2")
-check("garrison order dispatched", last_order_call() ~= nil and last_order_call().name == "order_garrison_legion" and last_order_call().legion_id == legions[1].id and last_order_call().province_key == "stirland", last_order_call() and last_order_call().name)
+check("garrison order dispatched", last_order_call() ~= nil and last_order_call().name == "order_garrison_legion" and last_order_call().legion_id == legion_id and last_order_call().province_key == "stirland", last_order_call() and last_order_call().name)
 check("garrison status", registry["legion_mg_status_label"].text == "已下达驻守：斯蒂尔兰")
 
--- 军团指令：集结攻击目标选择
+-- 军团任务状态展示（驻守 / 攻击 / 攻占）
+state.set_legion_directive(legion_id, { mode = "garrison", province_key = "stirland" })
+check("legion status shows garrison", registry["legion_mg_legion_row_1_status"].text == "[驻守：斯蒂尔兰]", registry["legion_mg_legion_row_1_status"].text)
+check("member status shows garrison", registry["legion_mg_member_row_2_status"].text == "[驻守：斯蒂尔兰]", registry["legion_mg_member_row_2_status"].text)
+state.set_legion_directive(legion_id, { mode = "attack", target_kind = "force", target_id = 901 })
+check("legion status shows attack", registry["legion_mg_legion_row_1_status"].text == "[攻击敌军]", registry["legion_mg_legion_row_1_status"].text)
+state.set_legion_directive(legion_id, { mode = "conquer", province_key = "sylvan" })
+check("legion status shows conquer", registry["legion_mg_legion_row_1_status"].text == "[攻占：希尔瓦尼亚]", registry["legion_mg_legion_row_1_status"].text)
+state.set_legion_directive(legion_id, { mode = "none" })
+check("legion status back to follow", registry["legion_mg_legion_row_1_status"].text == "[跟随主帅]", registry["legion_mg_legion_row_1_status"].text)
+
+-- 军团指令：攻击敌军目标选择
 click("legion_mg_legion_row_1_btn_1")
 click("legion_mg_menu_item_2")
-check("target menu title", registry["legion_mg_menu_title"].text == "选择攻击目标")
-check("target force text", registry["legion_mg_menu_item_1"].text == "[敌军] 曼弗雷德 (12队) - 席尔瓦尼亚", registry["legion_mg_menu_item_1"].text)
-check("target region text", registry["legion_mg_menu_item_2"].text == "[敌城] 埃申 - 席尔瓦尼亚", registry["legion_mg_menu_item_2"].text)
-click("legion_mg_menu_item_2")
-check("legion attack dispatched", last_order_call() ~= nil and last_order_call().name == "order_attack_legion" and last_order_call().legion_id == legions[1].id and last_order_call().target.kind == "region" and last_order_call().target.id == "region_esch", last_order_call() and last_order_call().name)
-check("rally attack status", registry["legion_mg_status_label"].text == "已下达集结攻击：[敌城] 埃申 - 席尔瓦尼亚")
-
--- 成员单独攻击
-click("legion_mg_member_row_2_btn_1")
-check("member menu item 2 solo", registry["legion_mg_menu_item_2"].text == "单独攻击...")
-click("legion_mg_menu_item_2")
-check("member target menu title", registry["legion_mg_menu_title"].text == "选择攻击目标")
+check("enemy force menu title", registry["legion_mg_menu_title"].text == "选择敌军（当前与相邻行省）")
+check("enemy force item text", registry["legion_mg_menu_item_1"].text == "[敌军] 曼弗雷德 (12队) - 席尔瓦尼亚", registry["legion_mg_menu_item_1"].text)
 click("legion_mg_menu_item_1")
-check("member attack dispatched", last_order_call() ~= nil and last_order_call().name == "order_attack_unit" and last_order_call().mf_cqi == 102 and last_order_call().target.kind == "force" and last_order_call().target.id == 901, last_order_call() and last_order_call().name)
-check("member attack status", registry["legion_mg_status_label"].text == "已下达攻击：[敌军] 曼弗雷德 (12队) - 席尔瓦尼亚")
+check("attack enemy dispatched", last_order_call() ~= nil and last_order_call().name == "order_attack_legion" and last_order_call().legion_id == legion_id and last_order_call().target.kind == "force" and last_order_call().target.id == 901, last_order_call() and last_order_call().name)
+check("attack enemy status", registry["legion_mg_status_label"].text == "已下达集结攻击敌军：[敌军] 曼弗雷德 (12队) - 席尔瓦尼亚", registry["legion_mg_status_label"].text)
 
--- 散列军队单独攻击
-click("legion_mg_unassigned_row_1_btn_1")
-check("unassigned menu item 1 solo", registry["legion_mg_menu_item_1"].text == "单独攻击...")
-check("unassigned menu item 2 idle", registry["legion_mg_menu_item_2"].text == "待命（取消指令）")
-click("legion_mg_menu_item_1")
-click("legion_mg_menu_item_2")
-check("unassigned attack dispatched", last_order_call() ~= nil and last_order_call().name == "order_attack_unit" and last_order_call().mf_cqi == 201 and last_order_call().target.kind == "region" and last_order_call().target.id == "region_esch", last_order_call() and last_order_call().name)
-
--- 军团待命
+-- 军团指令：攻占行省选择
 click("legion_mg_legion_row_1_btn_1")
 click("legion_mg_menu_item_3")
-check("idle legion status", registry["legion_mg_status_label"].text == "已清空指令")
+check("conquer province menu title", registry["legion_mg_menu_title"].text == "选择攻占行省（当前与相邻行省）")
+check("conquer province item text", registry["legion_mg_menu_item_1"].text == "希尔瓦尼亚（2 座敌城）", registry["legion_mg_menu_item_1"].text)
+click("legion_mg_menu_item_1")
+check("conquer province dispatched", last_order_call() ~= nil and last_order_call().name == "order_conquer_legion" and last_order_call().legion_id == legion_id and last_order_call().province_key == "sylvan", last_order_call() and last_order_call().name)
+check("conquer province status", registry["legion_mg_status_label"].text == "已下达攻占行省：希尔瓦尼亚", registry["legion_mg_status_label"].text)
 
 -- 行省菜单分页（10 个行省，每页 8 项）
 local many_provinces = {}
@@ -363,37 +421,69 @@ check("province pager back to 1/2", registry["legion_mg_menu_page"].text == "1 /
 click("legion_mg_menu_close")
 check("menu closed by close button", registry["legion_mg_menu_panel"].visible == false)
 
--- 无行省 / 无目标提示
+-- 空列表禁用提示
 mock_orders.provinces = {}
 click("legion_mg_legion_row_1_btn_1")
 click("legion_mg_menu_item_1")
-check("no province hint", registry["legion_mg_menu_item_1"].text == "暂无己方行省")
+check("no province hint", registry["legion_mg_menu_item_1"].text == "当前与相邻行省内暂无己方行省", registry["legion_mg_menu_item_1"].text)
 check("no province disabled", registry["legion_mg_menu_item_1"].disabled == true)
 click("legion_mg_menu_close")
-mock_orders.targets = {}
+mock_orders.enemy_forces = {}
 click("legion_mg_legion_row_1_btn_1")
 click("legion_mg_menu_item_2")
-check("no target hint", registry["legion_mg_menu_item_1"].text == "当前视野内无已开战敌方目标")
+check("no enemy force hint", registry["legion_mg_menu_item_1"].text == "当前与相邻行省视野内无已开战敌军", registry["legion_mg_menu_item_1"].text)
+check("no enemy force disabled", registry["legion_mg_menu_item_1"].disabled == true)
+click("legion_mg_menu_close")
+mock_orders.enemy_provinces = {}
+click("legion_mg_legion_row_1_btn_1")
+click("legion_mg_menu_item_3")
+check("no enemy province hint", registry["legion_mg_menu_item_1"].text == "当前与相邻行省内无可攻占敌方行省", registry["legion_mg_menu_item_1"].text)
+check("no enemy province disabled", registry["legion_mg_menu_item_1"].disabled == true)
 click("legion_mg_menu_close")
 mock_orders.provinces = default_provinces
-mock_orders.targets = default_targets
+mock_orders.enemy_forces = default_enemy_forces
+mock_orders.enemy_provinces = default_enemy_provinces
 
 -- 散列军队加入军团
-click("legion_mg_unassigned_row_1_btn_2")
+check("unassigned row title now 201", registry["legion_mg_unassigned_row_1_title"] ~= nil and registry["legion_mg_unassigned_row_1_title"].text:match("散列将军") ~= nil, registry["legion_mg_unassigned_row_1_title"] and registry["legion_mg_unassigned_row_1_title"].text)
+check("remaining unassigned status hidden", registry["legion_mg_unassigned_row_1_status"].visible == false)
+click("legion_mg_unassigned_row_1_btn_1")
 check("join menu visible", registry["legion_mg_menu_panel"].visible == true)
+check("join menu title", registry["legion_mg_menu_title"].text == "加入军团")
 check("join menu item legion name", registry["legion_mg_menu_item_1"].text == "帝国第一军团")
 click("legion_mg_menu_item_1")
-check("force joined", state.get_legion_by_mf(201) == legions[1].id)
+check("force joined", state.get_legion_by_mf(201) == legion_id)
 check("joined expanded", registry["legion_mg_member_row_3"] ~= nil and registry["legion_mg_member_row_3"].visible == true)
+check("joined member status follow", registry["legion_mg_member_row_3_status"].text == "[跟随主帅]", registry["legion_mg_member_row_3_status"].text)
+check("joined member button 1 locate", registry["legion_mg_member_row_3_btn_1"].text == "" and registry["legion_mg_member_row_3_btn_1"].visible == true)
+check("joined member button 2 setleader", registry["legion_mg_member_row_3_btn_2"].text == "设帅")
+check("joined member button 3 remove", registry["legion_mg_member_row_3_btn_3"].text == "移出")
+check("joined member button 4 hidden", registry["legion_mg_member_row_3_btn_4"].visible == false)
+check("unassigned rows hidden after join", registry["legion_mg_unassigned_row_1"].visible == false)
+
+-- 移出成员联动 cancel_legion
+click("legion_mg_member_row_3_btn_3")
+check("remove member cancelled legion orders", last_order_call() ~= nil and last_order_call().name == "cancel_legion" and last_order_call().legion_id == legion_id, last_order_call() and last_order_call().name)
+check("member removed from state", state.get_legion_by_mf(201) == nil)
+check("remove member status", registry["legion_mg_status_label"].text == "已将军队移出军团")
 
 -- 折叠军团
 click("legion_mg_legion_row_1")
 check("legion collapsed", registry["legion_mg_member_row_1"] ~= nil and registry["legion_mg_member_row_1"].visible == false)
 
--- 删除军团
+-- on_orders_status 状态栏展示
+ui.on_orders_status("orders_post_battle_follow")
+check("post battle follow status shown", registry["legion_mg_status_label"].text == "战斗结束，军团已转为跟随主帅", registry["legion_mg_status_label"].text)
+ui.on_orders_status("orders_unknown_untranslated")
+check("unknown status keeps previous text", registry["legion_mg_status_label"].text == "战斗结束，军团已转为跟随主帅", registry["legion_mg_status_label"].text)
+
+-- 删除军团联动 cancel_legion
 click("legion_mg_legion_row_1_btn_3")
+check("delete legion cancelled orders", last_order_call() ~= nil and last_order_call().name == "cancel_legion" and last_order_call().legion_id == legion_id, last_order_call() and last_order_call().name)
 check("legion deleted", #state.get_all_legions() == 0)
+check("delete legion status", registry["legion_mg_status_label"].text == "已删除军团：帝国第一军团", registry["legion_mg_status_label"].text)
 check("unassigned rows restored", registry["legion_mg_unassigned_row_1"] ~= nil and registry["legion_mg_unassigned_row_1"].visible == true)
+check("restored unassigned status hidden", registry["legion_mg_unassigned_row_1_status"].visible == false)
 
 -- 关闭面板
 click("legion_mg_close_btn")

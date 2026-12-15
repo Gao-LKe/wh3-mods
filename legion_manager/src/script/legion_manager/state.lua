@@ -73,7 +73,7 @@ local function new_empty_store(faction_key)
     next_legion_id = 1,
     legion_order = {},
     legions = {},
-    force_directives = {},
+    post_battle_legion_id = nil,
   }
 end
 
@@ -128,25 +128,13 @@ local function remove_member_internal(legion, mf)
   if mf_to_legion[mf] == legion.id then
     mf_to_legion[mf] = nil
   end
-  local fd = store.force_directives[mf]
-  if fd ~= nil and fd.mode == "follow" then
-    store.force_directives[mf] = nil
-  end
   if legion.leader_mf_cqi == nil or find_member_index(legion.members, legion.leader_mf_cqi) == nil then
-    local new_leader = legion.members[1]
-    legion.leader_mf_cqi = new_leader
-    if new_leader ~= nil then
-      local nfd = store.force_directives[new_leader]
-      if nfd ~= nil and nfd.mode == "follow" then
-        store.force_directives[new_leader] = nil
-      end
-    end
+    legion.leader_mf_cqi = legion.members[1]
   end
   return true
 end
 
 local VALID_LEGION_MODES = { none = true, garrison = true, attack = true, conquer = true }
-local VALID_FORCE_MODES = { none = true, follow = true, attack = true, conquer = true }
 
 local function normalize_legion_directive(d)
   if type(d) ~= "table" then
@@ -160,24 +148,6 @@ local function normalize_legion_directive(d)
     return empty_directive()
   elseif mode == "garrison" or mode == "conquer" then
     return new_directive(mode, d.province_key, nil, nil)
-  end
-  return new_directive("attack", nil, d.target_kind, d.target_id)
-end
-
-local function normalize_force_directive(d)
-  if type(d) ~= "table" then
-    return empty_directive()
-  end
-  local mode = d.mode
-  if type(mode) ~= "string" or not VALID_FORCE_MODES[mode] then
-    mode = "none"
-  end
-  if mode == "none" then
-    return empty_directive()
-  elseif mode == "follow" then
-    return new_directive("follow", nil, nil, nil)
-  elseif mode == "conquer" then
-    return new_directive("conquer", d.province_key, nil, nil)
   end
   return new_directive("attack", nil, d.target_kind, d.target_id)
 end
@@ -218,16 +188,6 @@ end
 
 -- ---------------- 序列化 ----------------
 
-local function copy_directive_map(src_map)
-  local out = {}
-  if type(src_map) == "table" then
-    for k, d in pairs(src_map) do
-      out[k] = copy_directive(d)
-    end
-  end
-  return out
-end
-
 function M.serialize()
   if json == nil then
     return ""
@@ -248,7 +208,7 @@ function M.serialize()
     next_legion_id = store.next_legion_id,
     legion_order = array_copy(store.legion_order),
     legions = legions_out,
-    force_directives = copy_directive_map(store.force_directives),
+    post_battle_legion_id = store.post_battle_legion_id,
   }
   return json.encode(doc)
 end
@@ -390,24 +350,9 @@ function M.deserialize(json_str)
     end
   end
 
-  if type(data.force_directives) == "table" then
-    for k, raw in pairs(data.force_directives) do
-      local mf = to_int(k)
-      if mf ~= nil and type(raw) == "table" then
-        local d = normalize_force_directive(raw)
-        if d.mode ~= "none" then
-          if d.mode == "follow" then
-            local lid = index[mf]
-            local legion = lid ~= nil and new_store.legions[lid] or nil
-            if legion ~= nil and legion.leader_mf_cqi ~= mf then
-              new_store.force_directives[mf] = d
-            end
-          else
-            new_store.force_directives[mf] = d
-          end
-        end
-      end
-    end
+  local pb_id = to_int(data.post_battle_legion_id)
+  if pb_id ~= nil and new_store.legions[pb_id] ~= nil then
+    new_store.post_battle_legion_id = pb_id
   end
 
   store = new_store
@@ -821,9 +766,6 @@ function M.reconcile()
         if mf_to_legion[mf] == legion.id then
           mf_to_legion[mf] = nil
         end
-        if store.force_directives[mf] ~= nil then
-          store.force_directives[mf] = nil
-        end
       end
     end
     if members_changed then
@@ -836,13 +778,6 @@ function M.reconcile()
         legion.leader_mf_cqi = new_leader
         changed = true
       end
-      if new_leader ~= nil then
-        local fd = store.force_directives[new_leader]
-        if fd ~= nil and fd.mode == "follow" then
-          store.force_directives[new_leader] = nil
-          changed = true
-        end
-      end
     end
   end
 
@@ -852,22 +787,11 @@ function M.reconcile()
     end
   end
 
-  -- 清除已失散/死亡军队的单队指令
-  for mf in pairs(store.force_directives) do
-    if not alive[mf] then
-      store.force_directives[mf] = nil
+  if store.post_battle_legion_id ~= nil then
+    local pb_legion = store.legions[store.post_battle_legion_id]
+    if pb_legion == nil or #pb_legion.members == 0 then
+      store.post_battle_legion_id = nil
       changed = true
-    end
-  end
-  -- 清理非法 follow 指令（非成员或主帅）
-  for mf, d in pairs(store.force_directives) do
-    if d.mode == "follow" then
-      local lid = mf_to_legion[mf]
-      local legion = lid ~= nil and store.legions[lid] or nil
-      if legion == nil or legion.leader_mf_cqi == mf then
-        store.force_directives[mf] = nil
-        changed = true
-      end
     end
   end
 
@@ -917,16 +841,47 @@ function M.get_effective_directive(mf_cqi)
   if mf == nil then
     return empty_directive()
   end
-  local fd = store.force_directives[mf]
-  if fd ~= nil and fd.mode ~= "none" then
-    return copy_directive(fd)
-  end
   local lid = mf_to_legion[mf]
   local legion = lid ~= nil and store.legions[lid] or nil
-  if legion ~= nil then
-    return copy_directive(legion.directive)
+  if legion == nil then
+    return empty_directive()
+  end
+  local d = legion.directive
+  if type(d) == "table" and d.mode ~= nil and d.mode ~= "none" then
+    return copy_directive(d)
+  end
+  if legion.leader_mf_cqi ~= nil and legion.leader_mf_cqi ~= mf then
+    return new_directive("follow")
   end
   return empty_directive()
+end
+
+function M.set_post_battle_legion(legion_id)
+  if legion_id == nil then
+    store.post_battle_legion_id = nil
+    return true
+  end
+  local id = to_int(legion_id)
+  if id == nil or store.legions[id] == nil then
+    return false
+  end
+  store.post_battle_legion_id = id
+  return true
+end
+
+function M.get_post_battle_legion()
+  local id = store.post_battle_legion_id
+  if id ~= nil and store.legions[id] == nil then
+    store.post_battle_legion_id = nil
+    return nil
+  end
+  return store.post_battle_legion_id
+end
+
+function M.consume_post_battle_legion()
+  local id = M.get_post_battle_legion()
+  store.post_battle_legion_id = nil
+  return id
 end
 
 -- ---------------- Mutation 接口 ----------------
@@ -956,10 +911,6 @@ function M.create_legion(name, initial_leader_mf_cqi)
         remove_member_internal(old, mf)
       end
     end
-    local fd = store.force_directives[mf]
-    if fd ~= nil and fd.mode == "follow" then
-      store.force_directives[mf] = nil
-    end
     legion.members[1] = mf
     legion.leader_mf_cqi = mf
     mf_to_legion[mf] = id
@@ -979,10 +930,9 @@ function M.delete_legion(legion_id)
     if mf_to_legion[mf] == id then
       mf_to_legion[mf] = nil
     end
-    local fd = store.force_directives[mf]
-    if fd ~= nil and fd.mode == "follow" then
-      store.force_directives[mf] = nil
-    end
+  end
+  if store.post_battle_legion_id == id then
+    store.post_battle_legion_id = nil
   end
   store.legions[id] = nil
   for i = #store.legion_order, 1, -1 do
@@ -1025,10 +975,6 @@ function M.add_member(legion_id, mf_cqi)
   elseif old_id == target.id then
     mf_to_legion[mf] = nil
   end
-  local fd = store.force_directives[mf]
-  if fd ~= nil and fd.mode == "follow" then
-    store.force_directives[mf] = nil
-  end
   target.members[#target.members + 1] = mf
   mf_to_legion[mf] = target.id
   if target.leader_mf_cqi == nil then
@@ -1066,10 +1012,6 @@ function M.set_leader(legion_id, mf_cqi)
     table.insert(legion.members, 1, mf)
   end
   legion.leader_mf_cqi = mf
-  local fd = store.force_directives[mf]
-  if fd ~= nil and fd.mode == "follow" then
-    store.force_directives[mf] = nil
-  end
   notify_change()
   return true
 end
@@ -1080,31 +1022,6 @@ function M.set_legion_directive(legion_id, directive_tbl)
     return false
   end
   legion.directive = normalize_legion_directive(directive_tbl)
-  for _, mf in ipairs(legion.members) do
-    store.force_directives[mf] = nil
-  end
-  notify_change()
-  return true
-end
-
-function M.set_force_directive(mf_cqi, directive_tbl)
-  local mf = to_int(mf_cqi)
-  if mf == nil then
-    return false
-  end
-  local d = normalize_force_directive(directive_tbl)
-  if d.mode == "follow" then
-    local lid = mf_to_legion[mf]
-    local legion = lid ~= nil and store.legions[lid] or nil
-    if legion == nil or legion.leader_mf_cqi == mf then
-      return false
-    end
-    store.force_directives[mf] = d
-  elseif d.mode == "none" then
-    store.force_directives[mf] = nil
-  else
-    store.force_directives[mf] = d
-  end
   notify_change()
   return true
 end

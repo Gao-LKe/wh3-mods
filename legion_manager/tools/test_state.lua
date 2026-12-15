@@ -604,18 +604,18 @@ do -- add/remove 与跨团互斥
   eq("remove from missing legion false", state.remove_member(99, 1042), false)
 end
 
-do -- set_leader 与 set_force_directive / set_legion_directive
+do -- set_leader、副队默认跟随与 set_legion_directive
   state.reset("empire")
   state.set_force_provider(set_live({ mk_force(2001, "A", 1, 1, 1) }))
   local lid = state.create_legion("指令团", 2001)
   state.add_member(lid, 2002)
   state.add_member(lid, 2003)
 
-  eq("follow rejection non-member", state.set_force_directive(7000, { mode = "follow" }), false)
-  eq("follow rejected for leader", state.set_force_directive(2001, { mode = "follow" }), false)
-  eq("follow accepted for member", state.set_force_directive(2002, { mode = "follow" }), true)
-  eq("effective follow for member", state.get_effective_directive(2002).mode, "follow")
-  eq("leader follow still none", state.get_effective_directive(2001).mode, "none")
+  eq("non-member effective directive none", state.get_effective_directive(7000).mode, "none")
+  eq("leader default effective directive none", state.get_effective_directive(2001).mode, "none")
+  eq("member default effective directive follow", state.get_effective_directive(2002).mode, "follow")
+  eq("member2 default effective directive follow", state.get_effective_directive(2003).mode, "follow")
+  eq("set_force_directive removed", state.set_force_directive, nil)
 
   local fetched = state.get_effective_directive(2002)
   fetched.mode = "attack"
@@ -626,49 +626,52 @@ do -- set_leader 与 set_force_directive / set_legion_directive
   eq("set_leader ok", state.set_leader(lid, 2002), true)
   eq("set_leader reorders members[1]", state.get_legion(lid).members[1], 2002)
   eq("set_leader member count intact", #state.get_legion(lid).members, 3)
-  eq("set_leader clears own follow", state.get_effective_directive(2002).mode, "none")
+  eq("new leader effective becomes none", state.get_effective_directive(2002).mode, "none")
+  eq("old leader demoted becomes follow", state.get_effective_directive(2001).mode, "follow")
   eq("old leader remains member", state.get_legion(lid).members[2], 2001)
 
-  eq("set_force_directive invalid mode -> none", state.set_force_directive(2001, { mode = "bogus" }), true)
-  eq("invalid mode treated as none", state.get_effective_directive(2001).mode, "none")
-
-  eq("set follow for 2001", state.set_force_directive(2001, { mode = "follow" }), true)
   eq("set_legion_directive ok", state.set_legion_directive(lid, { mode = "garrison", province_key = "reikland" }), true)
   local leg = state.get_legion(lid)
   eq("legion directive mode", leg.directive.mode, "garrison")
   eq("legion directive province", leg.directive.province_key, "reikland")
-  eq("legion directive cleared force overrides", state.get_effective_directive(2001).mode, "garrison")
+  eq("leader inherits garrison", state.get_effective_directive(2002).mode, "garrison")
+  eq("member inherits garrison", state.get_effective_directive(2001).mode, "garrison")
 
-  eq("set force attack override", state.set_force_directive(2001, { mode = "attack", target_kind = "region", target_id = 77 }), true)
-  local eff = state.get_effective_directive(2001)
-  eq("force override wins", eff.mode, "attack")
-  eq("force override target kind", eff.target_kind, "region")
-  eq("force override target id", eff.target_id, 77)
-  eq("legion directive intact", state.get_legion(lid).directive.mode, "garrison")
+  eq("set_legion_directive conquer", state.set_legion_directive(lid, { mode = "conquer", province_key = "stirland" }), true)
+  eq("member inherits conquer", state.get_effective_directive(2001).mode, "conquer")
+  eq("member inherits conquer province", state.get_effective_directive(2001).province_key, "stirland")
 
-  eq("clear force override with none", state.set_force_directive(2001, { mode = "none" }), true)
-  eq("effective falls back to legion", state.get_effective_directive(2001).mode, "garrison")
+  eq("clear legion directive back to default", state.set_legion_directive(lid, { mode = "none" }), true)
+  eq("leader returns to none", state.get_effective_directive(2002).mode, "none")
+  eq("member returns to default follow", state.get_effective_directive(2001).mode, "follow")
   eq("legion directive nonexistent false", state.set_legion_directive(999, { mode = "none" }), false)
+
+  -- post_battle_legion_id 生命周期
+  eq("post_battle initial nil", state.get_post_battle_legion(), nil)
+  eq("post_battle invalid legion false", state.set_post_battle_legion(999), false)
+  eq("post_battle valid legion true", state.set_post_battle_legion(lid), true)
+  eq("post_battle get id", state.get_post_battle_legion(), lid)
+  eq("post_battle consume returns id", state.consume_post_battle_legion(), lid)
+  eq("post_battle nil after consume", state.get_post_battle_legion(), nil)
 end
 
 do -- rename / delete
   state.reset("empire")
   local lid = state.create_legion("旧名", 3001)
   state.add_member(lid, 3002)
-  state.set_force_directive(3002, { mode = "follow" })
-  state.set_force_directive(3002, { mode = "follow" })
+  state.set_post_battle_legion(lid)
   eq("rename ok", state.rename_legion(lid, "新名"), true)
   eq("rename applied", state.get_legion(lid).name, "新名")
   eq("rename empty false", state.rename_legion(lid, ""), false)
   eq("rename missing false", state.rename_legion(999, "x"), false)
 
-  state.set_force_directive(3002, { mode = "follow" })
+  eq("member follow before delete", state.get_effective_directive(3002).mode, "follow")
   eq("delete ok", state.delete_legion(lid), true)
   eq("delete removes legion", state.get_legion(lid), nil)
+  eq("delete clears post_battle_legion_id", state.get_post_battle_legion(), nil)
   eq("delete releases members", state.get_legion_by_mf(3001), nil)
   eq("delete releases member2", state.get_legion_by_mf(3002), nil)
-  eq("delete clears follow directive", state.get_effective_directive(3002).mode, "none")
-  eq("delete follow now rejected", state.set_force_directive(3002, { mode = "follow" }), false)
+  eq("delete resets effective directive to none", state.get_effective_directive(3002).mode, "none")
   eq("delete missing false", state.delete_legion(lid), false)
   eq("delete updates order", #state.get_all_legions(), 0)
 end
@@ -696,12 +699,10 @@ do -- reconcile 与 snapshot
   state.add_member(lidA, 502)
   state.add_member(lidA, 503)
   local lidB = state.create_legion("乙团", 999)
+  state.set_post_battle_legion(lidB)
 
-  -- 先设定：军团攻击指令（目标为不存在/将死亡军队），成员各自独立指令
+  -- 先设定：军团攻击指令（目标为不存在/将死亡军队）
   state.set_legion_directive(lidA, { mode = "attack", target_kind = "force", target_id = 8888 })
-  state.set_force_directive(502, { mode = "follow" })
-  state.set_force_directive(503, { mode = "attack", target_kind = "region", target_id = "r1" })
-  state.set_force_directive(504, { mode = "attack", target_kind = "force", target_id = 501 })
 
   filter_live({ [501] = true, [999] = true, [504] = true })
 
@@ -712,14 +713,15 @@ do -- reconcile 与 snapshot
   eq("dead leader removed", la.members[1], 502)
   eq("dead member removed", #la.members, 2)
   eq("new leader promoted", la.leader_mf_cqi, 502)
-  eq("new leader follow cleared", state.get_effective_directive(502).mode, "attack")
-  eq("dead leader force directive removed", state.get_effective_directive(501).mode, "none")
-  eq("dead non-member directive removed", state.get_effective_directive(504).mode, "none")
+  eq("new leader inherits legion attack", state.get_effective_directive(502).mode, "attack")
+  eq("dead leader directive none", state.get_effective_directive(501).mode, "none")
+  eq("dead non-member directive none", state.get_effective_directive(504).mode, "none")
   eq("dead-target legion directive preserved kind", la.directive.target_kind, "force")
   eq("dead-target legion directive preserved id", la.directive.target_id, 8888)
-  eq("member attack override preserved", state.get_effective_directive(503).mode, "attack")
+  eq("member2 inherits legion attack", state.get_effective_directive(503).mode, "attack")
   eq("empty legion leader nil", lb.leader_mf_cqi, nil)
   eq("empty legion members empty", #lb.members, 0)
+  eq("empty legion post_battle cleared by reconcile", state.get_post_battle_legion(), nil)
 
   eq("snapshot legions count", #snap.legions, 2)
   local sla = snap.legions[1]
@@ -734,8 +736,8 @@ do -- reconcile 与 snapshot
   eq("snapshot member portrait path", sla.members[1].portrait_path, "ui/portraits/test_502.png")
   eq("snapshot member unit capacity", sla.members[1].unit_capacity, 20)
   eq("snapshot member effective directive attack (legion)", sla.members[1].effective_directive.mode, "attack")
-  eq("snapshot member2 effective directive attack (override)", sla.members[2].effective_directive.mode, "attack")
-  eq("snapshot member2 effective target", sla.members[2].effective_directive.target_id, "r1")
+  eq("snapshot member2 effective directive attack (legion)", sla.members[2].effective_directive.mode, "attack")
+  eq("snapshot member2 effective target", sla.members[2].effective_directive.target_id, 8888)
   eq("snapshot empty legion leader nil", snap.legions[2].leader, nil)
   eq("snapshot empty legion force_count", snap.legions[2].force_count, 0)
   eq("snapshot unassigned count", #snap.unassigned, 0)
@@ -797,15 +799,15 @@ do
   local lid1 = state.create_legion("瑞克领第一军团", 501)
   state.add_member(lid1, 502)
   state.set_legion_directive(lid1, { mode = "garrison", province_key = "reikland" })
-  state.set_force_directive(502, { mode = "follow" })
   local lid2 = state.create_legion("第二军团", nil)
   state.set_legion_directive(lid2, { mode = "attack", target_kind = "region", target_id = 42 })
-  state.set_force_directive(503, { mode = "attack", target_kind = "force", target_id = 501 })
+  state.set_post_battle_legion(lid1)
 
   local saved = state.serialize()
   check("serialize is string", type(saved) == "string")
   check("serialize contains chinese name", saved:match('"瑞克领第一军团"') ~= nil)
   check("serialize contains faction_key", saved:match('"faction_key":"empire"') ~= nil)
+  check("serialize omits force_directives", saved:match("force_directives") == nil)
 
   state.reset("other")
   eq("state cleared before load", #state.get_all_legions(), 0)
@@ -826,9 +828,9 @@ do
   eq("restored attack target id int", all[2].directive.target_id, 42)
   eq("restored index by_mf 501 int key", state.get_legion_by_mf(501), 1)
   eq("restored index by_mf 502 int key", state.get_legion_by_mf(502), 1)
-  eq("restored force directive follow int key", state.get_effective_directive(502).mode, "follow")
-  eq("restored force directive attack int key", state.get_effective_directive(503).mode, "attack")
-  eq("restored force directive target id", state.get_effective_directive(503).target_id, 501)
+  eq("restored member inherits garrison", state.get_effective_directive(502).mode, "garrison")
+  eq("restored unassigned none", state.get_effective_directive(503).mode, "none")
+  eq("restored post_battle_legion_id", state.get_post_battle_legion(), 1)
   eq("restored faction key", state.get_ui_snapshot().faction_key, "empire")
   eq("roundtrip serialize stable", state.serialize(), saved)
 

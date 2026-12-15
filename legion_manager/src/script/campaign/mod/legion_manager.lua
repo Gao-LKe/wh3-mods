@@ -157,7 +157,7 @@ cm:add_first_tick_callback(function()
 
   orders = load_module({
     "script.legion_manager.orders",
-    "script.legion_manager/orders",
+    "script/legion_manager/orders",
     "legion_manager.orders",
   }, "script/legion_manager/orders.lua")
   if orders ~= nil and type(orders.set_env) == "function" then
@@ -197,6 +197,26 @@ cm:add_first_tick_callback(function()
     local ok_init, init_err = pcall(ui.init, state, orders)
     if not ok_init then
       log("ui.init failed: " .. tostring(init_err))
+    end
+  end
+
+  -- 手动战斗结束重载回战役地图时：消费战后标记，恢复默认跟随主帅
+  if orders ~= nil and type(orders.on_post_battle) == "function"
+    and type(state.get_post_battle_legion) == "function"
+    and state.get_post_battle_legion() ~= nil then
+    local scheduled = false
+    if cm ~= nil and type(cm.callback) == "function" then
+      local ok_cb = pcall(function()
+        cm:callback(function()
+          if orders ~= nil and type(orders.on_post_battle) == "function" then
+            pcall(orders.on_post_battle)
+          end
+        end, 0.6)
+      end)
+      scheduled = ok_cb
+    end
+    if not scheduled then
+      pcall(orders.on_post_battle)
     end
   end
 
