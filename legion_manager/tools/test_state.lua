@@ -1001,8 +1001,14 @@ do -- 首次启动：无存档，初始化空状态 + 单监听注册
   eq("initial snapshot leader name", fake_ui.last_snapshot.unassigned[1].leader_name, "卡尔·弗兰兹")
   eq("initial state legions empty", #lm.state.get_all_legions(), 0)
 
-  eq("permanent listener count is 1", #w.listeners, 1)
-  local lis = w.listeners[1]
+  eq("permanent listener count is 2", #w.listeners, 2)
+  local lis = nil
+  for i = 1, #w.listeners do
+    if w.listeners[i].event == "FactionTurnStart" then
+      lis = w.listeners[i]
+    end
+  end
+  check("faction turn listener present", lis ~= nil)
   eq("listener event FactionTurnStart", lis.event, "FactionTurnStart")
   eq("listener persistent true", lis.persistent, true)
   eq("listener name", lis.name, "legion_manager_faction_turn_start")
@@ -1078,12 +1084,19 @@ do -- 读档启动 + 玩家回合开始监听触发 reconcile/UI 刷新
   eq("deserialized legion name", state2.get_legion(1).name, "测试军团")
   eq("deserialized index restored", state2.get_legion_by_mf(1001), 1)
   eq("deserialized snapshot name", fake_ui.last_snapshot.legions[1].name, "测试军团")
-  eq("entry2 single listener", #w.listeners, 1)
+  eq("entry2 listener count stays 2", #w.listeners, 2)
+  local faction_lis2 = nil
+  for i = 1, #w.listeners do
+    if w.listeners[i].event == "FactionTurnStart" then
+      faction_lis2 = w.listeners[i]
+    end
+  end
+  check("entry2 faction listener present", faction_lis2 ~= nil)
 
   -- 队伍被消灭后触发 FactionTurnStart
   table.remove(w.forces, 1)
   local calls_before = fake_ui.state_changed_calls
-  w.listeners[1].callback({})
+  faction_lis2.callback({})
   eq("turn start notifies ui", fake_ui.state_changed_calls, calls_before + 1)
   eq("turn start reconciles dead member", #state2.get_legion(1).members, 0)
   eq("turn start clears leader", state2.get_legion(1).leader_mf_cqi, nil)

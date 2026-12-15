@@ -135,7 +135,7 @@ local ui = require("script/legion_manager/ui")
 local function mk_force(mf, name, units, strength, upkeep, ap, province)
   return {
     mf_cqi = mf, char_cqi = mf + 1000, leader_name = name,
-    unit_count = units, strength = strength, upkeep = upkeep, ap_percent = ap,
+    unit_count = units, strength = strength, upkeep = upkeep, ap_percent = ap, hp_percent = 80,
     province_key = province, province_name = common.get_localised_string("provinces_onscreen_" .. province),
     pos_x = 1, pos_y = 2, display_x = 10 + mf, display_y = 20 + mf, stance = "default",
   }
@@ -218,15 +218,22 @@ state.set_on_change(function()
   ui.on_state_changed(state.get_ui_snapshot())
 end)
 
-check("listener registered once", #listeners == 1)
-check("listener event", listeners[1].event == "ComponentLClickUp")
-check("listener name", listeners[1].name == "legion_manager_ui_click")
+check("listeners registered", #listeners == 2)
+local click_lis, hotkey_lis = nil, nil
+for i = 1, #listeners do
+  if listeners[i].event == "ComponentLClickUp" then click_lis = listeners[i] end
+  if listeners[i].event == "ShortcutPressed" then hotkey_lis = listeners[i] end
+end
+check("click listener present", click_lis ~= nil)
+check("click listener name", click_lis and click_lis.name == "legion_manager_ui_click")
+check("hotkey listener present", hotkey_lis ~= nil)
+check("hotkey listener name", hotkey_lis and hotkey_lis.name == "legion_manager_ui_hotkey")
 check("entry mounted at init", registry["legion_mg_entry"] ~= nil)
 check("entry image set", registry["legion_mg_entry"] ~= nil)
 check("entry state active", registry["legion_mg_entry"] and registry["legion_mg_entry"].state == "active")
 
 local function click(id)
-  local lis = listeners[1]
+  local lis = click_lis
   if lis == nil then return end
   local ctx = { string = id }
   check("condition accepts " .. id, lis.condition(ctx) == true)
@@ -240,6 +247,22 @@ check("entry selected", registry["legion_mg_entry"].state == "selected")
 check("unassigned row 1 visible", registry["legion_mg_unassigned_row_1"] ~= nil and registry["legion_mg_unassigned_row_1"].visible == true)
 check("unassigned row title has leader", registry["legion_mg_unassigned_row_1_title"] ~= nil and registry["legion_mg_unassigned_row_1_title"].text:match("卡尔·弗兰兹") ~= nil, registry["legion_mg_unassigned_row_1_title"] and registry["legion_mg_unassigned_row_1_title"].text)
 check("section label rendered", registry["legion_mg_section_1"] ~= nil and registry["legion_mg_section_1"].text:match("军团列表") ~= nil)
+
+-- 快捷键 F 开关面板（兼容 script_F / f 两种事件名）
+local function press_shortcut(name)
+  local lis = hotkey_lis
+  if lis == nil then return end
+  local ctx = { string = name }
+  local ok_cond, cond = pcall(lis.condition, ctx)
+  if ok_cond and cond then lis.callback(ctx) end
+end
+press_shortcut("script_F")
+check("hotkey F closes panel", registry["legion_mg_panel"].visible == false)
+check("hotkey F entry active", registry["legion_mg_entry"].state == "active")
+press_shortcut("f")
+check("hotkey f opens panel", registry["legion_mg_panel"].visible == true)
+check("hotkey f entry selected", registry["legion_mg_entry"].state == "selected")
+check("hotkey rejects other key", hotkey_lis ~= nil and hotkey_lis.condition({ string = "script_G" }) == false)
 
 -- 散列卡片：无指令按钮、仅加入军团与定位、隐藏状态标签
 local una_btn1 = registry["legion_mg_unassigned_row_1_btn_1"]
@@ -283,9 +306,11 @@ check("escort member status follow", registry["legion_mg_member_row_2_status"].t
 local mem1_btn1 = registry["legion_mg_member_row_1_btn_1"]
 local mem1_btn2 = registry["legion_mg_member_row_1_btn_2"]
 local mem1_btn3 = registry["legion_mg_member_row_1_btn_3"]
+local mem1_btn4 = registry["legion_mg_member_row_1_btn_4"]
 check("leader member button 1 locate icon", mem1_btn1 ~= nil and mem1_btn1.text == "" and mem1_btn1.visible == true)
 check("leader member button 2 remove", mem1_btn2 ~= nil and mem1_btn2.text == "移出", mem1_btn2 and mem1_btn2.text)
-check("leader member button 3 hidden", mem1_btn3 ~= nil and mem1_btn3.visible == false)
+check("leader member button 3 more dropdown", mem1_btn3 ~= nil and mem1_btn3.text == "▾" and mem1_btn3.visible == true, mem1_btn3 and mem1_btn3.text)
+check("leader member button 4 hidden", mem1_btn4 ~= nil and mem1_btn4.visible == false)
 local mem2_btn1 = registry["legion_mg_member_row_2_btn_1"]
 local mem2_btn2 = registry["legion_mg_member_row_2_btn_2"]
 local mem2_btn3 = registry["legion_mg_member_row_2_btn_3"]
@@ -293,7 +318,17 @@ local mem2_btn4 = registry["legion_mg_member_row_2_btn_4"]
 check("escort member button 1 locate icon", mem2_btn1 ~= nil and mem2_btn1.text == "" and mem2_btn1.visible == true)
 check("escort member button 2 setleader", mem2_btn2 ~= nil and mem2_btn2.text == "设帅", mem2_btn2 and mem2_btn2.text)
 check("escort member button 3 remove", mem2_btn3 ~= nil and mem2_btn3.text == "移出", mem2_btn3 and mem2_btn3.text)
-check("escort member button 4 hidden", mem2_btn4 ~= nil and mem2_btn4.visible == false)
+check("escort member button 4 more dropdown", mem2_btn4 ~= nil and mem2_btn4.text == "▾" and mem2_btn4.visible == true, mem2_btn4 and mem2_btn4.text)
+check("hp label rendered", registry["legion_mg_member_row_1_lbl_hp"] ~= nil and registry["legion_mg_member_row_1_lbl_hp"].text == "HP：80%", registry["legion_mg_member_row_1_lbl_hp"] and registry["legion_mg_member_row_1_lbl_hp"].text)
+check("move label rendered right of hp", registry["legion_mg_member_row_1_lbl_move"] ~= nil and registry["legion_mg_member_row_1_lbl_move"].text == "行动力 80%", registry["legion_mg_member_row_1_lbl_move"] and registry["legion_mg_member_row_1_lbl_move"].text)
+check("hp left of move", registry["legion_mg_member_row_1_lbl_hp"] ~= nil and registry["legion_mg_member_row_1_lbl_move"] ~= nil and registry["legion_mg_member_row_1_lbl_hp"].x < registry["legion_mg_member_row_1_lbl_move"].x)
+
+-- 成员卡片更多操作下拉列
+click("legion_mg_member_row_2_btn_4")
+check("member more menu visible", registry["legion_mg_menu_panel"] ~= nil and registry["legion_mg_menu_panel"].visible == true)
+check("member more menu title", registry["legion_mg_menu_title"].text == "更多操作", registry["legion_mg_menu_title"] and registry["legion_mg_menu_title"].text)
+check("member more placeholder item", registry["legion_mg_menu_item_1"] ~= nil and registry["legion_mg_menu_item_1"].text == "暂无可用操作", registry["legion_mg_menu_item_1"] and registry["legion_mg_menu_item_1"].text)
+registry["legion_mg_menu_close"].enabled = true
 
 -- 定位：成员第 1 个按钮即为定位按钮，不弹指令菜单
 local menu_before = registry["legion_mg_menu_panel"]
@@ -458,7 +493,7 @@ check("joined member status follow", registry["legion_mg_member_row_3_status"].t
 check("joined member button 1 locate", registry["legion_mg_member_row_3_btn_1"].text == "" and registry["legion_mg_member_row_3_btn_1"].visible == true)
 check("joined member button 2 setleader", registry["legion_mg_member_row_3_btn_2"].text == "设帅")
 check("joined member button 3 remove", registry["legion_mg_member_row_3_btn_3"].text == "移出")
-check("joined member button 4 hidden", registry["legion_mg_member_row_3_btn_4"].visible == false)
+check("joined member button 4 more dropdown", registry["legion_mg_member_row_3_btn_4"].text == "▾" and registry["legion_mg_member_row_3_btn_4"].visible == true)
 check("unassigned rows hidden after join", registry["legion_mg_unassigned_row_1"].visible == false)
 
 -- 移出成员联动 cancel_legion

@@ -7,7 +7,16 @@
 ## 1. 核心调度机制
 - **单飞串行队列（FIFO）**：`queue / in_flight / busy`；每次仅派发 1 支军队的移动或攻击，经 `cm:notify_on_character_movement` + `cm:notify_on_character_halt` 等待停步，延迟 150ms 推进下一步；配 8s `real_callback` 兜底（检测仍在移动则续等）。
 - **执行期动态熔断**：队列启动时临时注册 `PendingBattle` 与 `DilemmaIssuedEvent` 监听，触发即清空队列；队列结束或取消时立刻 `core:remove_listener` 卸载（平时常驻监听为 **0**）。
-- **玩家回合开始统一触发**：入口 `legion_manager.lua` 唯一常驻监听 `FactionTurnStart`（仅玩家派系）在 `reconcile()` 后延迟 0.5s 调 `orders.on_player_turn_start()`。
+- **玩家回合开始统一触发**：入口 `legion_manager.lua` 常驻监听 `FactionTurnStart`（仅玩家派系）在 `reconcile()` 后延迟 0.5s 调 `orders.on_player_turn_start()`。
+- **底层「到达目标」移动候选规划（统一抽象）**：`build_reachable_move_candidates(info, tx, ty, ref_x, ref_y, ring_radius, slot_idx, occupied, max_cands)`：
+  1. 优先返回围绕锚点 `(tx,ty)`、朝参考点一侧的 R=ring_radius 扇形候选，并用 `character:can_reach_position_in_stance(..., "MILITARY_FORCE_ACTIVE_STANCE_TYPE_DEFAULT")` 过滤本回合可达点；
+  2. 追加沿「锚点 → 角色」连线从 `ring_radius` 向外搜索的行动力内最接近锚点可达点（最多 6 个回退候选；若一个都不可达则退回 10/6/3 格分段靠近）；
+  3. `ring_radius <= 0` 时直接以锚点为首选（用于回防省会），不可达同样回退最近可达点。
+  - 上层复用：`create_follow_task`（跟随主帅 R=2）、`create_defend_task`（回防城池）、作战 `approach`（主帅靠近目标）、`stage_position`（副队扇形铺桩 R=3）全部调用该函数。
+- **手动移动主帅跟随 & 手动操作跳过**：`orders.init` 注册 `CharacterFinishedMovingEvent` 常驻监听，通过 `scripted_move_guard` 区分脚本移动与玩家手动移动：
+  - 手动移动主帅：取消该军团本回合非 follow 任务（指令保留）、取消旧 follow 任务，按新坐标重新派发副队跟随；
+  - 手动移动任意军团成员：标记 `manual_controlled[mf]` 为当前回合，回合内 follow/defend/combat 任务跳过操纵该将领（副队仍可被其他副队跟随任务移动，主帅被手动控制时作战任务本回合不操纵主帅）；
+  - `on_player_turn_start` 清空上一回合手动标记。
 
 ## 2. 指令分类与执行
 1. **跟随主帅（单队持续态 `follow`）**：下发瞬间有 AP 立即向所属军团主帅移动，之后每回合玩家回合开始自动继续向主帅移动，直至改下其他指令或待命。

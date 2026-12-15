@@ -37,6 +37,7 @@ local button_rects = {}
 
 local render_scheduled = false
 local listener_bound = false
+local hotkey_bound = false
 local lifecycle_bound = false
 
 local PREFIX = "legion_mg_"
@@ -94,7 +95,7 @@ local ITEM_H_DIVIDER = 12
 local STR = {
   zh = {
     title = "军团管理",
-    entry_tip = "军团管理（点击打开/关闭）",
+    entry_tip = "军团管理（点击或按 F 打开/关闭）",
     new_btn = "+ 新建军团",
     new_tip = "新建军团",
     stop_btn = "停止",
@@ -108,6 +109,7 @@ local STR = {
     lbl_forces = "%d 支军队",
     lbl_units = "%d 队兵",
     lbl_units_ratio = "%d/20",
+    lbl_hp = "HP：%d%%",
     lbl_move = "行动力 %d%%",
     lbl_leader_tag = " [主帅]",
     lbl_strength = "战力",
@@ -173,6 +175,9 @@ local STR = {
     tip_locate = "镜头定位到该军队",
     tip_setleader = "将该成员设为军团主帅",
     tip_remove = "将该军队移出军团",
+    tip_member_more = "更多操作",
+    menu_member_more_title = "更多操作",
+    menu_more_empty = "暂无可用操作",
     tip_join = "将散列军队加入指定军团",
     tip_idle_legion = "清除作战目标，团内副队默认跟随主帅",
     tip_idle_force = "清除该军队的个人指令",
@@ -234,7 +239,7 @@ local STR = {
   },
   en = {
     title = "Legion Manager",
-    entry_tip = "Legion Manager (click to open/close)",
+    entry_tip = "Legion Manager (click or press F to open/close)",
     new_btn = "+ New Legion",
     new_tip = "Create a new legion",
     stop_btn = "Stop",
@@ -248,6 +253,7 @@ local STR = {
     lbl_forces = "%d Armies",
     lbl_units = "%d Units",
     lbl_units_ratio = "%d/20",
+    lbl_hp = "HP: %d%%",
     lbl_move = "Move %d%%",
     lbl_leader_tag = " [Leader]",
     lbl_strength = "Str",
@@ -971,12 +977,13 @@ local function ensure_row_slot(pool, prefix, row_template, max_buttons, index)
       slot.lbl_units = make_row_child(prefix, index, "lbl_units", TPL_VALUE, 122)
       slot.ic_upkeep = make_row_child(prefix, index, "ic_upkeep", TPL_ICON, 122)
       slot.lbl_upkeep = make_row_child(prefix, index, "lbl_upkeep", TPL_VALUE, 122)
+      slot.lbl_hp = make_row_child(prefix, index, "lbl_hp", TPL_VALUE, 122)
       slot.ic_move = make_row_child(prefix, index, "ic_move", TPL_ICON, 122)
       slot.lbl_move = make_row_child(prefix, index, "lbl_move", TPL_VALUE, 122)
       slot.decor = {
         slot.pframe, slot.portrait, slot.star, slot.title,
         slot.ic_prov, slot.lbl_prov, slot.status,
-        slot.ic_units, slot.lbl_units, slot.ic_upkeep, slot.lbl_upkeep, slot.ic_move, slot.lbl_move,
+        slot.ic_units, slot.lbl_units, slot.ic_upkeep, slot.lbl_upkeep, slot.lbl_hp, slot.ic_move, slot.lbl_move,
       }
     end
     for j = 1, max_buttons do
@@ -1398,7 +1405,7 @@ local function render_panel()
       set_visible(slot.status, true)
     end
 
-    -- 下行：兵牌 13/20 + 金币维护费 + 行动力 100%
+    -- 下行：兵牌 13/20 + 金币维护费 + HP 100%（原行动力位置）+ 行动力 100%（HP 右侧）
     place(slot.ic_units, info_x, bot_row_y + 1, 16, 16)
     set_image(slot.ic_units, ICON_FORCES)
     set_visible(slot.ic_units, true)
@@ -1413,10 +1420,14 @@ local function render_panel()
     set_text(slot.lbl_upkeep, tostring(fmt_int(force.upkeep)))
     set_visible(slot.lbl_upkeep, true)
 
-    place(slot.ic_move, info_x + 206, bot_row_y + 1, 16, 16)
+    place(slot.lbl_hp, info_x + 206, bot_row_y, 84, 20)
+    set_text(slot.lbl_hp, T("lbl_hp", fmt_int(force.hp_percent)))
+    set_visible(slot.lbl_hp, true)
+
+    place(slot.ic_move, info_x + 296, bot_row_y + 1, 16, 16)
     set_image(slot.ic_move, ICON_MOVESPEED)
     set_visible(slot.ic_move, true)
-    place(slot.lbl_move, info_x + 226, bot_row_y, 130, 20)
+    place(slot.lbl_move, info_x + 316, bot_row_y, 130, 20)
     set_text(slot.lbl_move, T("lbl_move", fmt_int(force.ap_percent)))
     set_visible(slot.lbl_move, true)
 
@@ -1558,6 +1569,18 @@ local function render_panel()
           text = T("btn_remove"),
           tip = T("tip_remove"),
           action = { type = "remove_member", legion_id = legion.id, mf_cqi = force.mf_cqi },
+        }
+        local more_idx = #specs + 1
+        specs[#specs + 1] = {
+          w = 32,
+          text = "▾",
+          tip = T("tip_member_more"),
+          action = {
+            type = "open_member_more",
+            legion_id = legion.id,
+            mf_cqi = force.mf_cqi,
+            button_id = slot.button_ids[more_idx],
+          },
         }
         render_force_card(slot, force, list_x + 22, y + 2, list_w - 22, 78, is_leader, specs)
       end
@@ -2321,6 +2344,14 @@ local function build_join_menu(mf_cqi, force_name, button_id)
   open_menu(button_id, button_id, T("menu_join_title"), items)
 end
 
+-- 成员卡片「更多操作」下拉列：后续扩展按钮直接往 items 追加即可
+local function build_member_more_menu(button_id)
+  local items = {
+    { text = T("menu_more_empty"), disabled = true },
+  }
+  open_menu(button_id, button_id, T("menu_member_more_title"), items, 150)
+end
+
 local function handle_action(action)
   if type(action) ~= "table" then
     return
@@ -2337,6 +2368,8 @@ local function handle_action(action)
     build_directive_legion_menu(action.legion_id, action.button_id)
   elseif t == "open_join" then
     build_join_menu(action.mf_cqi, action.force_name, action.button_id)
+  elseif t == "open_member_more" then
+    build_member_more_menu(action.button_id)
   elseif t == "open_rename" then
     open_dialog("rename", action.legion_id, action.name)
   elseif t == "delete_legion" then
@@ -2374,6 +2407,7 @@ local function is_menu_trigger_action(action)
   end
   return action.type == "open_directive_legion"
     or action.type == "open_join"
+    or action.type == "open_member_more"
 end
 
 local function handle_click(id)
@@ -2553,6 +2587,55 @@ local function bind_click_listener()
   end
 end
 
+local function is_toggle_hotkey(key_name)
+  if type(key_name) ~= "string" then
+    return false
+  end
+  local low = key_name:lower()
+  return low == "f" or low == "script_f" or low == "key_f"
+end
+
+local function bind_hotkey_listener()
+  if hotkey_bound then
+    return
+  end
+  local core = env.core
+  if core == nil or type(core.add_listener) ~= "function" then
+    return
+  end
+  local ok, err = pcall(function()
+    core:add_listener(
+      "legion_manager_ui_hotkey",
+      "ShortcutPressed",
+      function(context)
+        if context == nil then
+          return false
+        end
+        local ok_key, key_name = pcall(function()
+          return context.string
+        end)
+        return ok_key and is_toggle_hotkey(key_name)
+      end,
+      function(context)
+        if dialog_state ~= nil then
+          return
+        end
+        defer(function()
+          if dialog_state == nil then
+            toggle_panel()
+          end
+        end)
+      end,
+      true
+    )
+  end)
+  if ok then
+    hotkey_bound = true
+  else
+    log("add hotkey listener failed: " .. tostring(err))
+  end
+end
+
 local function bind_lifecycle()
   if lifecycle_bound then
     return
@@ -2589,6 +2672,7 @@ function M.init(state_module, orders_module)
   orders_ref = orders_module
   is_zh = detect_zh()
   bind_click_listener()
+  bind_hotkey_listener()
   bind_lifecycle()
   request_ui_refresh()
 end

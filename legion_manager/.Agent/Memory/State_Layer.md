@@ -15,3 +15,5 @@
 - 快照结构：`{ faction_key, legions = { { id, name, leader_mf_cqi, leader_name, leader, members, force_count, total_unit_count, total_strength, total_upkeep, directive } }, unassigned = { force... } }`；成员与散列详情均带 `legion_id`、`effective_directive`。
 - `get_legion_by_mf(mf_cqi)` 返回 `legion_id`。
 - UI 模块约定接口：`set_env(env)`、`on_state_changed(snapshot)`（T3 实现时对齐）。
+
+- 2026-12-15：军队快照新增 `hp_percent`（军队平均血量百分比，优先 `CcoCampaignMilitaryForce.AverageHealthPercentage/HealthPercent`，回退 `CcoCampaignUnit.HealthPercent` 求平均）。

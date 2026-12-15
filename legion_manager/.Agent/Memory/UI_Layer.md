@@ -32,3 +32,10 @@
 - `uv run --no-project --with lupa python tools/run_lua.py tools/test_ui.lua` → 128 passed（阶段二行省/目标选择、分页、停止队列、指令转发、错误文案映射）。
 - `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/build_pack.ps1` → 13 files；pack 内路径为 `script\...` 与 `ui\...`。
 - 待办：游戏内实机验证入口挂载、中文输入、菜单/弹窗层级与 `lua_mod_log.txt` 零报错。
+
+## 快捷键
+- 常驻监听 `ShortcutPressed`（key `legion_manager_ui_hotkey`）：匹配 `f` / `script_f` / `key_f` 时 `defer` 后切换面板开关（输入弹窗打开时忽略，避免输入字母 F 被拦截）；入口按钮 tooltip 已标注按 F。
+
+## 成员卡片扩展（2026-12-15）
+- 下行信息区：原「行动力」位置改为 `HP：xx%`（`force.hp_percent`，来自 `CcoCampaignMilitaryForce.AverageHealthPercentage/HealthPercent` 优先、`CcoCampaignUnit.HealthPercent` 平均回退）；行动力图标与文本右移到 HP 右侧。
+- 成员卡片「移出」按钮右侧新增 `▾` 更多操作下拉按钮（`open_member_more` → `build_member_more_menu`）；下拉列 items 预留扩展，当前显示占位「暂无可用操作」，后续成员扩展按钮直接往 items 表追加。

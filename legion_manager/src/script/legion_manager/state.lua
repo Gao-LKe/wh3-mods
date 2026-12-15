@@ -463,6 +463,91 @@ local function fetch_portrait_path(char_cqi)
   return ""
 end
 
+local function normalize_hp_percent(value)
+  local n = tonumber(value)
+  if n == nil then
+    return nil
+  end
+  if n <= 1.0001 then
+    n = n * 100
+  end
+  if n < 0 then
+    return 0
+  end
+  if n > 100 then
+    return 100
+  end
+  return n
+end
+
+local function fetch_unit_health_percent(unit)
+  local cqi = to_int(first_call(unit, { "cqi", "command_queue_index" }))
+  if cqi == nil or env.cco == nil then
+    return nil
+  end
+  local ok_ctx, ctx = pcall(function()
+    return env.cco("CcoCampaignUnit", tostring(cqi))
+  end)
+  if not ok_ctx or ctx == nil then
+    return nil
+  end
+  local exprs = { "HealthPercent", "CampaignUnitContext.HealthPercent", "UnitContext.HealthPercent" }
+  for i = 1, #exprs do
+    local ok, value = pcall(function()
+      return ctx:Call(exprs[i])
+    end)
+    if ok then
+      local n = normalize_hp_percent(value)
+      if n ~= nil then
+        return n
+      end
+    end
+  end
+  return nil
+end
+
+local function fetch_force_hp_percent(mf, mf_cqi)
+  if mf_cqi ~= nil and env.cco ~= nil then
+    local ok_f, fctx = pcall(function()
+      return env.cco("CcoCampaignMilitaryForce", tostring(mf_cqi))
+    end)
+    if ok_f and fctx ~= nil then
+      local force_exprs = { "AverageHealthPercentage", "HealthPercent" }
+      for i = 1, #force_exprs do
+        local ok, value = pcall(function()
+          return fctx:Call(force_exprs[i])
+        end)
+        if ok then
+          local n = normalize_hp_percent(value)
+          if n ~= nil then
+            return n
+          end
+        end
+      end
+    end
+  end
+  local unit_list = safe_call(mf, "unit_list")
+  local count = tonumber(safe_call(unit_list, "num_items")) or 0
+  local sum, n = 0, 0
+  for i = 0, count - 1 do
+    local unit = safe_call(unit_list, "item_at", i)
+    if unit == nil then
+      unit = safe_call(unit_list, "item", i)
+    end
+    if unit ~= nil then
+      local hp = fetch_unit_health_percent(unit)
+      if hp ~= nil then
+        sum = sum + hp
+        n = n + 1
+      end
+    end
+  end
+  if n > 0 then
+    return sum / n
+  end
+  return 0
+end
+
 local function build_force_detail(mf)
   local has_general = safe_call(mf, "has_general")
   if not has_general then
@@ -524,6 +609,7 @@ local function build_force_detail(mf)
     strength = safe_call(mf, "strength") or 0,
     upkeep = safe_call(mf, "upkeep") or 0,
     ap_percent = safe_call(gen, "action_points_remaining_percent") or 0,
+    hp_percent = fetch_force_hp_percent(mf, mf_cqi),
     province_key = province_key,
     province_name = province_name,
     pos_x = pos_x,
@@ -632,6 +718,7 @@ local function copy_force_view(f)
     strength = f.strength or 0,
     upkeep = f.upkeep or 0,
     ap_percent = f.ap_percent or 0,
+    hp_percent = f.hp_percent or 0,
     province_key = f.province_key or "",
     province_name = f.province_name or "",
     pos_x = f.pos_x or 0,

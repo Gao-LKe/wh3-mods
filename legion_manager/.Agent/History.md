@@ -21,3 +21,8 @@
 - 合击顺序最终调整：可达时副队按顺序扇形铺开后主帅最后发起合击，取消全部副队进入 5 格支援圈的等待限制。单测 state 307 / orders 277 / ui 173 全绿。
 - 扇形铺开实机修正：日志显示副队 move_to 目标 R=3 点被引擎忽略（超程/受阻）导致主帅直接进攻；现副队不可达目标时自动朝目标分段靠近（10/6/3 格），扇形候选增至 5 个并在全部受阻时回退分段靠近，主帅仍最后发起合击。单测 state 307 / orders 277 / ui 173 全绿。
 - 副队铺桩点位修正：接入原版 `character:can_reach_position_in_stance` 过滤 R=3 扇位，并在扇位不可达/受阻时沿目标连线从近到远搜索行动力内最接近目标的可达点（最多 6 个回退候选），避免副队停在半路且剩余行动力。单测 state 307 / orders 278 / ui 173 全绿。
+- 手动移动主帅跟随：新增 `CharacterFinishedMovingEvent` 常驻监听，主帅手动移动结束后（同回合内第一次、第二次及以上）都让军团副队自动跟随；若该军团正在执行非 follow 任务则忽略脚本移动事件，避免冲突。单测 state 309 / orders 287 / ui 173 全绿。
+- 手动操作跳过：以 `manual_controlled[mf]=当前回合` 记录玩家手动移动过的将领，回合内 follow/defend/combat 任务跳过对其移动/攻击（主帅手动移动会取消本回合作战/回防任务但保留指令）；脚本自身 move/attack 通过 `scripted_move_guard` 与事件回调区分，避免误标。单测 state 309 / orders 295 / ui 173 全绿，已打包部署 `data/`。
+- 底层移​​动候选抽象：新增统一 `build_reachable_move_candidates`（原版 `can_reach_position_in_stance` 过滤扇形可达点 + 行动力不足时沿锚点连线取最近可达点回退），跟随/回防/靠近/扇形铺桩全部复用。单测 state 309 / orders 303 / ui 173 全绿。
+- UI 快捷键：新增 `ShortcutPressed` 监听（匹配 `f` / `script_f` / `key_f`），按 F 开/关军团管理面板；输入弹窗打开时忽略；UI 烟测 180 项全绿。
+- UI 成员卡片调整：新增 HP 百分比展示（替换原行动力位置，行动力右移），成员「移出」右侧新增 ▾ 更多操作下拉按钮（预留成员扩展动作列）；快照新增 `hp_percent` 字段。三套单测 UI 188 / state 309 / orders 303 全绿，已部署 `data/`。

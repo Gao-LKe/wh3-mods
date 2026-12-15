@@ -35,7 +35,9 @@ local function contains_status(w, key)
 end
 local function count_listeners(w)
   local n = 0
-  for _ in pairs(w.listeners) do n = n + 1 end
+  for key in pairs(w.listeners) do
+    if key ~= "legion_manager_orders_leader_move" then n = n + 1 end
+  end
   return n
 end
 local function count_map(m)
@@ -62,7 +64,7 @@ local function new_world()
     char_defs = {}, char_objs = {}, faction_objs = {},
     moves = {}, attacks = {}, region_attacks = {}, enables = {},
     movement_monitors = {}, halt_monitors = {}, moving = {},
-    blocked = {}, blocked_hits = {}, cco_names = {}, unit_tiers = {}, statuses = {}, reach_range_sq = 16 * 16,
+    blocked = {}, blocked_hits = {}, cco_names = {}, unit_tiers = {}, statuses = {}, reach_range_sq = 40 * 40, turn_number = 1,
     player_key = "player", loc = {}, cm = {}, core = {}, common = {},
   }
 end
@@ -210,10 +212,14 @@ function World.get_char(self, cqi_or_def)
   function o:get_surname() return def.surname or ("sur" .. tostring(def.cqi)) end
   function o:is_wounded() return def.wounded == true end
   function o:rank() return def.rank or 1 end
+  function o:military_force()
+    if def.force_cqi == nil then return nil end
+    return w:get_force(def.force_cqi)
+  end
   function o:can_reach_position_in_stance(x, y, stance)
     local px, py = def.x or 0, def.y or 0
     local dx, dy = px - (x or 0), py - (y or 0)
-    return dx * dx + dy * dy <= (w.reach_range_sq or (16 * 16))
+    return dx * dx + dy * dy <= (w.reach_range_sq or (40 * 40))
   end
   self.char_objs[def.cqi] = o
   return o
@@ -266,6 +272,9 @@ end
 
 function World.add_force(self, def)
   if def.units == nil then def.units = {} end
+  if type(def.general) == "table" then
+    def.general.force_cqi = def.cqi
+  end
   self.forces[#self.forces + 1] = def
   self.force_defs[def.cqi] = def
   self.force_objs[def.cqi] = nil
@@ -392,18 +401,19 @@ function World.init_cm(self)
   function world:region_manager() return rm end
   local model = {}
   function model:world() return world end
+  function model:turn_number() return w.turn_number or 1 end
   function model:character_can_reach_character(src, tgt)
     local sx, sy = src:logical_position_x(), src:logical_position_y()
     local tx, ty = tgt:logical_position_x(), tgt:logical_position_y()
     local dx, dy = (sx or 0) - (tx or 0), (sy or 0) - (ty or 0)
-    return dx * dx + dy * dy <= (w.reach_range_sq or (16 * 16))
+    return dx * dx + dy * dy <= (w.reach_range_sq or (40 * 40))
   end
   function model:character_can_reach_settlement(src, settlement)
     local sx, sy = src:logical_position_x(), src:logical_position_y()
     local tx = settlement:logical_position_x()
     local ty = settlement:logical_position_y()
     local dx, dy = (sx or 0) - (tx or 0), (sy or 0) - (ty or 0)
-    return dx * dx + dy * dy <= (w.reach_range_sq or (16 * 16))
+    return dx * dx + dy * dy <= (w.reach_range_sq or (40 * 40))
   end
   function w.cm:model() return model end
 end
@@ -618,6 +628,23 @@ do
   eq("no AP not busy", orders.is_busy(), false)
 end
 
+do
+  -- 跟随同样复用底层「向目标移动」逻辑：行动力不足时移动到可达范围内最接近主帅的点
+  local w = standard_world()
+  w.reach_range_sq = 16 * 16
+  w:set_char_pos(1001, 10, 10)
+  w:set_char_pos(2002, 35, 10)
+  bind(w)
+  local lid = make_legion(501, { 502 })
+  orders.order_follow_legion(lid)
+  eq("follow ap-limited escort moves", w.moves[1] and w.moves[1].cqi, 2002)
+  eq("follow ap-limited target x", w.moves[1] and w.moves[1].x, 19)
+  eq("follow ap-limited target y", w.moves[1] and w.moves[1].y, 10)
+  check("follow ap-limited target reachable", dist_sq(w.moves[1].x, w.moves[1].y, 35, 10) <= w.reach_range_sq)
+  check("follow ap-limited closer to leader", dist_sq(w.moves[1].x, w.moves[1].y, 10, 10) < dist_sq(35, 10, 10, 10))
+  orders.cancel_queue()
+end
+
 -- =====================================================================
 -- 2. 400ms 起动探针 Fast-Fail 与 8000ms 兜底
 -- =====================================================================
@@ -707,6 +734,7 @@ end
 do
   -- 主帅在省外 -> 回防省会，副队围绕主帅新位置跟进
   local w = standard_world()
+  w.reach_range_sq = 100 * 100
   w.char_defs[1001].region_key = "r_away"
   w.char_defs[1001].x, w.char_defs[1001].y = 60, 60
   w:set_char_pos(2002, 20, 20)
@@ -859,6 +887,7 @@ end
 do
   -- 避战且主帅在省外 -> 继续常规驻守(回防省会)，不迎击
   local w = standard_world()
+  w.reach_range_sq = 100 * 100
   local enemy_units = {}
   for i = 1, 4 do enemy_units[i] = make_unit(w, "e_t2", 2, 0) end
   add_enemy_force(w, { units = enemy_units })
@@ -966,7 +995,8 @@ do
   orders.order_attack_legion(lid, { kind = "force", id = 900 })
   eq("approach no attack while unreachable", #w.attacks, 0)
   eq("approach leader moves first", w.moves[1] and w.moves[1].cqi, 1001)
-  check("approach leader lands near target", dist_sq(w.moves[1].x, w.moves[1].y, 60, 60) <= 16)
+  check("approach leader moves toward target", dist_sq(w.moves[1].x, w.moves[1].y, 60, 60) < dist_sq(10, 10, 60, 60))
+  check("approach leader stays within AP range", dist_sq(w.moves[1].x, w.moves[1].y, 10, 10) <= w.reach_range_sq)
   w:fire_halt(1001)
   w:advance(200)
   eq("approach escort follows leader", w.moves[2] and w.moves[2].cqi, 2002)
@@ -988,7 +1018,8 @@ do
   orders.order_attack_legion(lid, { kind = "force", id = 900 })
   eq("far attack no attack while unreachable", #w.attacks, 0)
   eq("far attack approach leader move", w.moves[1] and w.moves[1].cqi, 1001)
-  check("far attack approach near target", dist_sq(w.moves[1].x, w.moves[1].y, 60, 10) <= 16)
+  check("far attack approach moves toward target", dist_sq(w.moves[1].x, w.moves[1].y, 60, 10) < dist_sq(10, 10, 60, 10))
+  check("far attack approach within AP range", dist_sq(w.moves[1].x, w.moves[1].y, 10, 10) <= w.reach_range_sq)
   w:fire_halt(1001)
   w:advance(200)
   eq("far attack turn done", orders.is_busy(), false)
@@ -1170,7 +1201,8 @@ do
   orders.order_conquer_legion(lid, "p_home")
   eq("far conquer no attack while unreachable", #w.region_attacks, 0)
   eq("far conquer approach leader move", w.moves[1] and w.moves[1].cqi, 1001)
-  check("far conquer approach near target", dist_sq(w.moves[1].x, w.moves[1].y, 60, 10) <= 16)
+  check("far conquer approach moves toward target", dist_sq(w.moves[1].x, w.moves[1].y, 60, 10) < dist_sq(10, 10, 60, 10))
+  check("far conquer approach within AP range", dist_sq(w.moves[1].x, w.moves[1].y, 10, 10) <= w.reach_range_sq)
   w:fire_halt(1001)
   w:advance(200)
   eq("far conquer turn done", orders.is_busy(), false)
@@ -1187,15 +1219,15 @@ do
   local w = standard_world()
   w.region_defs["r_enemy"].owner = "player"
   w:add_region("r_far", { province = "p_home", owner = "enemy", x = 60, y = 10 })
-  w:set_blocked(57, 10)
+  w:set_blocked(50, 10)
   bind(w)
   local lid = make_legion(501, { 502 })
   orders.order_conquer_legion(lid, "p_home")
-  eq("blocked approach first move x", w.moves[1] and w.moves[1].x, 57)
+  eq("blocked approach first move x", w.moves[1] and w.moves[1].x, 50)
   eq("blocked approach first move y", w.moves[1] and w.moves[1].y, 10)
   w:advance(450)
   check("blocked approach retries next candidate", #w.moves >= 2)
-  check("blocked approach second candidate differs", w.moves[2] ~= nil and (w.moves[2].x ~= 57 or w.moves[2].y ~= 10))
+  check("blocked approach second candidate differs", w.moves[2] ~= nil and (w.moves[2].x ~= 50 or w.moves[2].y ~= 10))
   eq("blocked approach still leader moves", w.moves[2] and w.moves[2].cqi, 1001)
   orders.cancel_queue()
 end
@@ -1350,6 +1382,127 @@ do
   eq("postbattle reload follow cqi", w.moves[2] and w.moves[2].cqi, 2002)
   check("postbattle reload follow near leader", dist_sq(w.moves[2].x, w.moves[2].y, 10, 10) <= 9)
   orders.cancel_queue()
+end
+
+-- =====================================================================
+-- 6b. 手动移动主帅后副队跟随（同回合多次移动均生效）
+-- =====================================================================
+section("6b. manual leader move follow")
+
+do
+  local w = standard_world()
+  w:set_char_pos(1001, 10, 10)
+  w:set_char_pos(2002, 35, 10)
+  bind(w)
+  local lid = make_legion(501, { 502 })
+  local function fire_leader_moved(cqi)
+    w:trigger_event("CharacterFinishedMovingEvent", {
+      character = function() return w:get_char(cqi) end,
+    })
+  end
+  -- 第一次手动移动主帅
+  w:set_char_pos(1001, 20, 20)
+  fire_leader_moved(1001)
+  eq("manual move1 follow issued", #w.moves, 1)
+  eq("manual move1 escort", w.moves[1] and w.moves[1].cqi, 2002)
+  check("manual move1 near new leader pos", dist_sq(w.moves[1].x, w.moves[1].y, 20, 20) <= 9)
+  w:fire_halt(2002)
+  w:advance(200)
+  eq("manual move1 done", orders.is_busy(), false)
+  -- 同一回合第二次手动移动主帅
+  w:set_char_pos(1001, 30, 30)
+  fire_leader_moved(1001)
+  eq("manual move2 follow issued again", #w.moves, 2)
+  eq("manual move2 escort", w.moves[2] and w.moves[2].cqi, 2002)
+  check("manual move2 near second leader pos", dist_sq(w.moves[2].x, w.moves[2].y, 30, 30) <= 9)
+  eq("manual move2 directive still none", state.get_legion(lid).directive.mode, "none")
+  orders.cancel_queue()
+end
+
+do
+  -- 连续快速手动移动：旧 follow 任务被新位置覆盖，最终朝最新位置跟随
+  local w = standard_world()
+  w:set_char_pos(1001, 10, 10)
+  w:set_char_pos(2002, 35, 10)
+  bind(w)
+  local lid = make_legion(501, { 502 })
+  local function fire_leader_moved(cqi)
+    w:trigger_event("CharacterFinishedMovingEvent", {
+      character = function() return w:get_char(cqi) end,
+    })
+  end
+  w:set_char_pos(1001, 20, 20)
+  fire_leader_moved(1001)
+  w:set_char_pos(1001, 30, 30)
+  fire_leader_moved(1001)
+  w:advance(50)
+  local last = w.moves[#w.moves]
+  check("rapid manual moves follow latest", last ~= nil and last.cqi == 2002 and dist_sq(last.x, last.y, 30, 30) <= 9)
+  orders.cancel_queue()
+end
+
+-- =====================================================================
+-- 6c. 玩家手动操作将领后本回合跳过模组操纵
+-- =====================================================================
+section("6c. manual control skip")
+
+do
+  -- 主帅被手动移动后，本回合攻击指令不操纵主帅；下回合恢复
+  local w = standard_world()
+  add_enemy_force(w)
+  bind(w)
+  local lid = make_legion(501, {})
+  w:set_char_pos(1001, 20, 20)
+  w:trigger_event("CharacterFinishedMovingEvent", {
+    character = function() return w:get_char(1001) end,
+  })
+  orders.order_attack_legion(lid, { kind = "force", id = 900 })
+  eq("manual leader skip attack", #w.attacks, 0)
+  eq("manual leader directive kept", state.get_legion(lid).directive.mode, "attack")
+  local actions = orders.on_player_turn_start()
+  eq("manual leader next turn actions", actions, 1)
+  eq("manual leader next turn attacks", #w.attacks, 1)
+  w:fire_halt(1001)
+  w:advance(200)
+end
+
+do
+  -- 副队被手动移动后，跟随任务不再操纵该副队，只移动其他副队
+  local w = standard_world()
+  w:set_char_pos(1001, 25, 25)
+  w:set_char_pos(2002, 20, 20)
+  w:set_char_pos(2003, 10, 40)
+  bind(w)
+  local lid = make_legion(501, { 502, 503 })
+  w:set_char_pos(2002, 20, 20)
+  w:trigger_event("CharacterFinishedMovingEvent", {
+    character = function() return w:get_char(2002) end,
+  })
+  -- 手动移动主帅触发副队跟随
+  w:set_char_pos(1001, 25, 25)
+  w:trigger_event("CharacterFinishedMovingEvent", {
+    character = function() return w:get_char(1001) end,
+  })
+  eq("manual escort skipped in follow", #w.moves, 1)
+  eq("manual escort other escort follows", w.moves[1] and w.moves[1].cqi, 2003)
+  orders.cancel_queue()
+end
+
+do
+  -- 脚本自身移动触发的事件不应被误判为手动操作
+  local w = standard_world()
+  add_enemy_force(w)
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_attack_legion(lid, { kind = "force", id = 900 })
+  eq("scripted move attack issued", #w.attacks, 1)
+  -- 模拟事件在脚本攻击步在途时触发
+  w:trigger_event("CharacterFinishedMovingEvent", {
+    character = function() return w:get_char(1001) end,
+  })
+  w:fire_halt(1001)
+  w:advance(200)
+  eq("scripted event not marked manual", state.get_legion(lid).directive.mode, "none")
 end
 
 -- =====================================================================
