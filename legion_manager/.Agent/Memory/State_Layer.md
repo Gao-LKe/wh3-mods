@@ -17,3 +17,8 @@
 - UI 模块约定接口：`set_env(env)`、`on_state_changed(snapshot)`（T3 实现时对齐）。
 
 - 2026-12-15：军队快照新增 `hp_percent`（军队平均血量百分比，优先 `CcoCampaignMilitaryForce.AverageHealthPercentage/HealthPercent`，回退 `CcoCampaignUnit.HealthPercent` 求平均）。
+
+## 军队重属性缓存（2026-12-15）
+- `force_detail_cache[mf_cqi]` 缓存 `leader_name / portrait_path / unit_count / unit_capacity / strength / upkeep / ap_percent / hp_percent / char_cqi`；位置、行省、姿态等轻量字段每次刷新。
+- `invalidate_force_cache()` 清空缓存；清理时机：玩家回合开始（入口 FactionTurnStart）、UI 刷新按钮、战后 `on_post_battle`、`set_env/reset`。
+- 打开面板 `toggle_panel` 优先使用 `get_last_snapshot()`，不调用 `reconcile()` 全量扫描；`do_refresh` 才清缓存并重新扫描。`peek/get_last_snapshot` 供 UI 读取最近快照。

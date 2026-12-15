@@ -156,6 +156,7 @@ local function make_world(opts)
   w.loc_strings = opts.loc_strings or {}
   w.cco_names = opts.cco_names or {}
   w.cco_portraits = opts.cco_portraits or {}
+  w.cco_force_hp = opts.cco_force_hp or {}
   w.named_values = opts.named_values or {}
   w.local_faction_key = opts.faction_key or "empire"
   w.saving_cbs = {}
@@ -244,6 +245,9 @@ local function make_world(opts)
       end
       if method == "PortraitPath" then
         return w.cco_portraits[cqi]
+      end
+      if method == "AverageHealthPercentage" or method == "HealthPercent" then
+        return w.cco_force_hp[tostring(cqi)]
       end
       return nil
     end
@@ -359,6 +363,7 @@ local function add_fake_force(w, spec)
   function mf:general_character()
     return gen
   end
+  mf._spec = spec
   w.forces[#w.forces + 1] = mf
   return mf
 end
@@ -372,8 +377,9 @@ do
     },
     cco_names = { ["1010"] = "卡尔·弗兰兹" },
     cco_portraits = { ["1010"] = "ui/portraits/units/wh3_main_emp_empire/emp_karl_franz_0.png" },
+    cco_force_hp = { ["10"] = 0.8 },
   })
-  add_fake_force(w, {
+  local mf10 = add_fake_force(w, {
     mf_cqi = 10,
     char_cqi = 1010,
     unit_count = 5,
@@ -407,6 +413,7 @@ do
   eq("strength", f.strength, 700)
   eq("upkeep", f.upkeep, 300)
   eq("ap_percent", f.ap_percent, 75)
+  eq("hp_percent", f.hp_percent, 80)
   eq("province_key", f.province_key, "reikland")
   eq("province_name localised", f.province_name, "瑞克领")
   eq("pos_x", f.pos_x, 1.5)
@@ -420,8 +427,28 @@ do
   eq("set_by_cqi excludes armed", set[11], nil)
   eq("set_by_cqi excludes no-general", set[12], nil)
 
+  -- 重属性缓存：引擎字段/CCO 变化后未失效前复用旧值
+  mf10._spec.unit_count = 9
+  mf10._spec.strength = 1111
+  mf10._spec.upkeep = 999
+  mf10._spec.ap_percent = 10
+  w.cco_force_hp["10"] = 0.5
   w.cco_names = {}
+  local cached_list = state.get_player_active_forces()
+  eq("cache unit_count stale", cached_list[1].unit_count, 5)
+  eq("cache strength stale", cached_list[1].strength, 700)
+  eq("cache upkeep stale", cached_list[1].upkeep, 300)
+  eq("cache ap_percent stale", cached_list[1].ap_percent, 75)
+  eq("cache hp_percent stale", cached_list[1].hp_percent, 80)
+  eq("cache leader_name stale", cached_list[1].leader_name, "卡尔·弗兰兹")
+  -- 失效后重新扫描并读取新值
+  state.invalidate_force_cache()
   local list2 = state.get_player_active_forces()
+  eq("cache invalidated unit_count", list2[1].unit_count, 9)
+  eq("cache invalidated strength", list2[1].strength, 1111)
+  eq("cache invalidated upkeep", list2[1].upkeep, 999)
+  eq("cache invalidated ap_percent", list2[1].ap_percent, 10)
+  eq("cache invalidated hp_percent", list2[1].hp_percent, 50)
   eq("leader_name fallback forename+surname", list2[1].leader_name, "弗朗茨 皇帝")
 end
 
@@ -1001,13 +1028,17 @@ do -- 首次启动：无存档，初始化空状态 + 单监听注册
   eq("initial snapshot leader name", fake_ui.last_snapshot.unassigned[1].leader_name, "卡尔·弗兰兹")
   eq("initial state legions empty", #lm.state.get_all_legions(), 0)
 
-  eq("permanent listener count is 2", #w.listeners, 2)
+  eq("permanent listener count is 3", #w.listeners, 3)
   local lis = nil
+  local stance_lis = nil
   for i = 1, #w.listeners do
     if w.listeners[i].event == "FactionTurnStart" then
       lis = w.listeners[i]
+    elseif w.listeners[i].event == "ForceAdoptsStance" then
+      stance_lis = w.listeners[i]
     end
   end
+  check("stance listener present", stance_lis ~= nil)
   check("faction turn listener present", lis ~= nil)
   eq("listener event FactionTurnStart", lis.event, "FactionTurnStart")
   eq("listener persistent true", lis.persistent, true)
@@ -1084,7 +1115,7 @@ do -- 读档启动 + 玩家回合开始监听触发 reconcile/UI 刷新
   eq("deserialized legion name", state2.get_legion(1).name, "测试军团")
   eq("deserialized index restored", state2.get_legion_by_mf(1001), 1)
   eq("deserialized snapshot name", fake_ui.last_snapshot.legions[1].name, "测试军团")
-  eq("entry2 listener count stays 2", #w.listeners, 2)
+  eq("entry2 listener count stays 3", #w.listeners, 3)
   local faction_lis2 = nil
   for i = 1, #w.listeners do
     if w.listeners[i].event == "FactionTurnStart" then

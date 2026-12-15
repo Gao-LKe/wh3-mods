@@ -35,6 +35,8 @@ local env = {}
 local on_change_cb = nil
 local injected_force_provider = nil
 local last_snapshot = nil
+-- 军队重属性缓存（mf_cqi -> { leader_name, portrait_path, unit_count, unit_capacity, strength, upkeep, ap_percent, hp_percent, char_cqi }）
+local force_detail_cache = {}
 
 local function new_directive(mode, province_key, target_kind, target_id, target_char_cqi)
   return {
@@ -170,6 +172,7 @@ end
 
 function M.set_env(new_env)
   env = new_env or {}
+  force_detail_cache = {}
 end
 
 function M.set_on_change(cb)
@@ -180,10 +183,19 @@ function M.set_force_provider(fn)
   injected_force_provider = fn
 end
 
+function M.invalidate_force_cache()
+  force_detail_cache = {}
+end
+
+function M.get_last_snapshot()
+  return last_snapshot
+end
+
 function M.reset(faction_key)
   store = new_empty_store(type(faction_key) == "string" and faction_key or "")
   mf_to_legion = {}
   last_snapshot = nil
+  force_detail_cache = {}
   notify_change()
 end
 
@@ -563,14 +575,33 @@ local function build_force_detail(mf)
   local gen = safe_call(mf, "general_character")
   local char_cqi = to_int(first_call(gen, { "cqi", "command_queue_index" })) or 0
 
-  local unit_list = safe_call(mf, "unit_list")
-  local unit_count = safe_call(unit_list, "num_items") or 0
-  local unit_capacity = to_int(safe_call(mf, "unit_capacity"))
-  if unit_capacity == nil or unit_capacity < 1 then
-    unit_capacity = 20
+  -- 重属性（CCO 头像/血量、单位列表、维护费、行动力等）缓存；轻量位置/行省信息每次刷新
+  local cached = force_detail_cache[mf_cqi]
+  if cached ~= nil and char_cqi ~= 0 and cached.char_cqi ~= 0 and cached.char_cqi ~= char_cqi then
+    cached = nil
   end
-  if unit_count > unit_capacity then
-    unit_capacity = unit_count
+  if cached == nil then
+    local unit_list = safe_call(mf, "unit_list")
+    local unit_count = safe_call(unit_list, "num_items") or 0
+    local unit_capacity = to_int(safe_call(mf, "unit_capacity"))
+    if unit_capacity == nil or unit_capacity < 1 then
+      unit_capacity = 20
+    end
+    if unit_count > unit_capacity then
+      unit_capacity = unit_count
+    end
+    cached = {
+      char_cqi = char_cqi,
+      leader_name = fetch_leader_name(gen),
+      portrait_path = fetch_portrait_path(char_cqi),
+      unit_count = unit_count,
+      unit_capacity = unit_capacity,
+      strength = safe_call(mf, "strength") or 0,
+      upkeep = safe_call(mf, "upkeep") or 0,
+      ap_percent = safe_call(gen, "action_points_remaining_percent") or 0,
+      hp_percent = fetch_force_hp_percent(mf, mf_cqi),
+    }
+    force_detail_cache[mf_cqi] = cached
   end
 
   local province_key = ""
@@ -601,15 +632,15 @@ local function build_force_detail(mf)
 
   return {
     mf_cqi = mf_cqi,
-    char_cqi = char_cqi,
-    leader_name = fetch_leader_name(gen),
-    portrait_path = fetch_portrait_path(char_cqi),
-    unit_count = unit_count,
-    unit_capacity = unit_capacity,
-    strength = safe_call(mf, "strength") or 0,
-    upkeep = safe_call(mf, "upkeep") or 0,
-    ap_percent = safe_call(gen, "action_points_remaining_percent") or 0,
-    hp_percent = fetch_force_hp_percent(mf, mf_cqi),
+    char_cqi = cached.char_cqi,
+    leader_name = cached.leader_name,
+    portrait_path = cached.portrait_path,
+    unit_count = cached.unit_count,
+    unit_capacity = cached.unit_capacity,
+    strength = cached.strength,
+    upkeep = cached.upkeep,
+    ap_percent = cached.ap_percent,
+    hp_percent = cached.hp_percent,
     province_key = province_key,
     province_name = province_name,
     pos_x = pos_x,
@@ -782,6 +813,7 @@ local function build_snapshot(forces_list)
       name = legion.name,
       leader_mf_cqi = legion.leader_mf_cqi,
       leader_name = leader_detail ~= nil and leader_detail.leader_name or "",
+      leader_stance = leader_detail ~= nil and (leader_detail.stance or "") or "",
       leader = leader_detail,
       members = members_detail,
       force_count = #members_detail,

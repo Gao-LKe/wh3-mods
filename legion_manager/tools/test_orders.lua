@@ -36,7 +36,7 @@ end
 local function count_listeners(w)
   local n = 0
   for key in pairs(w.listeners) do
-    if key ~= "legion_manager_orders_leader_move" then n = n + 1 end
+    if key ~= "legion_manager_orders_leader_move" and key ~= "legion_manager_orders_leader_stance" then n = n + 1 end
   end
   return n
 end
@@ -62,7 +62,8 @@ local function new_world()
     factions = {}, regions = {}, region_defs = {}, region_objs = {},
     forces = {}, force_defs = {}, force_objs = {},
     char_defs = {}, char_objs = {}, faction_objs = {},
-    moves = {}, attacks = {}, region_attacks = {}, enables = {},
+    moves = {}, attacks = {}, region_attacks = {}, enables = {}, stance_calls = {},
+    blocked_stances = {},
     movement_monitors = {}, halt_monitors = {}, moving = {},
     blocked = {}, blocked_hits = {}, cco_names = {}, unit_tiers = {}, statuses = {}, reach_range_sq = 40 * 40, turn_number = 1,
     player_key = "player", loc = {}, cm = {}, core = {}, common = {},
@@ -184,6 +185,11 @@ function World.get_force(self, cqi)
   end
   function o:strength() return def.strength or 0 end
   function o:upkeep() return def.upkeep or 0 end
+  function o:active_stance() return def.stance or "MILITARY_FORCE_ACTIVE_STANCE_TYPE_DEFAULT" end
+  function o:can_activate_stance(stance)
+    if w.blocked_stances[stance] then return false end
+    return true
+  end
   self.force_objs[cqi] = o
   return o
 end
@@ -343,7 +349,22 @@ function World.init_cm(self)
   end
   function w.cm:move_to(char_str, x, y)
     local cqi = type(char_str) == "string" and tonumber(char_str:match("^character_cqi:(%-?%d+)$")) or nil
-    w.moves[#w.moves + 1] = { char_str = char_str, cqi = cqi, x = x, y = y }
+    local rx, ry = x, y
+    if cqi ~= nil then
+      local cdef = w.char_defs[cqi]
+      if cdef ~= nil then
+        local ox, oy = cdef.x or 0, cdef.y or 0
+        local dx, dy = (x or 0) - ox, (y or 0) - oy
+        local dist = math.sqrt(dx * dx + dy * dy)
+        local maxd = math.sqrt(w.reach_range_sq or (40 * 40))
+        if dist > maxd + 0.001 then
+          local limit = maxd - 0.0001
+          rx = ox + dx / dist * limit
+          ry = oy + dy / dist * limit
+        end
+      end
+    end
+    w.moves[#w.moves + 1] = { char_str = char_str, cqi = cqi, x = rx, y = ry, req_x = x, req_y = y }
     if cqi ~= nil and w.blocked[pos_key(x, y)] then
       w.blocked_hits[#w.blocked_hits + 1] = { cqi = cqi, x = x, y = y }
       w.moving[cqi] = false
@@ -351,7 +372,7 @@ function World.init_cm(self)
     end
     if cqi ~= nil then
       local def = w.char_defs[cqi]
-      if def ~= nil then def.x, def.y = x, y end
+      if def ~= nil then def.x, def.y = rx, ry end
       w.moving[cqi] = true
     end
   end
@@ -360,6 +381,19 @@ function World.init_cm(self)
   end
   function w.cm:attack_region(attacker, region_key, siege)
     w.region_attacks[#w.region_attacks + 1] = { attacker = attacker, region = region_key, siege = siege }
+  end
+  function w.cm:force_character_force_into_stance(char_str, stance)
+    local cqi = type(char_str) == "string" and tonumber(char_str:match("^character_cqi:(%-?%d+)$")) or nil
+    w.stance_calls[#w.stance_calls + 1] = { char_str = char_str, cqi = cqi, stance = stance }
+    if cqi ~= nil then
+      local cdef = w.char_defs[cqi]
+      if cdef ~= nil and cdef.force_cqi ~= nil then
+        local fdef = w.force_defs[cdef.force_cqi]
+        if fdef ~= nil then
+          fdef.stance = stance
+        end
+      end
+    end
   end
   function w.cm:notify_on_character_movement(process, cqi, callback)
     w.movement_monitors[process] = { cqi = cqi, callback = callback }
@@ -462,7 +496,7 @@ function World.force_details(self)
         portrait_path = "", unit_count = #(def.units or {}), unit_capacity = 20,
         strength = def.strength or 0, upkeep = def.upkeep or 0, ap_percent = g.ap or 0,
         province_key = g.region_key or "", province_name = "",
-        pos_x = g.x or 0, pos_y = g.y or 0, display_x = g.x or 0, display_y = g.y or 0, stance = "",
+        pos_x = g.x or 0, pos_y = g.y or 0, display_x = g.x or 0, display_y = g.y or 0, stance = def.stance or "",
       }
       set[def.cqi] = true
     end
@@ -629,7 +663,7 @@ do
 end
 
 do
-  -- 跟随同样复用底层「向目标移动」逻辑：行动力不足时移动到可达范围内最接近主帅的点
+  -- 跟随同样走底层「向目标移动」：目标为引擎路径的环点，行动力不足时停在可达范围边缘
   local w = standard_world()
   w.reach_range_sq = 16 * 16
   w:set_char_pos(1001, 10, 10)
@@ -638,11 +672,76 @@ do
   local lid = make_legion(501, { 502 })
   orders.order_follow_legion(lid)
   eq("follow ap-limited escort moves", w.moves[1] and w.moves[1].cqi, 2002)
-  eq("follow ap-limited target x", w.moves[1] and w.moves[1].x, 19)
-  eq("follow ap-limited target y", w.moves[1] and w.moves[1].y, 10)
+  check("follow ap-limited goal near leader", dist_sq(w.moves[1].req_x, w.moves[1].req_y, 10, 10) <= 9)
   check("follow ap-limited target reachable", dist_sq(w.moves[1].x, w.moves[1].y, 35, 10) <= w.reach_range_sq)
   check("follow ap-limited closer to leader", dist_sq(w.moves[1].x, w.moves[1].y, 10, 10) < dist_sq(35, 10, 10, 10))
   orders.cancel_queue()
+end
+
+-- =====================================================================
+-- 1b. 跟随主帅同步姿态（强行军/扎营/劫掠等）
+-- =====================================================================
+section("1b. follow stance sync")
+
+do
+  local RAID = "MILITARY_FORCE_ACTIVE_STANCE_TYPE_LAND_RAID"
+  local w = standard_world()
+  w:set_char_pos(1001, 10, 10)
+  w:set_char_pos(2002, 12, 12)
+  w:set_char_pos(2003, 13, 10)
+  w.force_defs[501].stance = RAID
+  bind(w)
+  local lid = make_legion(501, { 502, 503 })
+  local ok, msg = orders.order_follow_legion(lid)
+  eq("stance follow ok", ok, true)
+  eq("stance follow msg", msg, "ok_follow")
+  eq("stance follow escort1 synced", w.force_defs[502].stance, RAID)
+  eq("stance follow escort2 synced", w.force_defs[503].stance, RAID)
+  eq("stance follow no moves", #w.moves, 0)
+  eq("stance follow not busy", orders.is_busy(), false)
+end
+
+do
+  local MARCH = "MILITARY_FORCE_ACTIVE_STANCE_TYPE_MARCH"
+  local w = standard_world()
+  w:set_char_pos(1001, 10, 10)
+  w:set_char_pos(2002, 12, 12)
+  w.force_defs[501].stance = MARCH
+  bind(w)
+  local lid = make_legion(501, { 502 })
+  local actions = orders.on_player_turn_start()
+  eq("turn start stance actions", actions, 1)
+  eq("turn start stance escort synced", w.force_defs[502].stance, MARCH)
+end
+
+do
+  local CAMP = "MILITARY_FORCE_ACTIVE_STANCE_TYPE_SET_CAMP"
+  local DEFAULT = "MILITARY_FORCE_ACTIVE_STANCE_TYPE_DEFAULT"
+  local w = standard_world()
+  bind(w)
+  local lid = make_legion(501, { 502, 503 })
+  local ctx = { military_force = function() return w:get_force(501) end }
+  w.force_defs[501].stance = CAMP
+  w:trigger_event("ForceAdoptsStance", ctx)
+  eq("stance event escort1 camp", w.force_defs[502].stance, CAMP)
+  eq("stance event escort2 camp", w.force_defs[503].stance, CAMP)
+  eq("stance event calls", #w.stance_calls, 2)
+  w.force_defs[501].stance = DEFAULT
+  w:trigger_event("ForceAdoptsStance", ctx)
+  eq("stance event back default escort1", w.force_defs[502].stance, DEFAULT)
+  eq("stance event back default escort2", w.force_defs[503].stance, DEFAULT)
+end
+
+do
+  local RAID = "MILITARY_FORCE_ACTIVE_STANCE_TYPE_LAND_RAID"
+  local w = standard_world()
+  w.blocked_stances[RAID] = true
+  w.force_defs[501].stance = RAID
+  bind(w)
+  local lid = make_legion(501, { 502 })
+  orders.order_follow_legion(lid)
+  eq("stance skip when not activatable", #w.stance_calls, 0)
+  eq("stance skip keeps default", w.force_defs[502].stance, nil)
 end
 
 -- =====================================================================
@@ -954,6 +1053,10 @@ do
   eq("fan stage no attack before escorts ready", #w.attacks, 0)
   w:fire_halt(2002)
   w:advance(200)
+  eq("fan stage second escort positions next", w.moves[2] and w.moves[2].cqi, 2003)
+  eq("fan stage no attack until all escorts positioned", #w.attacks, 0)
+  w:fire_halt(2003)
+  w:advance(200)
   eq("fan stage leader attacks last", #w.attacks, 1)
   eq("fan stage attacker", w.attacks[1] and w.attacks[1].attacker, "character_cqi:1001")
   eq("fan stage defender", w.attacks[1] and w.attacks[1].defender, "character_cqi:1900")
@@ -1215,19 +1318,19 @@ do
 end
 
 do
-  -- 靠近候选点被阻挡时自动尝试下一侧翼候选点，不原地放弃
+  -- 引擎路径目标被阻挡时，回退到可达候选点并尝试侧翼点，不原地放弃
   local w = standard_world()
   w.region_defs["r_enemy"].owner = "player"
   w:add_region("r_far", { province = "p_home", owner = "enemy", x = 60, y = 10 })
-  w:set_blocked(50, 10)
+  w:set_blocked(60, 10)
   bind(w)
   local lid = make_legion(501, { 502 })
   orders.order_conquer_legion(lid, "p_home")
-  eq("blocked approach first move x", w.moves[1] and w.moves[1].x, 50)
-  eq("blocked approach first move y", w.moves[1] and w.moves[1].y, 10)
+  eq("blocked approach first move requests goal", w.moves[1] and w.moves[1].req_x, 60)
+  eq("blocked approach first move goal y", w.moves[1] and w.moves[1].req_y, 10)
   w:advance(450)
   check("blocked approach retries next candidate", #w.moves >= 2)
-  check("blocked approach second candidate differs", w.moves[2] ~= nil and (w.moves[2].x ~= 50 or w.moves[2].y ~= 10))
+  check("blocked approach second candidate differs", w.moves[2] ~= nil and (w.moves[2].req_x ~= 60 or w.moves[2].req_y ~= 10))
   eq("blocked approach still leader moves", w.moves[2] and w.moves[2].cqi, 1001)
   orders.cancel_queue()
 end

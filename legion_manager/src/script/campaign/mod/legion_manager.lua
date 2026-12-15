@@ -2,6 +2,9 @@
 -- 职责：存档桥接（SavingGame/LoadingGame）、first_tick 注入环境与初始化、
 -- 常驻监听仅 1 个（FactionTurnStart 且玩家派系）。
 
+-- 全局调试日志开关（legion_manager_debug.log / legion_manager_orders.log）
+LEGION_MANAGER_DEBUG_LOG = true
+
 local state = nil
 local orders = nil
 local ui = nil
@@ -132,6 +135,7 @@ cm:add_first_tick_callback(function()
     cm = cm,
     core = core,
     common = common,
+    cuim = cuim,
     cco = cco,
     find_uicomponent = find_uicomponent,
     UIComponent = UIComponent,
@@ -232,6 +236,9 @@ cm:add_first_tick_callback(function()
     function(context)
       if state == nil then
         return
+      end
+      if type(state.invalidate_force_cache) == "function" then
+        pcall(state.invalidate_force_cache)
       end
       local ok, changed, snap = pcall(state.reconcile)
       if ok then

@@ -26,3 +26,30 @@
 - 底层移​​动候选抽象：新增统一 `build_reachable_move_candidates`（原版 `can_reach_position_in_stance` 过滤扇形可达点 + 行动力不足时沿锚点连线取最近可达点回退），跟随/回防/靠近/扇形铺桩全部复用。单测 state 309 / orders 303 / ui 173 全绿。
 - UI 快捷键：新增 `ShortcutPressed` 监听（匹配 `f` / `script_f` / `key_f`），按 F 开/关军团管理面板；输入弹窗打开时忽略；UI 烟测 180 项全绿。
 - UI 成员卡片调整：新增 HP 百分比展示（替换原行动力位置，行动力右移），成员「移出」右侧新增 ▾ 更多操作下拉按钮（预留成员扩展动作列）；快照新增 `hp_percent` 字段。三套单测 UI 188 / state 309 / orders 303 全绿，已部署 `data/`。
+- UI 性能缓存：军队详情重属性（头像/名称/兵力/维持费/行动力/HP/战力）按 `mf_cqi` 缓存，位置行省等轻量字段实时刷新；回合开始、手动刷新、战后自动失效；打开面板复用最近快照不再全量扫描。单测 state 321 / orders 303 / ui 188 全绿，已部署 `data/`。
+- 成员卡片布局重排（参考图：头像/名称人员/HP行动力维护费/指令位置/2x2 按钮），下拉按钮改为图标；快捷键 F 未生效原因是游戏快捷键集仅有 script_F2-F4，无 script_F，已补齐本机 SSS.keys.xml 与 default_keys.xml 的 script_F→F 绑定。单测 state 321 / orders 303 / ui 191 全绿，已部署 `data/`。
+- 成员卡片 UI v3：按钮排布改为「设帅/查看位置」「移出/指令(下拉图标)」2x2；HP 与行动力改为横向进度柱（红/蓝填充 + 居中百分比）；F 快捷键限定 campaign 无修饰键，排除战斗与 Shift+F。单测 state 321 / orders 303 / ui 195 全绿，已部署 `data/`。
+- 成员下拉菜单改为鼠标悬停展开（ComponentMouseOn 监听），点击不再展开；单测 state 321 / orders 303 / ui 198 全绿，已部署 `data/`。
+- 成员卡片细节修正：定位恢复图标、维护费恢复金币图标、兵牌显示 xx/yy 队、当前指令/位置行对齐、HP/行动力柱填充满高。单测 state 321 / orders 303 / ui 202 全绿。
+- 下拉菜单按钮换用自绘金色 V 形下拉图标 `legion_manager_dropdown.png`（tools/gen_assets.py 生成）。单测 state 321 / orders 303 / ui 202 全绿。
+- 军团状态紧贴名称右侧；成员更多操作新增「招募部队」按钮（选中对应角色并模拟点击原版 HUD button_recruitment 打开招募界面）。单测 state 321 / orders 303 / ui 208 全绿。
+- 更多操作新增「精英招募」菜单项（选中角色后模拟点击原版 HUD button_renown）。单测 state 321 / orders 303 / ui 214 全绿。
+- 修复更多操作悬停无反应：ComponentMouseOn 用 context.component 取实例 Id（context.string 仅模板 id）；更多菜单改为向上展开并与按钮右对齐。单测 ui 215 全绿。
+- 更多操作悬停增强：下拉图标改为自绘金色横向三点；MouseOn 加入位置矩形兜底识别并映射图标组件 Id。单测 ui 218 全绿。
+- 更多操作下拉图标改为金色上三角（配合菜单向上展开）。
+- 更多操作图标改为下折角竖直翻转的上折角；悬停兜底增加前缀快速过滤与关闭面板清空映射，降低非本模组悬停事件开销。单测 ui 218 / state 321 / orders 303 全绿。
+- 更多操作下拉回退为点击展开（移除 ComponentMouseOn 悬停监听与坐标兜底），保留向上右对齐菜单、招募部队/精英招募按钮与上折角图标。单测 ui 213 / state 321 / orders 303 全绿。
+- 精英招募实机排查（日志 `visible=nil`）：原版 `button_renown` 模板默认 `is_visible="false"`，由引擎按选中角色/是否可招精英动态显示；参照原版序章脚本改为从 `ui_root` 沿 `hud_center_docker→hud_center→button_renown` 查找、以 `Visible(true)` 判定可见、校验 `cuim:get_char_selected_cqi()` 选中后再点击，并 10×0.15s 轮询至按钮可见；超时未可见时不关闭面板并在状态栏提示「当前没有可招募的精英部队」，日志记录 attempt/path/selected/found/visible/state。单测 ui 219 / state 321 / orders 303 全绿，已打包部署 `data/`。
+- 精英招募二次排查：实测原版按钮在无可用 RoR 时仍显示，但脚本路径取到的 `button_renown` 始终 `visible=false`。新增全局调试日志开关 `LEGION_MANAGER_DEBUG_LOG`（入口脚本置 true，ui/orders 的 file_log 均读取该全局；ui 默认同步开启），并在 `button_renown` 不可见时一次性 dump `button_group_army` 子按钮（id/visible/raw/state）及 `hud_campaign` 下含 renown/mercenary 的组件树，用于定位真正可见的精英招募组件。单测 ui 219 / state 321 / orders 303 全绿，已打包部署 `data/`。
+- 指令层分层收口：基础指令统一为 `move`（移动到目标）与 `attack`（攻击目标，target.kind 区分 force/region）两种 Step；新增 `new_move_step` / `new_attack_step` 与 `execute_move_step` / `execute_attack_step`，`cm:move_to` / `cm:attack` / `cm:attack_region` 只允许在基础执行层调用；上层 `create_follow_task` / `create_defend_task` / `create_combat_task` 及驻守/攻占规划只组合基础步骤，不直接操作引擎。单测 orders 303 / state 321 / ui 219 全绿，已打包同步 `data/`。
+- 精英招募根因确认并修复：dump 显示旧 `button_renown` 为隐藏模板实例，真正可见的是 `button_group_army → mercenary_recruitment_button_container → button_mercenary_recruit_renown`（visible=true/raw=true/state=active）。`find_native_button` 对精英招募优先查找该动态按钮并回退旧按钮，且优先返回 `Visible(true)` 的实例；日志新增 `resolved=` 字段。单测 ui 219 全绿，已打包同步 `data/`。
+- 跟随主帅同步姿态：`get_force_info` 读取 `active_stance`，`sync_legion_follow_stance` 让副队镜像主帅姿态（强行军/扎营/拦路劫掠/伏击等，含回到默认姿态），先过 `can_activate_stance` 过滤；follow 任务移动前同步；新增常驻 `ForceAdoptsStance` 监听在主帅切换姿态时即时同步；`has_pending_follow_changes` 把姿态不一致也纳入 follow 任务触发条件。单测 orders 318 / state 322 / ui 219 全绿，已打包同步 `data/`。
+- 军团行展示主帅姿态：快照新增 `leader_stance`；军团行标题显示 `军团名[姿态]`，右侧状态改为 `|当前命令`（如 `第一军团[强行军]|跟随主帅`），新增常见姿态中英文短标签映射及未知 key 回退。单测 ui 220 / state 322 / orders 318 全绿，已打包同步 `data/`。
+- 远距靠近改为引擎路径规划：排查发现原 `approach` 虽走底层 `move`，但候选点只沿目标直线采点导致中途停住；现改为 `find_valid_spawn_location_for_character_from_position` 吸附目标合法落点后直接 `cm:move_to` 交给引擎路径规划（按 AP 停在路径尽头，下回合重算），仅在引擎目标被 `blocked` 时回退旧候选列表。单测 orders 318 / state 322 / ui 220 全绿，已打包同步 `data/`。
+- 副队移动改为引擎路径规划：新增 `build_engine_move_candidates`，跟随任务与作战扇形铺桩在环点本回合不可达时，直接把环点作为 `cm:move_to` 目标交给引擎按地形路径推进（走到 AP 尽头，下回合重算），不再沿副队↔主帅直线采最近可达点；仍有可达环点时保持原行为。单测 orders 317 / state 322 / ui 220 全绿，已打包同步 `data/`。
+- 面板可拖动：`legion_mg_panel` 模板增加 `moveable="Movable XP"` 与 `TopmostWhenDraggingCallback`；`ui.lua` 新增 `ComponentMoved` 监听记录拖动后 `panel_pos`，渲染优先使用并钳制在屏幕内，`reset_ui_components` 复位。单测 ui 226 / state 322 / orders 317 全绿，已打包同步 `data/`。
+- UI 细节：面板拖动位置在渲染/关闭时主动读取组件坐标确保关闭重开仍记住；军团行状态去掉 `|` 并固定与下方兵队数左对齐；`%d 队兵` 改为 `%d 队`。单测 ui 234 / state 322 / orders 317 全绿，已打包同步 `data/`。
+- 修复面板拖动后复位：`create_panel` 参照原版 help_panel 执行 `panel:SetMoveable(true)` 与 `root:Adopt(panel:Address())`，并保留渲染/关闭时主动 `Position()` 捕获与日志。单测 ui 234 全绿，已打包同步 `data/`。
+- 修复合击顺序：去掉 `stage_position` 里副队距目标 ≤5 格即视为到位的跳过条件，副队总是先扇形铺开一步，全部副队步骤结束后主帅才发起攻击。单测 orders 319 全绿，已打包同步 `data/`。
+- 移除面板拖动（相关模板属性、监听、位置记忆与 root Adopt 全部回退），恢复面板/菜单层级，修复更多操作下拉菜单被面板遮挡。单测 ui 222 / state 322 / orders 319 全绿，已打包同步 `data/`。
+- HP 横条填充颜色由 #EEA499 改为淡绿 #98C379。单测 ui 222 / state 322 / orders 319 全绿，已打包同步 `data/`。

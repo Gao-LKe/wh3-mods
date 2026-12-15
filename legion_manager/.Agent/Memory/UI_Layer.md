@@ -39,3 +39,38 @@
 ## 成员卡片扩展（2026-12-15）
 - 下行信息区：原「行动力」位置改为 `HP：xx%`（`force.hp_percent`，来自 `CcoCampaignMilitaryForce.AverageHealthPercentage/HealthPercent` 优先、`CcoCampaignUnit.HealthPercent` 平均回退）；行动力图标与文本右移到 HP 右侧。
 - 成员卡片「移出」按钮右侧新增 `▾` 更多操作下拉按钮（`open_member_more` → `build_member_more_menu`）；下拉列 items 预留扩展，当前显示占位「暂无可用操作」，后续成员扩展按钮直接往 items 表追加。
+
+## 性能缓存（2026-12-15）
+- 打开面板（点击/按 F）复用 `state.get_last_snapshot()`，不再每次打开全量扫描；`刷新` 按钮调用 `state.invalidate_force_cache()` 后重新 `reconcile()`。
+
+## 成员卡片布局 v2 & 快捷键（2026-12-15）
+- 成员卡片高度 112，按参考图分列：头像框 | 名称/人员 | HP/行动力/维护费（纵向三行） | 当前指令/所在位置 | 右侧 2x2 按钮（设帅 | 图标下拉 / 查看位置 | 移出）。
+- 下拉菜单按钮使用自绘金色上折角（原下折角竖直翻转）图标 `ui/skins/default/legion_manager_dropdown.png`（`tools/gen_assets.py` 生成，无文字；配合菜单向上展开）；`open_member_more` 打开纵向「更多操作」菜单列。
+- F 快捷键依赖游戏快捷键集存在 `script_F` 功能（仅 F2-F4 默认存在）；已为本机 `custom_keys/SSS.keys.xml` 与游戏 `data/text/default_keys.xml` 补充 `script_F` → F（campaign），UI 监听 `ShortcutPressed` 的 `script_f/f`。
+
+## 横向柱与按钮布局 v3（2026-12-15）
+- 成员卡片 2x2 按钮位置更新为：`设帅 | 查看位置` / `移出 | 指令(下拉图标)`。
+- HP 与行动力改为横向柱：左侧标签 HP/行动力，右侧 126x18 柱背景（`bar_bg`）+ 按百分比缩放的填充（`bar_fill_hp` 淡绿 #98C379、`bar_fill_ap` 蓝）+ 居中百分比文字（`bar_label`）；维护费文本置于其下。
+- F 快捷键仅绑定 campaign 模式且无修饰键（`script_F` → F campaign），战斗与 Shift+F 不监听；本机 SSS.keys.xml 与 default_keys.xml 均已按 campaign 模式配置。
+
+- 成员卡片「更多操作」下拉按钮改为**点击展开**（`open_member_more` 动作，携带 `char_cqi`）；菜单列为 `up=true, align_right=true`，在按钮上方右对齐展开。
+
+## 成员卡片细节修正（2026-12-15）
+- 查看位置恢复定位图标（icon_pin）；维护费恢复金币图标；兵牌显示改为 `xx/yy 队`（unit_count/unit_capacity）；当前指令与 HP 行对齐、所在位置与维护费行对齐；横向柱填充模板高度改为 16 与内区等高，消除底部空隙。
+
+## 军团状态与成员更多操作（2026-12-15）
+- 军团行状态文本按名称估算像素宽度紧贴名称右侧（`estimate_text_px`）。
+- 军团行名称展示 `军团名[主帅姿态]`（如 `第一军团[强行军]`），右侧状态显示当前命令（去掉原 `|` 和 `[...]`，并与下方 `xx 队` 标签左对齐）：快照新增 `leader_stance`（来自主帅 force 的 `stance`）；`stance_text` 将常见姿态 key（默认/强行军/扎营/固定营地/扎营劫掠/拦路劫掠/伏击/地道/引导/占星/集结/驻城/潜行）映射为中英文短标签，未知 key 取 `STANCE_TYPE_` 后缀。
+- 成员「更多操作」下拉列：
+  - 「招募部队」→ 选中角色后模拟点击原版 `button_recruitment`；
+  - 「精英招募」→ 选中角色后轮询原版 `button_renown`（Regiments of Renown）。
+- 原版排查结论：`hud_campaign.twui.xml` 中旧 `button_renown` 默认 `is_visible="false"`、`marked_for_deletion="true"`（运行时始终隐藏）；WH3 实际可见的精英招募按钮是 `button_group_army → mercenary_recruitment_button_container` 下动态生成的 `button_mercenary_recruit_renown`（dump 实测 visible=true/raw=true/state=active），即使没有可招募精英也显示。
+- `open_vanilla_recruit_for` 实现：`common.call_context_command("CcoCampaignCharacter", cqi, "Select(false)")` 选中角色；从 `ui_root` 按完整/短 HUD 路径查找（精英招募优先 `button_mercenary_recruit_renown`，回退旧 `button_renown`），并优先返回 `Visible(true)` 的实例；用 `cuim:get_char_selected_cqi()` 确认选中角色一致；10×0.15s 轮询至可点击后关闭本面板并 `SimulateLClick()`。超时未可见则保持面板打开并在状态栏提示「当前没有可招募的精英部队」/「未找到原版招募按钮」。
+- 诊断日志写入游戏根目录 `legion_manager_debug.log`：`[ui][recruit] char=... button=... attempt=.../10 path=... selected=... found=... visible=... state=... retry|click|failed`。
+- 全局调试日志开关：`LEGION_MANAGER_DEBUG_LOG`（入口脚本顶层默认 `true`），`ui.lua` / `orders.lua` 的 `file_log` 优先读取该全局值，未定义时回退各自 `DEBUG_LOG`（当前均为 `true`）；关闭时调试日志文件不再写入。
+- 当 `button_renown` 首次不可见时，一次性 dump `button_group_army` 子按钮与 `hud_campaign` 下含 `renown`/`mercenary` 的组件树（id / Visible(true) / Visible() / CurrentState），用于定位原版实际显示的精锐招募按钮实例。
+
+## 面板固定位置与浮层层级（2026-12-15）
+- 面板固定为默认居中偏右位置，不实现拖动：曾尝试 `moveable="Movable XP"`、`SetMoveable/Adopt`、`ComponentMoved` 记忆等方案，但拖动后会复位且 Adopt 到 root 会导致浮层菜单被面板遮挡，现已全部移除。
+- 面板仍挂 `hud_campaign`：面板优先级 120、子控件 121/122；浮层菜单 145/146、弹窗 155/156，保证成员「更多操作」下拉列与菜单始终在面板之上。
+- 军团行：状态去掉 `|` 前缀，固定放在 `info_x + 140` 与下方 `xx 队` 标签左对齐；`lbl_units` 中英文标签为 `%d 队` / `%d Units`。

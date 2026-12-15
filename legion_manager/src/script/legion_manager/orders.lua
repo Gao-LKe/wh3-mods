@@ -37,6 +37,8 @@ local TIMEOUT_PREFIX = "legion_manager_orders_timeout_"
 local POST_BATTLE_LISTENER = "legion_manager_orders_post_battle"
 local POST_BATTLE_CB_NAME = "legion_manager_orders_post_battle_cb"
 local LEADER_MOVE_LISTENER = "legion_manager_orders_leader_move"
+local LEADER_STANCE_LISTENER = "legion_manager_orders_leader_stance"
+local STANCE_DEFAULT = "MILITARY_FORCE_ACTIVE_STANCE_TYPE_DEFAULT"
 
 local GUARD_DEFS = {
   {
@@ -75,6 +77,10 @@ local NEARBY_PROVINCE_HOPS = 1
 local PERSISTENT_DIRECTIVE_MODES = { garrison = true, conquer = true }
 local ONE_SHOT_DIRECTIVE_MODES = { attack = true }
 
+-- 基础指令类型：上层指令（跟随/驻守/攻占/合击等）只能通过这两种底层步骤操纵军队
+local STEP_KIND_MOVE = "move"
+local STEP_KIND_ATTACK = "attack"
+
 -- 驻守自动分估算：兵种阶位权重 / 兵种经验加成 / 领主与英雄等级分 / 避战阈值
 local AUTO_SCORE_AVOID_RATIO = 0.65
 local UNIT_TIER_WEIGHTS = { 1.0, 1.5, 2.2, 3.2, 4.5 }
@@ -99,8 +105,16 @@ local ESCORT_FAN_ORDER = { 2, 3, 4, 5, 6, 7, 1 }
 
 -- ---------------- 基础工具 ----------------
 
+local function debug_enabled()
+  local g = rawget(_G, "LEGION_MANAGER_DEBUG_LOG")
+  if g ~= nil then
+    return g == true
+  end
+  return DEBUG_LOG == true
+end
+
 local function file_log(msg)
-  if DEBUG_LOG ~= true then
+  if not debug_enabled() then
     return
   end
   local io_lib = env.io
@@ -413,6 +427,20 @@ end
 
 -- ---------------- 军队/目标实时读取 ----------------
 
+local function get_force_stance(mf, gen)
+  local stance = safe_call(mf, "active_stance")
+  if type(stance) ~= "string" or stance == "" then
+    stance = safe_call(gen, "active_stance")
+  end
+  if type(stance) ~= "string" or stance == "" then
+    stance = safe_call(gen, "stance")
+  end
+  if type(stance) ~= "string" or stance == "" then
+    return STANCE_DEFAULT
+  end
+  return stance
+end
+
 local function get_force_info(mf_cqi)
   local mf_id = to_int(mf_cqi)
   local cm = env.cm
@@ -453,6 +481,7 @@ local function get_force_info(mf_cqi)
     pos_y = py or 0,
     ap = tonumber(safe_call(gen, "action_points_remaining_percent")) or 0,
     strength = tonumber(safe_call(mf, "strength")) or 0,
+    stance = get_force_stance(mf, gen),
   }
 end
 
@@ -978,6 +1007,42 @@ local function build_reachable_move_candidates(info, tx, ty, ref_x, ref_y, ring_
   return out
 end
 
+-- 上层移动目标候选（结合引擎路径规划）：
+-- 若本回合有可达环点，保持原有环点优先 + 最近可达点兜底；
+-- 若环点本回合全部不可达（目标较远），优先返回环点本身作为引擎 move_to 目标，
+-- 让引擎按真实地形路径推进并停在行动力尽头（下回合由上层任务重新计算），
+-- 最后再附上旧的最近可达点作为引擎拒绝目标时的兜底。
+local function build_engine_move_candidates(info, tx, ty, ref_x, ref_y, ring_radius, slot_idx, occupied, max_ring_cands)
+  if ring_radius == nil or ring_radius <= 0 then
+    return build_reachable_move_candidates(info, tx, ty, ref_x, ref_y, ring_radius, slot_idx, occupied, max_ring_cands)
+  end
+  local ring = build_ring_candidates(tx, ty, ref_x, ref_y, ring_radius, slot_idx, occupied, max_ring_cands or MAX_SPOT_TRIES)
+  local reachable_ring = filter_char_reachable(info, ring)
+  local old = build_reachable_move_candidates(info, tx, ty, ref_x, ref_y, ring_radius, slot_idx, occupied, max_ring_cands)
+  if #reachable_ring > 0 then
+    return old
+  end
+  local out = {}
+  local seen = {}
+  local function append(pt)
+    if pt == nil then
+      return
+    end
+    local k = pt.key or (tostring(pt.x) .. ":" .. tostring(pt.y))
+    if not seen[k] then
+      seen[k] = true
+      out[#out + 1] = { x = pt.x, y = pt.y, key = k }
+    end
+  end
+  for i = 1, #ring do
+    append(ring[i])
+  end
+  for i = 1, #old do
+    append(old[i])
+  end
+  return out
+end
+
 -- ---------------- 两级调度器：底层 Step Runner + 顶层 Task Queue ----------------
 
 local dispatch_next
@@ -992,6 +1057,43 @@ local function new_step(attrs)
   attrs._finished = false
   attrs._moved = false
   return attrs
+end
+
+-- ---------------- 基础指令层（原子指令）：移动到目标 / 攻击目标 ----------------
+-- 上层指令只负责决策"谁、去哪里/打谁、下一步怎么选"（Task 状态机），
+-- 具体调用 cm:move_to / cm:attack / cm:attack_region 全部收口在这里。
+
+local function new_move_step(mf_cqi, tx, ty, extras)
+  local attrs = {
+    kind = STEP_KIND_MOVE,
+    mf_cqi = mf_cqi,
+    tx = tx,
+    ty = ty,
+  }
+  if type(extras) == "table" then
+    for k, v in pairs(extras) do
+      if k ~= "kind" and k ~= "mf_cqi" and k ~= "tx" and k ~= "ty" then
+        attrs[k] = v
+      end
+    end
+  end
+  return new_step(attrs)
+end
+
+local function new_attack_step(mf_cqi, target, extras)
+  local attrs = {
+    kind = STEP_KIND_ATTACK,
+    mf_cqi = mf_cqi,
+    target = target,
+  }
+  if type(extras) == "table" then
+    for k, v in pairs(extras) do
+      if k ~= "kind" and k ~= "mf_cqi" and k ~= "target" then
+        attrs[k] = v
+      end
+    end
+  end
+  return new_step(attrs)
 end
 
 local function cleanup_step(step)
@@ -1177,7 +1279,7 @@ finish_step = function(step, reason)
     log("step finished kind=" .. tostring(step.kind) .. " mf=" .. tostring(step.mf_cqi)
       .. " reason=" .. tostring(reason))
   end
-  if step.mf_cqi ~= nil and (step.kind == "move" or step.kind == "attack_force" or step.kind == "attack_region") then
+  if step.mf_cqi ~= nil and (step.kind == STEP_KIND_MOVE or step.kind == STEP_KIND_ATTACK) then
     if reason == "halt" or reason == "timeout" then
       clear_scripted_guard(step.mf_cqi, 600)
     else
@@ -1329,6 +1431,78 @@ local function clear_legion_directive_if_needed(legion_id)
   end
 end
 
+local function execute_move_step(step, actor)
+  if dist_sq(actor.pos_x, actor.pos_y, step.tx, step.ty) <= SAME_POS_EPS then
+    finish_step(step, "skipped")
+    return
+  end
+  local cm = env.cm
+  if cm == nil then
+    finish_step(step, "error")
+    return
+  end
+  log("issue move mf=" .. tostring(step.mf_cqi) .. " from=" .. tostring(actor.pos_x) .. "," .. tostring(actor.pos_y)
+    .. " to=" .. tostring(step.tx) .. "," .. tostring(step.ty) .. " ap=" .. tostring(actor.ap))
+  scripted_move_guard[step.mf_cqi] = true
+  pcall(function()
+    cm:enable_movement_for_character(actor.char_str)
+  end)
+  local ok, err = pcall(function()
+    cm:move_to(actor.char_str, step.tx, step.ty)
+  end)
+  if not ok then
+    log("move_to failed: " .. tostring(err))
+    finish_step(step, "error")
+    return
+  end
+  wait_for_halt(step)
+end
+
+local function execute_attack_step(step, actor)
+  local inspected = inspect_target(step.target)
+  if not inspected.ok then
+    if inspected.clear and step.clear_legion_id ~= nil then
+      clear_legion_directive_if_needed(step.clear_legion_id)
+    end
+    notify_status("orders_target_" .. tostring(inspected.reason))
+    finish_step(step, inspected.reason or "invalid")
+    return
+  end
+  local target = step.target
+  if target == nil or (target.kind ~= "force" and target.kind ~= "region") then
+    log("attack invalid target kind mf=" .. tostring(step.mf_cqi))
+    finish_step(step, "invalid")
+    return
+  end
+  local cm = env.cm
+  if cm == nil then
+    finish_step(step, "error")
+    return
+  end
+  log("issue attack mf=" .. tostring(step.mf_cqi) .. " kind=" .. tostring(target.kind)
+    .. " target=" .. tostring(target.id))
+  scripted_move_guard[step.mf_cqi] = true
+  pcall(function()
+    cm:enable_movement_for_character(actor.char_str)
+  end)
+  local ok, err
+  if target.kind == "force" then
+    ok, err = pcall(function()
+      cm:attack(actor.char_str, inspected.char_str, false, false)
+    end)
+  else
+    ok, err = pcall(function()
+      cm:attack_region(actor.char_str, target.id, false)
+    end)
+  end
+  if not ok then
+    log("attack failed: " .. tostring(err))
+    finish_step(step, "error")
+    return
+  end
+  wait_for_halt(step)
+end
+
 local function run_step(step)
   local actor, reason = get_actor_info(step.mf_cqi)
   if actor == nil then
@@ -1340,82 +1514,13 @@ local function run_step(step)
   step.start_x = actor.pos_x
   step.start_y = actor.pos_y
   step.start_ap = actor.ap
-  local cm = env.cm
 
-  if step.kind == "move" then
-    if dist_sq(actor.pos_x, actor.pos_y, step.tx, step.ty) <= SAME_POS_EPS then
-      finish_step(step, "skipped")
-      return
-    end
-    log("issue move mf=" .. tostring(step.mf_cqi) .. " from=" .. tostring(actor.pos_x) .. "," .. tostring(actor.pos_y)
-      .. " to=" .. tostring(step.tx) .. "," .. tostring(step.ty) .. " ap=" .. tostring(actor.ap))
-    scripted_move_guard[step.mf_cqi] = true
-    pcall(function()
-      cm:enable_movement_for_character(actor.char_str)
-    end)
-    local ok, err = pcall(function()
-      cm:move_to(actor.char_str, step.tx, step.ty)
-    end)
-    if not ok then
-      log("move_to failed: " .. tostring(err))
-      finish_step(step, "error")
-      return
-    end
-    wait_for_halt(step)
+  if step.kind == STEP_KIND_MOVE then
+    execute_move_step(step, actor)
     return
   end
-
-  if step.kind == "attack_force" then
-    local inspected = inspect_force_target(step.target)
-    if not inspected.ok then
-      if inspected.clear and step.clear_legion_id ~= nil then
-        clear_legion_directive_if_needed(step.clear_legion_id)
-      end
-      notify_status("orders_target_" .. tostring(inspected.reason))
-      finish_step(step, inspected.reason or "invalid")
-      return
-    end
-    log("issue attack_force mf=" .. tostring(step.mf_cqi) .. " target=" .. tostring(step.target and step.target.id))
-    scripted_move_guard[step.mf_cqi] = true
-    pcall(function()
-      cm:enable_movement_for_character(actor.char_str)
-    end)
-    local ok, err = pcall(function()
-      cm:attack(actor.char_str, inspected.char_str, false, false)
-    end)
-    if not ok then
-      log("attack failed: " .. tostring(err))
-      finish_step(step, "error")
-      return
-    end
-    wait_for_halt(step)
-    return
-  end
-
-  if step.kind == "attack_region" then
-    local inspected = inspect_region_target(step.target)
-    if not inspected.ok then
-      if inspected.clear and step.clear_legion_id ~= nil then
-        clear_legion_directive_if_needed(step.clear_legion_id)
-      end
-      notify_status("orders_target_" .. tostring(inspected.reason))
-      finish_step(step, inspected.reason or "invalid")
-      return
-    end
-    log("issue attack_region mf=" .. tostring(step.mf_cqi) .. " region=" .. tostring(step.target and step.target.id))
-    scripted_move_guard[step.mf_cqi] = true
-    pcall(function()
-      cm:enable_movement_for_character(actor.char_str)
-    end)
-    local ok, err = pcall(function()
-      cm:attack_region(actor.char_str, step.target.id, false)
-    end)
-    if not ok then
-      log("attack_region failed: " .. tostring(err))
-      finish_step(step, "error")
-      return
-    end
-    wait_for_halt(step)
+  if step.kind == STEP_KIND_ATTACK then
+    execute_attack_step(step, actor)
     return
   end
 
@@ -1537,7 +1642,89 @@ function M.cancel_legion(legion_id)
   return cancelled
 end
 
--- ---------------- 军团 Task 状态机工厂 ----------------
+-- ---------------- 跟随姿态同步（上层辅助：副队镜像主帅姿态） ----------------
+
+local function can_activate_stance_for(info, stance)
+  if stance == STANCE_DEFAULT then
+    return true
+  end
+  if info == nil or info.mf == nil then
+    return false
+  end
+  local ok, res = pcall(function()
+    return info.mf:can_activate_stance(stance)
+  end)
+  if not ok or res == nil then
+    -- API 不可用时不拦截，仍尝试强制切换姿态
+    return true
+  end
+  return res == true
+end
+
+local function apply_force_stance(info, stance, reason)
+  if info == nil or type(stance) ~= "string" or stance == "" then
+    return false
+  end
+  if info.stance == stance then
+    return false
+  end
+  if not can_activate_stance_for(info, stance) then
+    trace("stance skip mf=" .. tostring(info.mf_cqi) .. " cur=" .. tostring(info.stance)
+      .. " want=" .. tostring(stance) .. " reason=" .. tostring(reason) .. " can_activate=false")
+    return false
+  end
+  local cm = env.cm
+  local char_str = char_str_of(info.char_cqi)
+  if cm == nil or char_str == nil then
+    return false
+  end
+  local ok, err = pcall(function()
+    cm:force_character_force_into_stance(char_str, stance)
+  end)
+  if not ok then
+    log("force stance failed mf=" .. tostring(info.mf_cqi) .. " stance=" .. tostring(stance)
+      .. ": " .. tostring(err))
+    return false
+  end
+  info.stance = stance
+  trace("stance force mf=" .. tostring(info.mf_cqi) .. " reason=" .. tostring(reason)
+    .. " stance=" .. tostring(stance))
+  return true
+end
+
+-- 让军团内副队镜像主帅当前姿态（强行军/扎营/劫掠/伏击等；默认姿态也会同步回去）
+-- synced 用于单次跟随任务内去重：同一目标姿态只尝试一次
+local function sync_legion_follow_stance(legion, leader, synced, reason)
+  if legion == nil or leader == nil then
+    return 0
+  end
+  local target = leader.stance
+  if type(target) ~= "string" or target == "" then
+    return 0
+  end
+  local members = collect_legion_members(legion)
+  local changed = 0
+  for i = 1, #members do
+    local m = members[i]
+    if m.mf_cqi ~= leader.mf_cqi and not is_manual_controlled(m.mf_cqi) then
+      local already_tried = synced ~= nil and synced[m.mf_cqi] == target
+      if not already_tried then
+        if synced ~= nil then
+          synced[m.mf_cqi] = target
+        end
+        if m.stance ~= target then
+          if apply_force_stance(m, target, reason) then
+            changed = changed + 1
+          end
+        end
+      end
+    end
+  end
+  return changed
+end
+
+-- ---------------- 上层指令层：Task 状态机工厂（跟随 / 回防 / 合击等） ----------------
+-- 阶段：上层指令只产出 new_move_step / new_attack_step 基础指令步骤，不直接操作引擎。
 
 -- 任务 1：副队向主帅周围 R=2 扇形靠拢（3 格内不重复移动；blocked 自动尝试备选侧翼点）
 local function create_follow_task(legion_id)
@@ -1549,6 +1736,7 @@ local function create_follow_task(legion_id)
     active_mf = nil,
     active_cands = nil,
     cand_idx = 0,
+    stance_synced = {},
   }
 
   function task:on_step_done(step, reason)
@@ -1571,6 +1759,8 @@ local function create_follow_task(legion_id)
     if leader == nil then
       return nil
     end
+    -- 副队镜像主帅姿态（强行军/扎营/劫掠等），在移动前同步
+    sync_legion_follow_stance(legion, leader, self.stance_synced, "follow")
 
     if self.active_mf ~= nil and is_manual_controlled(self.active_mf) then
       self.done_mf[self.active_mf] = true
@@ -1585,13 +1775,7 @@ local function create_follow_task(legion_id)
       if actor ~= nil and dist_sq(actor.pos_x, actor.pos_y, leader.pos_x, leader.pos_y) > FOLLOW_STOP_SQ then
         self.cand_idx = self.cand_idx + 1
         local pt = self.active_cands[self.cand_idx]
-        return new_step({
-          kind = "move",
-          mf_cqi = self.active_mf,
-          tx = pt.x,
-          ty = pt.y,
-          legion_id = self.legion_id,
-        })
+        return new_move_step(self.active_mf, pt.x, pt.y, { legion_id = self.legion_id })
       end
       self.done_mf[self.active_mf] = true
       self.active_mf = nil
@@ -1609,7 +1793,7 @@ local function create_follow_task(legion_id)
         if not self.done_mf[m.mf_cqi] then
           if m.ap > 0 and not is_manual_controlled(m.mf_cqi)
             and dist_sq(m.pos_x, m.pos_y, leader.pos_x, leader.pos_y) > FOLLOW_STOP_SQ then
-            local cands = build_reachable_move_candidates(
+            local cands = build_engine_move_candidates(
               m,
               leader.pos_x, leader.pos_y,
               m.pos_x, m.pos_y,
@@ -1620,13 +1804,7 @@ local function create_follow_task(legion_id)
               self.active_cands = cands
               self.cand_idx = 1
               occupied[cands[1].key] = true
-              return new_step({
-                kind = "move",
-                mf_cqi = m.mf_cqi,
-                tx = cands[1].x,
-                ty = cands[1].y,
-                legion_id = self.legion_id,
-              })
+              return new_move_step(m.mf_cqi, cands[1].x, cands[1].y, { legion_id = self.legion_id })
             end
           end
           self.done_mf[m.mf_cqi] = true
@@ -1660,6 +1838,36 @@ local function has_pending_follow_moves(legion_id)
   return false
 end
 
+local function has_pending_follow_stance(legion)
+  if legion == nil or legion.leader_mf_cqi == nil then
+    return false
+  end
+  local leader = get_force_info(legion.leader_mf_cqi)
+  if leader == nil then
+    return false
+  end
+  local target = leader.stance
+  if type(target) ~= "string" or target == "" then
+    return false
+  end
+  local members = collect_legion_members(legion)
+  for i = 1, #members do
+    local m = members[i]
+    if m.mf_cqi ~= leader.mf_cqi and not is_manual_controlled(m.mf_cqi) and m.stance ~= target then
+      return true
+    end
+  end
+  return false
+end
+
+local function has_pending_follow_changes(legion_id)
+  if has_pending_follow_moves(legion_id) then
+    return true
+  end
+  local legion = state ~= nil and state.get_legion(legion_id) or nil
+  return has_pending_follow_stance(legion)
+end
+
 -- 任务 2：回防目标省会（主帅移向城池坐标，副队围绕主帅最新坐标扇形跟进）
 local function create_defend_task(legion_id, dest_x, dest_y)
   local task = {
@@ -1690,13 +1898,7 @@ local function create_defend_task(legion_id, dest_x, dest_y)
         local cands = build_reachable_move_candidates(leader, dest_x, dest_y, nil, nil, 0, 0, nil, 1)
         local dest = cands[1]
         if dest ~= nil then
-          return new_step({
-            kind = "move",
-            mf_cqi = leader.mf_cqi,
-            tx = dest.x,
-            ty = dest.y,
-            legion_id = self.legion_id,
-          })
+          return new_move_step(leader.mf_cqi, dest.x, dest.y, { legion_id = self.legion_id })
         end
       end
     end
@@ -1746,6 +1948,23 @@ local function can_reach_target(leader, target)
   return false
 end
 
+local function resolve_approach_goal(leader, tx, ty)
+  if tx == nil or ty == nil then
+    return tx, ty
+  end
+  local cm = env.cm
+  local faction_key = leader ~= nil and leader.faction_key or get_player_key()
+  if cm ~= nil and type(faction_key) == "string" and faction_key ~= "" then
+    local ok, vx, vy = pcall(function()
+      return cm:find_valid_spawn_location_for_character_from_position(faction_key, tx, ty, true)
+    end)
+    if ok and type(vx) == "number" and type(vy) == "number" and vx > 0 and vy > 0 then
+      return vx, vy
+    end
+  end
+  return tx, ty
+end
+
 local function create_combat_task(legion_id, target, opts)
   opts = type(opts) == "table" and opts or {}
   local task = {
@@ -1769,6 +1988,8 @@ local function create_combat_task(legion_id, target, opts)
     approach_leader_moved = false,
     approach_cands = nil,
     approach_idx = 0,
+    approach_direct_issued = false,
+    approach_fallback = false,
     active_kind = nil,
     attack_dispatched = false,
   }
@@ -1803,6 +2024,14 @@ local function create_combat_task(legion_id, target, opts)
   function task:on_step_done(step, reason)
     if self.phase == "approach" then
       if self.active_kind == "approach_leader" then
+        if not self.approach_fallback and reason == "blocked" then
+          trace("approach engine path blocked; fallback to reachable candidates legion=" .. tostring(self.legion_id))
+          self.approach_fallback = true
+          self.approach_cands = nil
+          self.approach_idx = 0
+          self.active_kind = nil
+          return
+        end
         if reason == "blocked" and self.approach_cands ~= nil and self.approach_idx < #self.approach_cands then
           trace("approach leader move blocked; try next candidate idx=" .. tostring(self.approach_idx + 1))
           return
@@ -1843,6 +2072,8 @@ local function create_combat_task(legion_id, target, opts)
         self.approach_leader_moved = false
         self.approach_cands = nil
         self.approach_idx = 0
+        self.approach_direct_issued = false
+        self.approach_fallback = false
         self.follow_sub = nil
         self.active_kind = nil
         self.positioned = {}
@@ -1899,10 +2130,7 @@ local function create_combat_task(legion_id, target, opts)
         self.phase = "stage_engage"
         self.tried_attackers[leader.mf_cqi] = true
         self.attack_dispatched = true
-        return new_step({
-          kind = self.target.kind == "region" and "attack_region" or "attack_force",
-          mf_cqi = leader.mf_cqi,
-          target = self.target,
+        return new_attack_step(leader.mf_cqi, self.target, {
           legion_id = self.legion_id,
           clear_legion_id = self.clear_legion_id,
         })
@@ -1916,6 +2144,8 @@ local function create_combat_task(legion_id, target, opts)
           self.approach_leader_moved = false
           self.approach_cands = nil
           self.approach_idx = 0
+          self.approach_direct_issued = false
+          self.approach_fallback = false
           self.follow_sub = nil
           trace("init target unreachable -> approach legion=" .. tostring(self.legion_id)
             .. " leader=" .. tostring(leader.mf_cqi) .. " total=" .. tostring(total))
@@ -1941,10 +2171,7 @@ local function create_combat_task(legion_id, target, opts)
         self.attack_dispatched = true
         trace("direct attack legion=" .. tostring(self.legion_id) .. " kind=" .. tostring(self.target.kind)
           .. " id=" .. tostring(self.target.id) .. " mf=" .. tostring(leader.mf_cqi))
-        return new_step({
-          kind = self.target.kind == "region" and "attack_region" or "attack_force",
-          mf_cqi = leader.mf_cqi,
-          target = self.target,
+        return new_attack_step(leader.mf_cqi, self.target, {
           legion_id = self.legion_id,
           clear_legion_id = self.clear_legion_id,
         })
@@ -1954,31 +2181,37 @@ local function create_combat_task(legion_id, target, opts)
       if self.phase == "approach" then
         if not self.approach_leader_moved then
           if leader.ap > 0 then
-            if self.approach_cands == nil then
-              self.approach_cands = build_reachable_move_candidates(
-                leader, tx, ty, leader.pos_x, leader.pos_y,
-                SUPPORT_RING_RADIUS, 0, nil, MAX_SPOT_TRIES + 1
-              )
-              self.approach_idx = 1
+            if not self.approach_fallback then
+              if not self.approach_direct_issued then
+                self.approach_direct_issued = true
+                local gx, gy = resolve_approach_goal(leader, tx, ty)
+                self.active_kind = "approach_leader"
+                trace("approach engine path leader mf=" .. tostring(leader.mf_cqi)
+                  .. " goal=" .. tostring(gx) .. "," .. tostring(gy)
+                  .. " target=" .. tostring(tx) .. "," .. tostring(ty))
+                return new_move_step(leader.mf_cqi, gx, gy, { legion_id = self.legion_id })
+              end
             else
-              self.approach_idx = self.approach_idx + 1
+              if self.approach_cands == nil then
+                self.approach_cands = build_reachable_move_candidates(
+                  leader, tx, ty, leader.pos_x, leader.pos_y,
+                  SUPPORT_RING_RADIUS, 0, nil, MAX_SPOT_TRIES + 1
+                )
+                self.approach_idx = 1
+              else
+                self.approach_idx = self.approach_idx + 1
+              end
+              local dest = self.approach_cands[self.approach_idx]
+              if dest ~= nil then
+                self.active_kind = "approach_leader"
+                trace("approach fallback move leader mf=" .. tostring(leader.mf_cqi)
+                  .. " to=" .. tostring(dest.x) .. "," .. tostring(dest.y)
+                  .. " target=" .. tostring(tx) .. "," .. tostring(ty)
+                  .. " idx=" .. tostring(self.approach_idx))
+                return new_move_step(leader.mf_cqi, dest.x, dest.y, { legion_id = self.legion_id })
+              end
+              trace("approach leader candidates exhausted legion=" .. tostring(self.legion_id))
             end
-            local dest = self.approach_cands[self.approach_idx]
-            if dest ~= nil then
-              self.active_kind = "approach_leader"
-              trace("approach move leader mf=" .. tostring(leader.mf_cqi)
-                .. " to=" .. tostring(dest.x) .. "," .. tostring(dest.y)
-                .. " target=" .. tostring(tx) .. "," .. tostring(ty)
-                .. " idx=" .. tostring(self.approach_idx))
-              return new_step({
-                kind = "move",
-                mf_cqi = leader.mf_cqi,
-                tx = dest.x,
-                ty = dest.y,
-                legion_id = self.legion_id,
-              })
-            end
-            trace("approach leader candidates exhausted legion=" .. tostring(self.legion_id))
           end
           self.active_kind = nil
           self.approach_leader_moved = true
@@ -2005,18 +2238,11 @@ local function create_combat_task(legion_id, target, opts)
             self.active_cands = nil
             self.cand_idx = 0
           end
-          if self.active_mf ~= nil and self.active_cands ~= nil and self.cand_idx < #self.active_cands then
-            local actor = get_actor_info(self.active_mf)
-            if actor ~= nil and dist_sq(actor.pos_x, actor.pos_y, tx, ty) > ENGAGE_RADIUS_SQ then
+          if self.active_mf ~= nil and self.active_cands ~= nil then
+            if self.cand_idx < #self.active_cands then
               self.cand_idx = self.cand_idx + 1
               local pt = self.active_cands[self.cand_idx]
-              return new_step({
-                kind = "move",
-                mf_cqi = self.active_mf,
-                tx = pt.x,
-                ty = pt.y,
-                legion_id = self.legion_id,
-              })
+              return new_move_step(self.active_mf, pt.x, pt.y, { legion_id = self.legion_id })
             end
             self.positioned[self.active_mf] = true
             self.active_mf = nil
@@ -2031,9 +2257,8 @@ local function create_combat_task(legion_id, target, opts)
             if m.mf_cqi ~= legion.leader_mf_cqi then
               escort_slot = escort_slot + 1
               if not self.positioned[m.mf_cqi] then
-                if m.ap > 0 and not is_manual_controlled(m.mf_cqi)
-                  and dist_sq(m.pos_x, m.pos_y, tx, ty) > ENGAGE_RADIUS_SQ then
-                  local cands = build_reachable_move_candidates(
+                if m.ap > 0 and not is_manual_controlled(m.mf_cqi) then
+                  local cands = build_engine_move_candidates(
                     m, tx, ty,
                     leader.pos_x, leader.pos_y,
                     SUPPORT_RING_RADIUS, escort_slot, occupied, 5
@@ -2046,13 +2271,7 @@ local function create_combat_task(legion_id, target, opts)
                     trace("fan stage escort mf=" .. tostring(m.mf_cqi)
                       .. " to=" .. tostring(cands[1].x) .. "," .. tostring(cands[1].y)
                       .. " slot=" .. tostring(escort_slot) .. " cands=" .. tostring(#cands))
-                    return new_step({
-                      kind = "move",
-                      mf_cqi = m.mf_cqi,
-                      tx = cands[1].x,
-                      ty = cands[1].y,
-                      legion_id = self.legion_id,
-                    })
+                    return new_move_step(m.mf_cqi, cands[1].x, cands[1].y, { legion_id = self.legion_id })
                   end
                 end
                 self.positioned[m.mf_cqi] = true
@@ -2097,10 +2316,7 @@ local function create_combat_task(legion_id, target, opts)
           self.attack_dispatched = true
           trace("stage_engage leader final attack legion=" .. tostring(self.legion_id) .. " mf=" .. tostring(leader.mf_cqi)
             .. " kind=" .. tostring(self.target.kind) .. " id=" .. tostring(self.target.id))
-          return new_step({
-            kind = self.target.kind == "region" and "attack_region" or "attack_force",
-            mf_cqi = leader.mf_cqi,
-            target = self.target,
+          return new_attack_step(leader.mf_cqi, self.target, {
             legion_id = self.legion_id,
             clear_legion_id = self.clear_legion_id,
           })
@@ -2134,7 +2350,7 @@ function M.rally_then_attack(legion_id, target, opts)
   return true, "ok_rally"
 end
 
--- ---------------- 驻守 / 攻占行省索敌辅助 ----------------
+-- ---------------- 上层指令层：驻守 / 攻占行省规划（组合基础 Task） ----------------
 
 local function find_province_enemy(province_key, lx, ly)
   local player_key = get_player_key()
@@ -2289,7 +2505,7 @@ local function plan_garrison_task(legion_id, province_key)
   end
 
   if leader.province_key == province_key then
-    if has_pending_follow_moves(legion_id) then
+    if has_pending_follow_changes(legion_id) then
       return create_follow_task(legion_id), "ok_garrison_regroup"
     end
     notify_status("orders_standby")
@@ -2319,7 +2535,7 @@ local function plan_conquer_task(legion_id, province_key)
     log("conquer legion=" .. tostring(legion_id) .. " prov=" .. tostring(province_key) .. " no enemy region; done")
     clear_legion_directive_if_needed(legion_id)
     notify_status("orders_conquer_done")
-    if has_pending_follow_moves(legion_id) then
+    if has_pending_follow_changes(legion_id) then
       return create_follow_task(legion_id), "ok_conquer_done_regroup"
     end
     return nil, "ok_conquer_done"
@@ -2345,7 +2561,7 @@ function M.order_follow_legion(legion_id)
   if not ok then
     return false, "err_set_directive"
   end
-  if has_pending_follow_moves(id) then
+  if has_pending_follow_changes(id) then
     submit_task(create_follow_task(id))
     start_scheduler()
   end
@@ -2467,6 +2683,9 @@ function M.on_post_battle()
   if legion_id == nil then
     return false
   end
+  if type(state.invalidate_force_cache) == "function" then
+    pcall(state.invalidate_force_cache)
+  end
   if type(state.reconcile) == "function" then
     pcall(state.reconcile)
   end
@@ -2491,7 +2710,7 @@ function M.on_post_battle()
   end
 
   -- 战后统一收队：让本回合仍有 AP 的副队向主帅新位置扇形靠拢
-  if has_pending_follow_moves(legion_id) then
+  if has_pending_follow_changes(legion_id) then
     submit_task(create_follow_task(legion_id))
     start_scheduler()
   end
@@ -2569,8 +2788,8 @@ function M.on_player_turn_start()
         trace("turn_start clear attack legion=" .. tostring(legion.id) .. " reason=" .. clear_reason)
       end
     else
-      -- 默认态（none）：副队每回合自动跟随靠拢主帅
-      if has_pending_follow_moves(legion.id) then
+      -- 默认态（none）：副队每回合自动跟随靠拢主帅并同步姿态
+      if has_pending_follow_changes(legion.id) then
         submit_task(create_follow_task(legion.id))
         actions = actions + 1
       end
@@ -2943,7 +3162,7 @@ local function on_leader_finished_moving(context)
     trace("manual character mf=" .. tostring(mf_cqi) .. " marked skip this turn legion=" .. tostring(legion.id))
     if not has_non_follow and (current_kind == "follow" or #queued_kinds > 0) then
       cancel_follow_tasks_for_legion(legion.id)
-      if has_pending_follow_moves(legion.id) then
+      if has_pending_follow_changes(legion.id) then
         submit_task(create_follow_task(legion.id))
         start_scheduler()
       end
@@ -2958,13 +3177,82 @@ local function on_leader_finished_moving(context)
   elseif current_kind == "follow" or #queued_kinds > 0 then
     cancel_follow_tasks_for_legion(legion.id)
   end
-  if not has_pending_follow_moves(legion.id) then
+  if not has_pending_follow_changes(legion.id) then
     trace("leader move event no escort follow needed legion=" .. tostring(legion.id))
     return
   end
   trace("leader move event -> escort follow legion=" .. tostring(legion.id) .. " leader_mf=" .. tostring(mf_cqi))
   submit_task(create_follow_task(legion.id))
   start_scheduler()
+end
+
+local function on_leader_adopts_stance(context)
+  if state == nil or context == nil then
+    return
+  end
+  local ok_mf, mf = pcall(function()
+    return context:military_force()
+  end)
+  if not ok_mf or mf == nil then
+    return
+  end
+  local mf_cqi = to_int(safe_call(mf, "command_queue_index"))
+  if mf_cqi == nil then
+    return
+  end
+  if scripted_move_guard[mf_cqi] then
+    return
+  end
+  local ok_id, lid = pcall(function()
+    return state.get_legion_by_mf(mf_cqi)
+  end)
+  if not ok_id or lid == nil then
+    return
+  end
+  local ok_leg, legion = pcall(function()
+    return state.get_legion(lid)
+  end)
+  if not ok_leg or legion == nil or legion.leader_mf_cqi ~= mf_cqi then
+    return
+  end
+  local directive = legion.directive or { mode = "none" }
+  if directive.mode ~= "none" then
+    trace("stance event ignore non-follow legion=" .. tostring(lid) .. " mode=" .. tostring(directive.mode))
+    return
+  end
+  local info = get_force_info(mf_cqi)
+  if info == nil then
+    return
+  end
+  local changed = sync_legion_follow_stance(legion, info, nil, "leader_event")
+  trace("stance leader event legion=" .. tostring(lid) .. " stance=" .. tostring(info.stance)
+    .. " changed=" .. tostring(changed))
+end
+
+local function arm_stance_listener()
+  local core = env.core
+  if core == nil or type(core.add_listener) ~= "function" then
+    return
+  end
+  pcall(function()
+    core:remove_listener(LEADER_STANCE_LISTENER)
+  end)
+  pcall(function()
+    core:add_listener(
+      LEADER_STANCE_LISTENER,
+      "ForceAdoptsStance",
+      function(context)
+        return context ~= nil
+      end,
+      function(context)
+        local ok, err = pcall(on_leader_adopts_stance, context)
+        if not ok then
+          log("stance listener error: " .. tostring(err))
+        end
+      end,
+      true
+    )
+  end)
 end
 
 local function arm_leader_move_listener()
@@ -3011,6 +3299,7 @@ function M.init(state_module, on_status_cb)
   manual_controlled = {}
   scripted_move_guard = {}
   arm_leader_move_listener()
+  arm_stance_listener()
   state = state_module
   if type(on_status_cb) == "function" then
     on_status = on_status_cb

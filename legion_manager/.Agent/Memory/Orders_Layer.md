@@ -4,6 +4,12 @@
 
 > 对应源码：`src/script/legion_manager/orders.lua`，离线测试：`tools/test_orders.lua`。
 
+## 0. 代码层次（2026-12-15 收口）
+- **上层移动候选结合引擎路径（副队）**：新增 `build_engine_move_candidates` 供 `create_follow_task` 与作战 `stage_position` 使用：本回合有可达环点时保持原环点优先 + 最近可达点兜底；环点本回合全部不可达（副队离主帅/目标较远）时，直接把未过滤环点按顺序作为 `cm:move_to` 目标交给引擎路径规划，走到行动力尽头后本回合收队、下回合由任务重新计算，最后仍附旧最近可达点作为引擎拒绝时的兜底。
+- **作战靠近（approach）改为引擎路径规划**：主帅无法攻击到目标时不再自己沿直线采样候选点，而是用 `cm:find_valid_spawn_location_for_character_from_position(faction_key, tx, ty, true)` 把目标坐标吸附到合法落点（失败则用原坐标），直接 `cm:move_to(char_str, goal_x, goal_y)`（经基础 `move` step），让引擎按真实地形路径移动并停在行动力尽头；本回合 `halt` 后收队跟随，下一回合由持久指令/单次指令重新规划继续靠近。若引擎直接目标被 `blocked`，才回退旧的 `build_reachable_move_candidates` 直线候选列表（每个候选仍走基础 `move` step）。
+- **上层指令层（Task 状态机）**：`create_follow_task` / `create_defend_task` / `create_combat_task` 只负责“选谁、去哪、打谁、下一阶段”，通过 `new_move_step` / `new_attack_step` 产出基础指令，不直接碰引擎；`plan_garrison_task` / `plan_conquer_task` 组合上述 Task 实现驻守/攻占。
+- **调度层**：`dispatch_next` / `finish_step` / `schedule_advance` / 队列与 guard 监听只做单飞调度、探针与回调分发。
+
 ## 1. 核心调度机制
 - **单飞串行队列（FIFO）**：`queue / in_flight / busy`；每次仅派发 1 支军队的移动或攻击，经 `cm:notify_on_character_movement` + `cm:notify_on_character_halt` 等待停步，延迟 150ms 推进下一步；配 8s `real_callback` 兜底（检测仍在移动则续等）。
 - **执行期动态熔断**：队列启动时临时注册 `PendingBattle` 与 `DilemmaIssuedEvent` 监听，触发即清空队列；队列结束或取消时立刻 `core:remove_listener` 卸载（平时常驻监听为 **0**）。
@@ -17,6 +23,11 @@
   - 手动移动主帅：取消该军团本回合非 follow 任务（指令保留）、取消旧 follow 任务，按新坐标重新派发副队跟随；
   - 手动移动任意军团成员：标记 `manual_controlled[mf]` 为当前回合，回合内 follow/defend/combat 任务跳过操纵该将领（副队仍可被其他副队跟随任务移动，主帅被手动控制时作战任务本回合不操纵主帅）；
   - `on_player_turn_start` 清空上一回合手动标记。
+- **跟随主帅姿态同步**：`get_force_info` 读取 `mf:active_stance()` 存入 `stance`（回退 `gen:active_stance/stance` 与 DEFAULT）。`sync_legion_follow_stance` 让副队镜像主帅当前姿态（强行军/扎营/拦路劫掠/伏击等，回到默认姿态也会同步回来）：
+  - 通过 `mf:can_activate_stance(stance)` 预判（不可激活则跳过并写 trace），非默认姿态可行时调用 `cm:force_character_force_into_stance(char_str, stance)`；默认姿态直接切换；
+  - `create_follow_task` 每次生成步骤前同步一次（单任务内同一目标姿态去重，移动前完成）；
+  - `ForceAdoptsStance` 常驻监听 `on_leader_adopts_stance`：非 `none`（默认跟随）指令忽略；主帅切换姿态时立即同步副队；副队自身姿态事件因非主帅被忽略；
+  - `has_pending_follow_changes` = 待移动 或 姿态不一致，回合开始/指令跟随/战后/手动移动等入口用它决定是否提交 follow 任务（即使副队已在身边也会同步姿态）。
 
 ## 2. 指令分类与执行
 1. **跟随主帅（单队持续态 `follow`）**：下发瞬间有 AP 立即向所属军团主帅移动，之后每回合玩家回合开始自动继续向主帅移动，直至改下其他指令或待命。
@@ -43,3 +54,4 @@
   - `get_player_provinces(anchor_mf_cqi)`：当前与相邻 1 省内的己方行省（驻守用）。
   - `get_nearby_enemy_forces(anchor_mf_cqi)`：当前与相邻 1 省内视野可见的已开战敌军（按距离升序）。
   - `get_nearby_enemy_provinces(anchor_mf_cqi)`：当前与相邻 1 省内含已开战敌城的行省（附敌城数，按跳数与最近敌城距离升序）。
+- 合击顺序修正：`stage_position` 不再因副队距目标 ≤5 格而跳过铺桩，所有有 AP 且未手动控制的副队都先按 R=3 环点执行一次扇形铺开（每名副队依次走一个基础 move step，完成后才轮到下一名），所有副队处理完毕后主帅才在 `stage_engage` 发起攻击。

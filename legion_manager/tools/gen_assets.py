@@ -115,6 +115,39 @@ def vertical_gradient(w, h, top, bottom):
     return img
 
 
+def gen_dropdown_icon():
+    """64×64 透明底金色上折角（原下折角倒置），用于向上展开的更多操作菜单。"""
+    scale = 4
+    S = 64 * scale
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    def pt(x, y):
+        return (x * scale, y * scale)
+
+    pts = [pt(15.5, 41.0), pt(32.0, 24.0), pt(48.5, 41.0)]
+
+    def stroke(points, width, colour):
+        draw.line(points, fill=colour, width=int(width * scale), joint="curve")
+        r = width * scale / 2.0
+        for (x, y) in (points[0], points[-1], points[len(points) // 2]):
+            draw.ellipse([x - r, y - r, x + r, y + r], fill=colour)
+
+    shadow = [(x, y + 1.4 * scale) for x, y in pts]
+    stroke(shadow, 13.0, (0, 0, 0, 110))
+    stroke(pts, 12.5, BROWN_OUTLINE)
+    stroke(pts, 9.5, GOLD_DARK)
+    stroke(pts, 7.2, GOLD)
+    hi = [(x, y - 1.2 * scale) for x, y in pts]
+    stroke(hi, 2.4, GOLD_LIGHT)
+
+    icon = img.resize((64, 64), Image.LANCZOS)
+    out = os.path.join(ROOT, "src", "ui", "skins", "default", "legion_manager_dropdown.png")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    icon.save(out, "PNG", optimize=True)
+    print("Wrote", out, os.path.getsize(out), "bytes")
+
+
 def gen_cover():
     scale = 4
     size = 512
@@ -189,4 +222,5 @@ def gen_cover():
 
 if __name__ == "__main__":
     gen_wheel_icon()
+    gen_dropdown_icon()
     gen_cover()
