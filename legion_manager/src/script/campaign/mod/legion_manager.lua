@@ -3,6 +3,7 @@
 -- 常驻监听仅 1 个（FactionTurnStart 且玩家派系）。
 
 local state = nil
+local orders = nil
 local ui = nil
 local pending_loaded_json = nil
 
@@ -49,6 +50,40 @@ end
 local function notify_ui(snapshot)
   if ui ~= nil and type(ui.on_state_changed) == "function" then
     pcall(ui.on_state_changed, snapshot)
+  end
+end
+
+local function on_orders_status(message)
+  log("orders: " .. tostring(message))
+  if ui ~= nil and type(ui.on_orders_status) == "function" then
+    pcall(ui.on_orders_status, message)
+  end
+end
+
+-- 玩家回合开始时触发持续指令（跟随/驻守扫敌）；延迟 0.5s 让引擎状态先落定。
+local function run_orders_turn_start()
+  if orders == nil or type(orders.on_player_turn_start) ~= "function" then
+    return
+  end
+  local cm_ref = cm
+  if cm_ref ~= nil and type(cm_ref.callback) == "function" then
+    local ok_sched = pcall(function()
+      cm_ref:callback(function()
+        if orders ~= nil and type(orders.on_player_turn_start) == "function" then
+          local ok_run, err_run = pcall(orders.on_player_turn_start)
+          if not ok_run then
+            log("orders.on_player_turn_start failed: " .. tostring(err_run))
+          end
+        end
+      end, 0.5)
+    end)
+    if ok_sched then
+      return
+    end
+  end
+  local ok_run, err_run = pcall(orders.on_player_turn_start)
+  if not ok_run then
+    log("orders.on_player_turn_start failed: " .. tostring(err_run))
   end
 end
 
@@ -120,6 +155,18 @@ cm:add_first_tick_callback(function()
     ui = nil
   end
 
+  orders = load_module({
+    "script.legion_manager.orders",
+    "script.legion_manager/orders",
+    "legion_manager.orders",
+  }, "script/legion_manager/orders.lua")
+  if orders ~= nil and type(orders.set_env) == "function" then
+    local ok_env, env_err = pcall(orders.set_env, env)
+    if not ok_env then
+      log("orders.set_env failed: " .. tostring(env_err))
+    end
+  end
+
   local initialized = false
   if type(pending_loaded_json) == "string" and pending_loaded_json ~= "" then
     initialized = state.deserialize(pending_loaded_json)
@@ -139,8 +186,15 @@ cm:add_first_tick_callback(function()
   local _, snapshot = state.reconcile()
   notify_ui(snapshot)
 
+  if orders ~= nil and type(orders.init) == "function" then
+    local ok_orders_init, orders_init_err = pcall(orders.init, state, on_orders_status)
+    if not ok_orders_init then
+      log("orders.init failed: " .. tostring(orders_init_err))
+    end
+  end
+
   if ui ~= nil and type(ui.init) == "function" then
-    local ok_init, init_err = pcall(ui.init, state)
+    local ok_init, init_err = pcall(ui.init, state, orders)
     if not ok_init then
       log("ui.init failed: " .. tostring(init_err))
     end
@@ -165,9 +219,10 @@ cm:add_first_tick_callback(function()
       else
         log("reconcile failed: " .. tostring(changed))
       end
+      run_orders_turn_start()
     end,
     true
   )
 
-  _G.LEGION_MANAGER = { state = state, ui = ui }
+  _G.LEGION_MANAGER = { state = state, orders = orders, ui = ui }
 end)

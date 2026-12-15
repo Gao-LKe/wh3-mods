@@ -24,3 +24,8 @@
 - 排查确认 WH3 脚本层无按钮右键事件（UI 事件表只有左键/悬停/快捷键等），放弃右键方案。
 - 通用手册补录兵牌多选检测、角色卡 CCO 链路、`out()` 不落盘的日志坑。
 - `buyLevel.pack` 部署至游戏 `data/`；仅启用 `buyLevel + groovy_mct` 时验证通过，加入大量其他 Mod 后多选/单选回归为整队，已加入 `buyLevel_debug.txt` 诊断日志并交接后续排查。
+
+## 2026-12-14 ~ 2026-12-15
+- 新增 `legion_manager/`（`!legion_manager.pack`）军团管理 Mod：右下角轮盘挂载古铜战旗按钮，实现上下分区折叠卡片面板（零变形 `Portholes` 裁剪大头头像、对称 1px 金边、原版图标与定位按钮）、内存哈希表 + JSON 随存档绑定持久化、唯一「玩家回合开始」常驻监听。
+- 完成阶段二指令执行引擎 `orders.lua`：支持跟随主帅、驻守行省、攻击敌军（三阶段合击：先聚集 → 一起走 → 大部分到位末队主攻 + AP 不足轮换 + 敌逃重追）与攻占行省（优先最近敌城、全占原地待命），目标筛选限定当前行省 + 往外扩 1 个相邻行省（1 跳 BFS）。
+- 沉淀 3 条 WH3 真机避坑至 `Memory/WH3_Dev_Guide.md`（`math.huge == nil`、`context` 为 `userdata`、`cco` 非 `"function"`），并将整个 `S:\gameDev\wh3` 工作空间托管至 GitHub 私有仓库 `Gao-LKe/wh3-mods`。

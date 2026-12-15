@@ -145,8 +145,8 @@ local function remove_member_internal(legion, mf)
   return true
 end
 
-local VALID_LEGION_MODES = { none = true, garrison = true, attack = true }
-local VALID_FORCE_MODES = { none = true, follow = true, attack = true }
+local VALID_LEGION_MODES = { none = true, garrison = true, attack = true, conquer = true }
+local VALID_FORCE_MODES = { none = true, follow = true, attack = true, conquer = true }
 
 local function normalize_legion_directive(d)
   if type(d) ~= "table" then
@@ -158,8 +158,8 @@ local function normalize_legion_directive(d)
   end
   if mode == "none" then
     return empty_directive()
-  elseif mode == "garrison" then
-    return new_directive("garrison", d.province_key, nil, nil)
+  elseif mode == "garrison" or mode == "conquer" then
+    return new_directive(mode, d.province_key, nil, nil)
   end
   return new_directive("attack", nil, d.target_kind, d.target_id)
 end
@@ -176,6 +176,8 @@ local function normalize_force_directive(d)
     return empty_directive()
   elseif mode == "follow" then
     return new_directive("follow", nil, nil, nil)
+  elseif mode == "conquer" then
+    return new_directive("conquer", d.province_key, nil, nil)
   end
   return new_directive("attack", nil, d.target_kind, d.target_id)
 end
