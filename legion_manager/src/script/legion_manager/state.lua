@@ -36,12 +36,13 @@ local on_change_cb = nil
 local injected_force_provider = nil
 local last_snapshot = nil
 
-local function new_directive(mode, province_key, target_kind, target_id)
+local function new_directive(mode, province_key, target_kind, target_id, target_char_cqi)
   return {
     mode = mode or "none",
     province_key = province_key,
     target_kind = target_kind,
     target_id = target_id,
+    target_char_cqi = target_char_cqi,
   }
 end
 
@@ -53,7 +54,7 @@ local function copy_directive(d)
   if type(d) ~= "table" then
     return empty_directive()
   end
-  return new_directive(d.mode or "none", d.province_key, d.target_kind, d.target_id)
+  return new_directive(d.mode or "none", d.province_key, d.target_kind, d.target_id, d.target_char_cqi)
 end
 
 local function array_copy(arr)
@@ -147,9 +148,9 @@ local function normalize_legion_directive(d)
   if mode == "none" then
     return empty_directive()
   elseif mode == "garrison" or mode == "conquer" then
-    return new_directive(mode, d.province_key, nil, nil)
+    return new_directive(mode, d.province_key, nil, nil, nil)
   end
-  return new_directive("attack", nil, d.target_kind, d.target_id)
+  return new_directive("attack", nil, d.target_kind, d.target_id, to_int(d.target_char_cqi))
 end
 
 local function rebuild_index_from_legions()

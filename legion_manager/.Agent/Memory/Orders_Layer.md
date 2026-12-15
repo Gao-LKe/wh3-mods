@@ -1,6 +1,6 @@
 # 指令执行层（Orders Layer）
 
-> **2026-12-15 重构后现状（以本节为准，下文旧描述仅供参考）**：只有军团指令（`none`=副队跟随主帅 / `garrison` / `attack` / `conquer`），无单队指令；调度为按军团隔离的 Task 队列 + 单飞 Step（400ms 起动探针判 `blocked`，8s 兜底）；`cancel_legion(id)` 精准取消；`PendingBattle` 记录 `post_battle_legion_id`（随存档），战后经 `BattleCompleted` 或 `first_tick` 调 `on_post_battle()` 切回跟随主帅；驻守遇敌引入自动分估算，军团分低于敌军分 65% 时避战并继续常规驻守。详见 `.Agent/Cache/plan.md`。
+> **2026-12-15 重构后现状（以本节为准，下文旧描述仅供参考）**：只有军团指令（`none`=副队跟随主帅 / `garrison` / `attack` / `conquer`），无单队指令；调度为按军团隔离的 Task 队列 + 单飞 Step（400ms 起动探针判 `blocked`，8s 兜底）；`cancel_legion(id)` 精准取消；`PendingBattle` 记录 `post_battle_legion_id`（随存档），战后经 `BattleCompleted` 或 `first_tick` 调 `on_post_battle()` 切回跟随主帅；驻守遇敌引入自动分估算，军团分低于敌军分 65% 时避战并继续常规驻守；指令分**持久性**（`garrison` / `conquer`，每回合重新评估执行）与**单次**（`attack`，仅在尚未成功发起攻击时跨回合续派，攻击被引擎接受后自动清除）；作战先用原版 `model:character_can_reach_character/settlement` 判定主帅本回合能否攻击到目标：**不可达 → 主帅先移动靠近、副队自动跟随；可达 → 副队 R=3 扇形铺开、5 格支援圈过半后主帅压轴合击**；攻击仍被 400ms 探针判 `blocked` 时回退靠近流程；关键节点写 `legion_manager_orders.log`。详见 `.Agent/Cache/plan.md`。
 
 > 对应源码：`src/script/legion_manager/orders.lua`，离线测试：`tools/test_orders.lua`。
 
@@ -9,22 +9,23 @@
 - **执行期动态熔断**：队列启动时临时注册 `PendingBattle` 与 `DilemmaIssuedEvent` 监听，触发即清空队列；队列结束或取消时立刻 `core:remove_listener` 卸载（平时常驻监听为 **0**）。
 - **玩家回合开始统一触发**：入口 `legion_manager.lua` 唯一常驻监听 `FactionTurnStart`（仅玩家派系）在 `reconcile()` 后延迟 0.5s 调 `orders.on_player_turn_start()`。
 
-## 2. 四类指令与三阶段协同
+## 2. 指令分类与执行
 1. **跟随主帅（单队持续态 `follow`）**：下发瞬间有 AP 立即向所属军团主帅移动，之后每回合玩家回合开始自动继续向主帅移动，直至改下其他指令或待命。
-2. **驻守行省（军团持续态 `garrison`）**：扫描该行省内所有已开战且可见（`is_visible_to_faction`）敌方野战军，挑离主帅最近者。发现敌军时先做**自动分估算**：
+2. **驻守行省（持久性指令 `garrison`）**：扫描该行省内所有已开战且可见（`is_visible_to_faction`）敌方野战军，挑离主帅最近者。发现敌军时先做**自动分估算**：
    - 每支普通兵种 = 阶位权重（1/2/3/4/5 阶 → `1.0/1.5/2.2/3.2/4.5`）×（1 + `0.06` × 兵种经验等级 `experience_level()`）；
    - 领主 = `2.0 + 0.15` × 领主等级 `rank()`；每名嵌入英雄 = `1.0 + 0.10` × 英雄等级；军团分 = 团内各军分之和；
    - 兵种阶位读 `CcoMainUnitRecord` 的 `Tier`（`common.get_context_value` 优先、`cco` 回退，按 `unit_key` 缓存），角色单位（`unit_class == "com"` 或 category 为 `character/hero`）不计入普通兵种。
-   - 若军团分 `<` 敌军分 × `0.65` 判定大幅落后：提示 `orders_garrison_avoid`，**跳过迎击**并继续常规驻守（省内收拢副队/待命，省外回防省会），驻守指令保留、下回合重新评估；否则走三阶段合击。
+   - 若军团分 `<` 敌军分 × `0.65` 判定大幅落后：提示 `orders_garrison_avoid`，**跳过迎击**并继续常规驻守（省内收拢副队/待命，省外回防省会），驻守指令保留、下回合重新评估；否则进入上述可达性/扇形合击作战流程。
    - 省内无敌且主帅在省外时自动回防该省城池。
-3. **攻击敌军（军团 / 单队 `attack`）**：
-   - 军团走**三阶段合击 `rally_then_attack`**：
-     - **① 先聚集**：离主帅 > 10 格（`RALLY_RADIUS_SQ`）的副队先聚拢到主帅身边；本回合未聚齐大部分则原地等待。
-     - **② 一起走到目标旁**：全团（主帅 + 副队）依次 `move_to` 到目标外围待机点（退后 `STAGING_STANDOFF = 4` 格，不开战）。
-     - **③ 大部分到位 → 末队主攻 → 不足轮换 → 敌逃重追**：进入目标 14 格（`ENGAGE_RADIUS_SQ`）内达到 `ceil(总数/2)` 后，由**最后一只到位军队**发起进攻；若该队 AP 不足或未接敌，自动倒序轮流换下一只有 AP 的到位军队；若目标位移 > 3 格（敌方撤退逃走），在单回合最多 3 轮内自动重复 `1 → 2 → 3` 继续追击。
-   - 单队直接 `cm:attack`；目标消灭或停战自动清除指令。
-4. **攻占行省（军团 / 单队 `conquer`）**：
-   - 每次自动锁定目标行省内**离主帅/该军队最近**的已开战敌城（军团走三阶段合击，单队直接 `cm:attack_region`）；
+3. **攻击敌军（单次指令 `attack`）**：
+   - 下令时在指令中持久化目标领主 `target_char_cqi`（随存档）；每次执行前校验目标：敌军被消灭(`gone`)、更换领主(`changed`)、友方/停战均清除指令并令主帅原地待命，提示 `orders_target_gone` / `orders_target_changed` 等。
+   - **可达性判定**：`init` 阶段调用 `model:character_can_reach_character(leader, target)` / `character_can_reach_settlement(leader, settlement)`（要求主帅 AP > 0）：
+     - **不可达** → `approach`：主帅 `move_to` 目标周边 R=3 候选点靠近（受阻换下一候选），副队用 `create_follow_task` 自动跟随；本回合结束，下回合重新评估并续派。
+     - **可达** → 多人军团进入 `stage_position`：**仅副队**按顺序围绕目标 R=3 扇形铺桩（交错扇位，受阻换侧翼），主帅不移动等待；副队铺桩步骤全部完成后进入 `stage_engage`，由**主帅最后一个发起合击**（不要求副队全部进入 5 格支援圈；主帅无 AP 则等待下回合，不轮换副队主攻）；单人军团直接攻击。
+   - 攻击步骤若仍被 400ms 探针判 `blocked`，回退到 `approach` 先让主帅靠近。
+   - 攻击指令被引擎接受后任务收队结束，单次指令自动清除（`orders_attack_done`）；若仅移动/铺桩尚未成功攻击，指令保留并在下回合继续。
+4. **攻占行省（持久性指令 `conquer`）**：
+   - 每回合自动锁定目标行省内**离主帅最近**的已开战敌城，复用同一套「不可达先靠近 / 可达扇形铺开合击」作战任务（最终执行 `attack_region`）；
    - 下回合自动续攻同省剩余最近敌城，**直到该行省内再无已开战敌城 → 自动清除指令转为原地待命**。
 
 ## 3. 目标范围约束（1 跳行省邻接 BFS）

@@ -62,7 +62,7 @@ local function new_world()
     char_defs = {}, char_objs = {}, faction_objs = {},
     moves = {}, attacks = {}, region_attacks = {}, enables = {},
     movement_monitors = {}, halt_monitors = {}, moving = {},
-    blocked = {}, blocked_hits = {}, cco_names = {}, unit_tiers = {}, statuses = {},
+    blocked = {}, blocked_hits = {}, cco_names = {}, unit_tiers = {}, statuses = {}, reach_range_sq = 16 * 16,
     player_key = "player", loc = {}, cm = {}, core = {}, common = {},
   }
 end
@@ -210,6 +210,11 @@ function World.get_char(self, cqi_or_def)
   function o:get_surname() return def.surname or ("sur" .. tostring(def.cqi)) end
   function o:is_wounded() return def.wounded == true end
   function o:rank() return def.rank or 1 end
+  function o:can_reach_position_in_stance(x, y, stance)
+    local px, py = def.x or 0, def.y or 0
+    local dx, dy = px - (x or 0), py - (y or 0)
+    return dx * dx + dy * dy <= (w.reach_range_sq or (16 * 16))
+  end
   self.char_objs[def.cqi] = o
   return o
 end
@@ -387,6 +392,19 @@ function World.init_cm(self)
   function world:region_manager() return rm end
   local model = {}
   function model:world() return world end
+  function model:character_can_reach_character(src, tgt)
+    local sx, sy = src:logical_position_x(), src:logical_position_y()
+    local tx, ty = tgt:logical_position_x(), tgt:logical_position_y()
+    local dx, dy = (sx or 0) - (tx or 0), (sy or 0) - (ty or 0)
+    return dx * dx + dy * dy <= (w.reach_range_sq or (16 * 16))
+  end
+  function model:character_can_reach_settlement(src, settlement)
+    local sx, sy = src:logical_position_x(), src:logical_position_y()
+    local tx = settlement:logical_position_x()
+    local ty = settlement:logical_position_y()
+    local dx, dy = (sx or 0) - (tx or 0), (sy or 0) - (ty or 0)
+    return dx * dx + dy * dy <= (w.reach_range_sq or (16 * 16))
+  end
   function w.cm:model() return model end
 end
 
@@ -891,43 +909,7 @@ do
 end
 
 do
-  -- 多人远距（>16）队伍凝聚过半：主帅向目标推进 + 副队扇形跟进
-  local w = standard_world()
-  w:set_char_pos(1001, 10, 10)
-  w:set_char_pos(2002, 12, 10)
-  w:set_char_pos(2003, 14, 10)
-  w:set_char_pos(1900, 60, 60)
-  add_enemy_force(w)
-  bind(w)
-  local lid = make_legion(501, { 502, 503 })
-  orders.order_attack_legion(lid, { kind = "force", id = 900 })
-  eq("far cohesive leader marches first", w.moves[1] and w.moves[1].cqi, 1001)
-  check("far cohesive leader lands near target", dist_sq(w.moves[1].x, w.moves[1].y, 60, 60) <= 16)
-  w:fire_halt(1001)
-  w:advance(200)
-  eq("far cohesive escort follows leader", w.moves[2] and w.moves[2].cqi, 2002)
-  check("far cohesive escort near leader", dist_sq(w.moves[2].x, w.moves[2].y, w.char_defs[1001].x, w.char_defs[1001].y) <= 9)
-  orders.cancel_queue()
-end
-
-do
-  -- 多人远距（>16）队伍脱节：先用 R=2 扇形收拢副队
-  local w = standard_world()
-  w:set_char_pos(1001, 10, 10)
-  w:set_char_pos(2002, 50, 10)
-  w:set_char_pos(2003, 55, 10)
-  w:set_char_pos(1900, 100, 100)
-  add_enemy_force(w)
-  bind(w)
-  local lid = make_legion(501, { 502, 503 })
-  orders.order_attack_legion(lid, { kind = "force", id = 900 })
-  eq("far disjoint regroups escort first", w.moves[1] and w.moves[1].cqi, 2002)
-  check("far disjoint escort near leader", dist_sq(w.moves[1].x, w.moves[1].y, 10, 10) <= 9)
-  orders.cancel_queue()
-end
-
-do
-  -- 接敌跳板区（<=16）：副队 R=3 扇形铺桩、5 格支援圈达半后主帅压轴主攻
+  -- 多人军团在攻击范围内：副队先 R=3 扇形铺开，主帅不参与铺桩、最后执行合击
   local w = standard_world()
   w:set_char_pos(1001, 10, 10)
   w:set_char_pos(2002, 14, 14)
@@ -937,63 +919,105 @@ do
   bind(w)
   local lid = make_legion(501, { 502, 503 })
   orders.order_attack_legion(lid, { kind = "force", id = 900 })
-  eq("jump-off escort positions first", w.moves[1] and w.moves[1].cqi, 2002)
-  check("jump-off escort on R3 ring", dist_sq(w.moves[1].x, w.moves[1].y, 20, 20) <= 16 and dist_sq(w.moves[1].x, w.moves[1].y, 20, 20) >= 4)
+  eq("fan stage escort positions first", w.moves[1] and w.moves[1].cqi, 2002)
+  check("fan stage escort on R3 ring", dist_sq(w.moves[1].x, w.moves[1].y, 20, 20) <= 16 and dist_sq(w.moves[1].x, w.moves[1].y, 20, 20) >= 4)
+  eq("fan stage leader does not move to stage", #w.moves, 1)
+  eq("fan stage no attack before escorts ready", #w.attacks, 0)
   w:fire_halt(2002)
   w:advance(200)
-  eq("jump-off leader takes front slot next", w.moves[2] and w.moves[2].cqi, 1001)
-  check("jump-off leader on R3 ring", dist_sq(w.moves[2].x, w.moves[2].y, 20, 20) <= 16)
-  eq("jump-off no attack before leader ready", #w.attacks, 0)
-  w:fire_halt(1001)
-  w:advance(200)
-  eq("jump-off leader attacks last", #w.attacks, 1)
-  eq("jump-off attacker", w.attacks[1] and w.attacks[1].attacker, "character_cqi:1001")
-  eq("jump-off defender", w.attacks[1] and w.attacks[1].defender, "character_cqi:1900")
+  eq("fan stage leader attacks last", #w.attacks, 1)
+  eq("fan stage attacker", w.attacks[1] and w.attacks[1].attacker, "character_cqi:1001")
+  eq("fan stage defender", w.attacks[1] and w.attacks[1].defender, "character_cqi:1900")
   orders.cancel_queue()
 end
 
 do
-  -- 主帅 ap=0：按 strength 战力降序选最强到位副队主攻
-  local w = standard_world()
-  w.char_defs[1001].ap = 0
-  w:set_char_pos(1001, 10, 10)
-  w:set_char_pos(2002, 13, 13)
-  w:set_char_pos(2003, 15, 13)
-  w:set_char_pos(1900, 14, 14)
-  w.force_defs[502].strength = 200
-  w.force_defs[503].strength = 500
-  add_enemy_force(w)
-  bind(w)
-  local lid = make_legion(501, { 502, 503 })
-  orders.order_attack_legion(lid, { kind = "force", id = 900 })
-  eq("leader no AP no move", #w.moves, 0)
-  eq("leader no AP strongest escort attacks", #w.attacks, 1)
-  eq("leader no AP attacker", w.attacks[1] and w.attacks[1].attacker, "character_cqi:2003")
-  orders.cancel_queue()
-end
-
-do
-  -- 敌军战略撤退（未接战且位移 >2）：不回退集结，直接对敌军新坐标包抄二次追击
+  -- 副队本回合到不了目标周围时：先朝目标方向分段靠近，随后主帅仍按顺序最后发起合击
   local w = standard_world()
   w:set_char_pos(1001, 10, 10)
-  w:set_char_pos(2002, 17, 17)
-  w:set_char_pos(1900, 20, 20)
+  w:set_char_pos(2002, 30, 30)
+  w:set_char_pos(1900, 15, 15)
   add_enemy_force(w)
   bind(w)
   local lid = make_legion(501, { 502 })
   orders.order_attack_legion(lid, { kind = "force", id = 900 })
-  eq("chase leader moves to front first", w.moves[1] and w.moves[1].cqi, 1001)
+  eq("far escort approaches first", w.moves[1] and w.moves[1].cqi, 2002)
+  check("far escort moves toward target", dist_sq(w.moves[1].x, w.moves[1].y, 15, 15) < dist_sq(30, 30, 15, 15))
+  check("far escort reaches nearest allowed point", dist_sq(w.moves[1].x, w.moves[1].y, 15, 15) <= 36)
+  eq("far escort no attack yet", #w.attacks, 0)
+  w:fire_halt(2002)
+  w:advance(200)
+  eq("far escort then leader attacks last", #w.attacks, 1)
+  eq("far escort attacker leader", w.attacks[1] and w.attacks[1].attacker, "character_cqi:1001")
+  eq("far escort no waiting status", contains_status(w, "orders_waiting_allies"), false)
+  orders.cancel_queue()
+end
+
+do
+  -- 多人远距攻击不到：主帅先 move_to 靠近，副队自动跟随，本回合不发动攻击
+  local w = standard_world()
+  w:set_char_pos(1001, 10, 10)
+  w:set_char_pos(2002, 12, 10)
+  w:set_char_pos(2003, 14, 10)
+  w:set_char_pos(1900, 60, 60)
+  add_enemy_force(w)
+  bind(w)
+  local lid = make_legion(501, { 502, 503 })
+  orders.order_attack_legion(lid, { kind = "force", id = 900 })
+  eq("approach no attack while unreachable", #w.attacks, 0)
+  eq("approach leader moves first", w.moves[1] and w.moves[1].cqi, 1001)
+  check("approach leader lands near target", dist_sq(w.moves[1].x, w.moves[1].y, 60, 60) <= 16)
   w:fire_halt(1001)
   w:advance(200)
-  eq("chase first attack dispatched", #w.attacks, 1)
-  eq("chase first attacker", w.attacks[1] and w.attacks[1].attacker, "character_cqi:1001")
-  w:set_char_pos(1900, 35, 35)
+  eq("approach escort follows leader", w.moves[2] and w.moves[2].cqi, 2002)
+  check("approach escort near leader", dist_sq(w.moves[2].x, w.moves[2].y, w.char_defs[1001].x, w.char_defs[1001].y) <= 9)
+  eq("approach one-shot kept for next turn", state.get_legion(lid).directive.mode, "attack")
+  local actions = orders.on_player_turn_start()
+  eq("approach next turn plans action", actions, 1)
+  orders.cancel_queue()
+end
+
+do
+  -- 单人远距攻击不到：先移动主帅靠近，下回合可达后攻击并清除单次指令
+  local w = standard_world()
+  w:set_char_pos(1001, 10, 10)
+  w:set_char_pos(1900, 60, 10)
+  add_enemy_force(w)
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_attack_legion(lid, { kind = "force", id = 900 })
+  eq("far attack no attack while unreachable", #w.attacks, 0)
+  eq("far attack approach leader move", w.moves[1] and w.moves[1].cqi, 1001)
+  check("far attack approach near target", dist_sq(w.moves[1].x, w.moves[1].y, 60, 10) <= 16)
   w:fire_halt(1001)
   w:advance(200)
-  eq("chase second round escort flanks new pos", #w.moves, 2)
-  eq("chase second round cqi", w.moves[2] and w.moves[2].cqi, 2002)
-  check("chase second round near new enemy pos", dist_sq(w.moves[2].x, w.moves[2].y, 35, 35) <= 16)
-  eq("chase second round no regroup to leader", w.moves[2].cqi, 2002)
+  eq("far attack turn done", orders.is_busy(), false)
+  eq("far attack directive kept", state.get_legion(lid).directive.mode, "attack")
+  local actions = orders.on_player_turn_start()
+  eq("far attack next turn actions", actions, 1)
+  eq("far attack dispatched after approach", #w.attacks, 1)
+  eq("far attack attacker", w.attacks[1] and w.attacks[1].attacker, "character_cqi:1001")
+  w:fire_halt(1001)
+  w:advance(200)
+  eq("far attack task done", orders.is_busy(), false)
+  eq("far attack one-shot cleared", state.get_legion(lid).directive.mode, "none")
+end
+
+do
+  -- 主帅无 AP：不攻击，其余将领自动跟随主帅
+  local w = standard_world()
+  w.char_defs[1001].ap = 0
+  w:set_char_pos(1001, 10, 10)
+  w:set_char_pos(2002, 25, 25)
+  w:set_char_pos(1900, 14, 14)
+  add_enemy_force(w)
+  bind(w)
+  local lid = make_legion(501, { 502 })
+  orders.order_attack_legion(lid, { kind = "force", id = 900 })
+  eq("leader no AP no attack", #w.attacks, 0)
+  eq("leader no AP escort follows", w.moves[1] and w.moves[1].cqi, 2002)
+  check("leader no AP escort near leader", dist_sq(w.moves[1].x, w.moves[1].y, 10, 10) <= 9)
+  eq("leader no AP one-shot unfinished directive kept", state.get_legion(lid).directive.mode, "attack")
   orders.cancel_queue()
 end
 
@@ -1055,6 +1079,210 @@ do
   eq("conquer done clears directive", state.get_legion(lid).directive.mode, "none")
   eq("conquer done no new attack", #w.region_attacks, 1)
   check("conquer done status", contains_status(w, "orders_conquer_done"))
+end
+
+-- =====================================================================
+-- 5b. 持久性指令 vs 单次指令 & 远距移动修复
+-- =====================================================================
+section("5b. persistent vs one-shot & far movement")
+
+do
+  -- 单次指令：攻击敌军任务结束后自动清除指令，下一回合不再重复执行
+  local w = standard_world()
+  add_enemy_force(w)
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_attack_legion(lid, { kind = "force", id = 900 })
+  eq("one-shot dispatched", #w.attacks, 1)
+  eq("one-shot directive active during task", state.get_legion(lid).directive.mode, "attack")
+  w:fire_halt(1001)
+  w:advance(200)
+  eq("one-shot task done", orders.is_busy(), false)
+  eq("one-shot directive cleared", state.get_legion(lid).directive.mode, "none")
+  check("one-shot done status", contains_status(w, "orders_attack_done"))
+  local actions = orders.on_player_turn_start()
+  eq("one-shot next turn no actions", actions, 0)
+  eq("one-shot next turn no repeat attack", #w.attacks, 1)
+end
+
+do
+  -- 单次指令未完成（上回合无 AP / 仍在接近）时下回合继续执行，直到攻击被引擎接受后清除
+  local w = standard_world()
+  w.char_defs[1001].ap = 0
+  add_enemy_force(w)
+  bind(w)
+  local lid = make_legion(501, {})
+  state.set_legion_directive(lid, { mode = "attack", target_kind = "force", target_id = 900 })
+  local actions = orders.on_player_turn_start()
+  eq("unfinished attack next turn actions", actions, 1)
+  eq("unfinished attack no ap no attack", #w.attacks, 0)
+  eq("unfinished attack directive kept", state.get_legion(lid).directive.mode, "attack")
+  w.char_defs[1001].ap = 100
+  local actions2 = orders.on_player_turn_start()
+  eq("unfinished attack resumes actions", actions2, 1)
+  eq("unfinished attack now attacks", #w.attacks, 1)
+  w:fire_halt(1001)
+  w:advance(200)
+  eq("unfinished attack finished clears", state.get_legion(lid).directive.mode, "none")
+  check("unfinished attack done status", contains_status(w, "orders_attack_done"))
+end
+
+do
+  -- 持久性指令：攻占行省每回合重新生效（首回合无 AP 不移动，下回合自动续攻）
+  local w = standard_world()
+  w.char_defs[1001].ap = 0
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_conquer_legion(lid, "p_home")
+  eq("conquer no ap directive kept", state.get_legion(lid).directive.mode, "conquer")
+  eq("conquer no ap no attack", #w.region_attacks, 0)
+  eq("conquer no ap not busy", orders.is_busy(), false)
+  w.char_defs[1001].ap = 100
+  local actions = orders.on_player_turn_start()
+  eq("conquer next turn actions", actions, 1)
+  eq("conquer next turn attacks region", #w.region_attacks, 1)
+  eq("conquer next turn attacker", w.region_attacks[1] and w.region_attacks[1].attacker, "character_cqi:1001")
+  orders.cancel_queue()
+end
+
+do
+  -- 持久性指令：驻守行省每回合重新评估，敌军出现后自动迎击
+  local w = standard_world()
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_garrison_legion(lid, "p_home")
+  eq("garrison no enemy standby", #w.attacks, 0)
+  add_enemy_force(w, { visible = true })
+  local actions = orders.on_player_turn_start()
+  eq("garrison next turn actions", actions, 1)
+  eq("garrison next turn attacks", #w.attacks, 1)
+  eq("garrison next turn attacker", w.attacks[1] and w.attacks[1].attacker, "character_cqi:1001")
+  orders.cancel_queue()
+end
+
+do
+  -- 单人军团远距攻占：先移动主帅靠近，下回合可达后 attack_region
+  local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
+  w:add_region("r_far", { province = "p_home", owner = "enemy", x = 60, y = 10 })
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_conquer_legion(lid, "p_home")
+  eq("far conquer no attack while unreachable", #w.region_attacks, 0)
+  eq("far conquer approach leader move", w.moves[1] and w.moves[1].cqi, 1001)
+  check("far conquer approach near target", dist_sq(w.moves[1].x, w.moves[1].y, 60, 10) <= 16)
+  w:fire_halt(1001)
+  w:advance(200)
+  eq("far conquer turn done", orders.is_busy(), false)
+  eq("far conquer directive still persistent", state.get_legion(lid).directive.mode, "conquer")
+  local actions = orders.on_player_turn_start()
+  eq("far conquer next turn actions", actions, 1)
+  eq("far conquer attacks region after approach", #w.region_attacks, 1)
+  eq("far conquer attacker", w.region_attacks[1] and w.region_attacks[1].attacker, "character_cqi:1001")
+  orders.cancel_queue()
+end
+
+do
+  -- 靠近候选点被阻挡时自动尝试下一侧翼候选点，不原地放弃
+  local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
+  w:add_region("r_far", { province = "p_home", owner = "enemy", x = 60, y = 10 })
+  w:set_blocked(57, 10)
+  bind(w)
+  local lid = make_legion(501, { 502 })
+  orders.order_conquer_legion(lid, "p_home")
+  eq("blocked approach first move x", w.moves[1] and w.moves[1].x, 57)
+  eq("blocked approach first move y", w.moves[1] and w.moves[1].y, 10)
+  w:advance(450)
+  check("blocked approach retries next candidate", #w.moves >= 2)
+  check("blocked approach second candidate differs", w.moves[2] ~= nil and (w.moves[2].x ~= 57 or w.moves[2].y ~= 10))
+  eq("blocked approach still leader moves", w.moves[2] and w.moves[2].cqi, 1001)
+  orders.cancel_queue()
+end
+
+do
+  -- 驻守发现远距敌军：先主帅靠近，下回合可达后攻击
+  local w = standard_world()
+  w:add_region("r_far", { province = "p_home", owner = "enemy", x = 60, y = 10 })
+  w.char_defs[1900].region_key = "r_far"
+  w.char_defs[1900].x, w.char_defs[1900].y = 60, 10
+  add_enemy_force(w, { visible = true })
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_garrison_legion(lid, "p_home")
+  eq("garrison far enemy no attack while unreachable", #w.attacks, 0)
+  eq("garrison far enemy approach leader move", w.moves[1] and w.moves[1].cqi, 1001)
+  w:fire_halt(1001)
+  w:advance(200)
+  eq("garrison far enemy turn done", orders.is_busy(), false)
+  local actions = orders.on_player_turn_start()
+  eq("garrison far enemy next turn actions", actions, 1)
+  eq("garrison far enemy attacks after approach", #w.attacks, 1)
+  orders.cancel_queue()
+end
+
+-- =====================================================================
+-- 5c. 攻击目标鲁棒性：目标被消灭 / 更换领主 -> 清除指令主帅待命
+-- =====================================================================
+section("5c. attack target robustness")
+
+do
+  -- 目标敌军被其他势力消灭：任务结束后清除指令，主帅原地待命
+  local w = standard_world()
+  add_enemy_force(w)
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_attack_legion(lid, { kind = "force", id = 900 })
+  eq("dead enemy attack issued", #w.attacks, 1)
+  w:remove_force(900)
+  w:fire_halt(1001)
+  w:advance(200)
+  eq("dead enemy task done", orders.is_busy(), false)
+  eq("dead enemy directive cleared", state.get_legion(lid).directive.mode, "none")
+  check("dead enemy standby status", contains_status(w, "orders_target_gone"))
+  eq("dead enemy leader standby no move", #w.moves, 0)
+end
+
+do
+  -- 目标敌军中途更换领主：判定 changed，清除指令，主帅原地待命
+  local w = standard_world()
+  add_enemy_force(w)
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_attack_legion(lid, { kind = "force", id = 900 })
+  eq("lord changed attack issued", #w.attacks, 1)
+  w:add_char({ cqi = 1901, x = 15, y = 15, ap = 100, region_key = "r_enemy", forename = "NewLord" })
+  w.force_defs[900].general = w.char_defs[1901]
+  w:fire_halt(1001)
+  w:advance(200)
+  eq("lord changed task done", orders.is_busy(), false)
+  eq("lord changed directive cleared", state.get_legion(lid).directive.mode, "none")
+  check("lord changed standby status", contains_status(w, "orders_target_changed"))
+  eq("lord changed leader standby no move", #w.moves, 0)
+end
+
+do
+  -- 目标领主 CQI 随指令持久化；下回合发现已换领主同样清除并待命
+  local w = standard_world()
+  w.char_defs[1001].ap = 0
+  add_enemy_force(w)
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_attack_legion(lid, { kind = "force", id = 900 })
+  eq("lord persisted directive active", state.get_legion(lid).directive.mode, "attack")
+  eq("lord persisted target char", state.get_legion(lid).directive.target_char_cqi, 1900)
+  local saved = state.serialize()
+  state.reset("player")
+  eq("lord persisted deserialize ok", state.deserialize(saved), true)
+  eq("lord persisted target char restored", state.get_legion(lid).directive.target_char_cqi, 1900)
+  w.char_defs[1001].ap = 100
+  w:add_char({ cqi = 1901, x = 15, y = 15, ap = 100, region_key = "r_enemy", forename = "NewLord" })
+  w.force_defs[900].general = w.char_defs[1901]
+  local actions = orders.on_player_turn_start()
+  eq("lord persisted next turn no actions", actions, 0)
+  eq("lord persisted next turn cleared", state.get_legion(lid).directive.mode, "none")
+  eq("lord persisted next turn no attack", #w.attacks, 0)
+  check("lord persisted next turn changed status", contains_status(w, "orders_target_changed"))
 end
 
 -- =====================================================================
