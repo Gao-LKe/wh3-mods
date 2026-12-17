@@ -223,6 +223,9 @@ function World.get_char(self, cqi_or_def)
     return w:get_force(def.force_cqi)
   end
   function o:can_reach_position_in_stance(x, y, stance)
+    if w.reach_fn ~= nil then
+      return w.reach_fn(def, x, y, stance)
+    end
     local px, py = def.x or 0, def.y or 0
     local dx, dy = px - (x or 0), py - (y or 0)
     return dx * dx + dy * dy <= (w.reach_range_sq or (40 * 40))
@@ -663,7 +666,7 @@ do
 end
 
 do
-  -- 跟随同样走底层「向目标移动」：目标为引擎路径的环点，行动力不足时停在可达范围边缘
+  -- 跟随同样走底层「向目标移动」：环点本回合不可达时，有界圆扩展取可达前沿点
   local w = standard_world()
   w.reach_range_sq = 16 * 16
   w:set_char_pos(1001, 10, 10)
@@ -672,9 +675,134 @@ do
   local lid = make_legion(501, { 502 })
   orders.order_follow_legion(lid)
   eq("follow ap-limited escort moves", w.moves[1] and w.moves[1].cqi, 2002)
-  check("follow ap-limited goal near leader", dist_sq(w.moves[1].req_x, w.moves[1].req_y, 10, 10) <= 9)
+  check("follow ap-limited requested point reachable", dist_sq(w.moves[1].req_x, w.moves[1].req_y, 35, 10) <= w.reach_range_sq)
+  check("follow ap-limited requested closer to leader", dist_sq(w.moves[1].req_x, w.moves[1].req_y, 10, 10) < dist_sq(35, 10, 10, 10))
   check("follow ap-limited target reachable", dist_sq(w.moves[1].x, w.moves[1].y, 35, 10) <= w.reach_range_sq)
   check("follow ap-limited closer to leader", dist_sq(w.moves[1].x, w.moves[1].y, 10, 10) < dist_sq(35, 10, 10, 10))
+  orders.cancel_queue()
+end
+
+-- =====================================================================
+-- 1a. 有界圆扩展 Move 算法与障碍/兜底
+-- =====================================================================
+section("1a. bounded circle-expand move & obstacle fallbacks")
+
+do
+  -- 障碍带挡住朝目标直线方向：圆扩展沿偏角找到可达前沿点
+  local w = standard_world()
+  w:set_char_pos(1001, 10, 10)
+  w:set_char_pos(2002, 30, 10)
+  w.reach_fn = function(def, x, y)
+    local dx, dy = (def.x or 0) - x, (def.y or 0) - y
+    if dx * dx + dy * dy > 10 * 10 then return false end
+    -- 横向障碍带 y∈[7,13] 挡住所有直线朝向 B 的采样点
+    if y >= 7 and y <= 13 then return false end
+    return true
+  end
+  bind(w)
+  local lid = make_legion(501, { 502 })
+  orders.order_follow_legion(lid)
+  eq("obstacle detour move issued", w.moves[1] and w.moves[1].cqi, 2002)
+  local rx, ry = w.moves[1].req_x, w.moves[1].req_y
+  eq("obstacle detour point reachable", w.reach_fn(w.char_defs[2002], rx, ry), true)
+  check("obstacle detour leaves blocked band", ry <= 6 or ry >= 14, ry)
+  check("obstacle detour closer to leader", dist_sq(rx, ry, 10, 10) < dist_sq(30, 10, 10, 10))
+  orders.cancel_queue()
+end
+
+do
+  -- 圆扩展沿路径绕开障碍：竖向障碍墙侧面可达
+  local w = standard_world()
+  w:set_char_pos(1001, 10, 10)
+  w:set_char_pos(2002, 35, 10)
+  w.reach_fn = function(def, x, y)
+    local dx, dy = (def.x or 0) - x, (def.y or 0) - y
+    if dx * dx + dy * dy > 16 * 16 then return false end
+    -- 竖墙 x∈[18,20], y∈[4,16] 挡住直线方向
+    if x >= 18 and x <= 20 and y >= 4 and y <= 16 then return false end
+    return true
+  end
+  bind(w)
+  local lid = make_legion(501, { 502 })
+  orders.order_follow_legion(lid)
+  eq("wall detour move issued", w.moves[1] and w.moves[1].cqi, 2002)
+  local rx, ry = w.moves[1].req_x, w.moves[1].req_y
+  eq("wall detour point reachable", w.reach_fn(w.char_defs[2002], rx, ry), true)
+  check("wall detour avoids wall", not (rx >= 18 and rx <= 20 and ry >= 4 and ry <= 16), rx .. "," .. ry)
+  orders.cancel_queue()
+end
+
+do
+  -- 彻底不可达：圆扩展受预算/半径上限约束，最终走直线步进兜底
+  local w = standard_world()
+  w:set_char_pos(1001, 10, 10)
+  w:set_char_pos(2002, 35, 10)
+  w.reach_fn = function() return false end
+  bind(w)
+  local lid = make_legion(501, { 502 })
+  local reach_calls = 0
+  local ch = w:get_char(2002)
+  local orig_reach = ch.can_reach_position_in_stance
+  function ch:can_reach_position_in_stance(x, y, stance)
+    reach_calls = reach_calls + 1
+    return orig_reach(self, x, y, stance)
+  end
+  orders.order_follow_legion(lid)
+  eq("unreachable fallback move issued", w.moves[1] and w.moves[1].cqi, 2002)
+  check("unreachable query count bounded", reach_calls <= 420, reach_calls)
+  check("unreachable fallback point closer to leader",
+    dist_sq(w.moves[1].req_x, w.moves[1].req_y, 10, 10) < dist_sq(35, 10, 10, 10))
+  orders.cancel_queue()
+end
+
+do
+  -- 兜底候选被引擎拒绝(blocked)后继续尝试下一个兜底候选
+  local w = standard_world()
+  w:set_char_pos(1001, 10, 10)
+  w:set_char_pos(2002, 35, 10)
+  w.reach_fn = function() return false end
+  w:set_blocked(25, 10)
+  bind(w)
+  local lid = make_legion(501, { 502 })
+  orders.order_follow_legion(lid)
+  eq("fallback first candidate issued", w.moves[1] and w.moves[1].req_x, 25)
+  w:advance(450)
+  eq("fallback second candidate after blocked", w.moves[2] and w.moves[2].req_x, 29)
+  orders.cancel_queue()
+end
+
+do
+  -- 可达性接口不可用(nil)：不做圆扩展采样，直接走兜底且查询次数有界
+  local w = standard_world()
+  w:set_char_pos(1001, 10, 10)
+  w:set_char_pos(2002, 35, 10)
+  bind(w)
+  local lid = make_legion(501, { 502 })
+  local reach_calls = 0
+  local ch = w:get_char(2002)
+  function ch:can_reach_position_in_stance(x, y, stance)
+    reach_calls = reach_calls + 1
+    error("reach api unavailable")
+  end
+  orders.order_follow_legion(lid)
+  check("api missing fallback move issued", w.moves[1] ~= nil and w.moves[1].cqi == 2002)
+  check("api missing query count bounded", reach_calls <= 32, reach_calls)
+  orders.cancel_queue()
+end
+
+do
+  -- 单点目标（回防省会）路径：不可直达时圆扩展取可达前沿点
+  local w = standard_world()
+  w:set_char_pos(1001, 60, 60)
+  w.char_defs[1001].region_key = "r_away"
+  w.reach_range_sq = 20 * 20
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_garrison_legion(lid, "p_home")
+  eq("defend point move issued", w.moves[1] and w.moves[1].cqi, 1001)
+  local rx, ry = w.moves[1].req_x, w.moves[1].req_y
+  check("defend point reachable", dist_sq(rx, ry, 60, 60) <= w.reach_range_sq)
+  check("defend point closer to capital", dist_sq(rx, ry, 10, 10) < dist_sq(60, 60, 10, 10))
   orders.cancel_queue()
 end
 
@@ -1224,6 +1352,23 @@ do
   check("conquer done status", contains_status(w, "orders_conquer_done"))
 end
 
+do
+  -- 主帅本回合被手动移动后再下达攻占行省：清除手动跳过标记，立即进攻
+  local w = standard_world()
+  bind(w)
+  local lid = make_legion(501, {})
+  w:set_char_pos(1001, 12, 10)
+  w:trigger_event("CharacterFinishedMovingEvent", {
+    character = function() return w:get_char(1001) end,
+  })
+  local ok, msg = orders.order_conquer_legion(lid, "p_home")
+  eq("manual conquer ok", ok, true)
+  eq("manual conquer msg", msg, "ok_conquer")
+  eq("manual conquer attacks region", #w.region_attacks, 1)
+  w:fire_halt(1001)
+  w:advance(200)
+end
+
 -- =====================================================================
 -- 5b. 持久性指令 vs 单次指令 & 远距移动修复
 -- =====================================================================
@@ -1559,7 +1704,7 @@ end
 section("6c. manual control skip")
 
 do
-  -- 主帅被手动移动后，本回合攻击指令不操纵主帅；下回合恢复
+  -- 主帅被手动移动后再显式下达攻击指令：清除手动跳过标记，立即执行
   local w = standard_world()
   add_enemy_force(w)
   bind(w)
@@ -1569,11 +1714,8 @@ do
     character = function() return w:get_char(1001) end,
   })
   orders.order_attack_legion(lid, { kind = "force", id = 900 })
-  eq("manual leader skip attack", #w.attacks, 0)
-  eq("manual leader directive kept", state.get_legion(lid).directive.mode, "attack")
-  local actions = orders.on_player_turn_start()
-  eq("manual leader next turn actions", actions, 1)
-  eq("manual leader next turn attacks", #w.attacks, 1)
+  eq("explicit order overrides manual skip", #w.attacks, 1)
+  eq("explicit order directive attack", state.get_legion(lid).directive.mode, "attack")
   w:fire_halt(1001)
   w:advance(200)
 end
@@ -1642,7 +1784,8 @@ do
   w:advance(50)
   eq("multi legion second moves after cancel", #w.moves, 2)
   eq("multi legion second move is legion2", w.moves[2] and w.moves[2].cqi, 2004)
-  check("multi legion second move near leader2", dist_sq(w.moves[2].x, w.moves[2].y, 30, 30) <= 9)
+  check("multi legion second requested reachable", dist_sq(w.moves[2].req_x, w.moves[2].req_y, 60, 60) <= (w.reach_range_sq or (40 * 40)))
+  check("multi legion second move closer to leader2", dist_sq(w.moves[2].req_x, w.moves[2].req_y, 30, 30) < dist_sq(60, 60, 30, 30))
   w:fire_halt(2004)
   w:advance(200)
   eq("multi legion second completes", orders.is_busy(), false)

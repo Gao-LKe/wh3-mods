@@ -64,3 +64,7 @@
   2. `state.lua` + `ui.lua`：`force_detail_cache` 仅缓存 `leader_name/portrait_path` 及与 `hp_unit_count` 绑定的 `hp_percent`，实时读取 `ap_percent/unit_count/unit_capacity/upkeep/strength`；打开面板优先调用 `state.reconcile()` 获取最新状态；切换主帅前先 `cancel_legion` 清理在途队列；F 快捷键在面板未开时校验 `hud_campaign` 可见性。
   3. `orders.lua`：`scripted_move_guard` 改为绑定 `step.token` 精确延迟释放避免跨步竞态误标；`CharacterFinishedMovingEvent` 与 `ForceAdoptsStance` 常驻监听前置 `state.get_legion_by_mf(mf_cqi)` O(1) 过滤与玩家派系校验；`can_char_reach_position` 传入当前真实 `info.stance`。
   4. 四套离线单测全绿（state 355 / orders 332 / ui 270 / templates 28，共 985 项），重新打包部署 `data/`。
+
+## 2026-12-17
+- 修复下达攻占行省/攻击敌军后主帅有行动力却不行动：根因是主帅本回合被手动移动过会留下 `manual_controlled` 标记，显式指令仍被跳过；现四个公开军团指令接口（跟随/驻守/攻击/攻占）下达时清除该军团全员的手动跳过标记。单测 orders 333 全绿（新增手动移动后下达攻占立即进攻用例），重新打包部署 `data/`。
+- 统一 Move 到达点算法为有界圆扩展：锚点直达 → 不可直达时以目标 A 为圆心逐圈扩大、9 方向采样取可达前沿交点（`can_reach_position_in_stance` 判定）→ 直线采样兜底 → 引擎直投兜底；半径上限 36、方向基准朝 B、查询预算 360，接口返回 nil 立即停止采样。移除 `build_engine_move_candidates` 与 `filter_char_reachable`。单测 orders 352 全绿（新增障碍带/竖墙绕行、不可达预算有界、blocked 兜底续试、接口不可用、单点回防前沿等用例）。

@@ -5,7 +5,12 @@
 > 对应源码：`src/script/legion_manager/orders.lua`，离线测试：`tools/test_orders.lua`。
 
 ## 0. 代码层次（2026-12-15 收口）
-- **上层移动候选结合引擎路径（副队）**：新增 `build_engine_move_candidates` 供 `create_follow_task` 与作战 `stage_position` 使用：本回合有可达环点时保持原环点优先 + 最近可达点兜底；环点本回合全部不可达（副队离主帅/目标较远）时，直接把未过滤环点按顺序作为 `cm:move_to` 目标交给引擎路径规划，走到行动力尽头后本回合收队、下回合由任务重新计算，最后仍附旧最近可达点作为引擎拒绝时的兜底。
+- **有界圆扩展 Move 算法（2026-12-17）**：`build_reachable_move_candidates` 统一跟随/回防/靠近/扇形铺桩选点：
+  1. 锚点/环点 `can_reach_position_in_stance == true` → 直达（环位场景优先所有直接可达环点）；
+  2. 否则调 `find_circle_expand_point`（以目标 A 为圆心从 r=1 起逐圈扩大，在 A→B 方位及两侧共 9 个方向采样，取第一圈可达点中离 B 最近者，即圆与可达区域的交点），走到本回合可达前沿、下回合重算；
+  3. 兜底链：`build_nearest_reachable_candidates` 直线采样最近可达点（≤6 个，半径上限 `MOVE_LINE_FALLBACK_CAP=48`，全不可达退回 10/6/3 分段点）→ 环点/锚点本身交给引擎路径规划（`blocked` 探针换下一候选，耗尽本回合结束）。
+  - 有限性保证：扩展半径 `MOVE_SEARCH_RADIUS_CAP=36`、方向 9 个、单次决策共享查询预算 `MOVE_SEARCH_QUERY_BUDGET=360`；可达性接口返回 nil 时立即停止采样直接走兜底。
+  - 已移除旧 `build_engine_move_candidates`（与 `build_reachable_move_candidates` 合并）与 `filter_char_reachable`。
 - **作战靠近（approach）改为引擎路径规划**：主帅无法攻击到目标时不再自己沿直线采样候选点，而是用 `cm:find_valid_spawn_location_for_character_from_position(faction_key, tx, ty, true)` 把目标坐标吸附到合法落点（失败则用原坐标），直接 `cm:move_to(char_str, goal_x, goal_y)`（经基础 `move` step），让引擎按真实地形路径移动并停在行动力尽头；本回合 `halt` 后收队跟随，下一回合由持久指令/单次指令重新规划继续靠近。若引擎直接目标被 `blocked`，才回退旧的 `build_reachable_move_candidates` 直线候选列表（每个候选仍走基础 `move` step）。
 - **上层指令层（Task 状态机）**：`create_follow_task` / `create_defend_task` / `create_combat_task` 只负责“选谁、去哪、打谁、下一阶段”，通过 `new_move_step` / `new_attack_step` 产出基础指令，不直接碰引擎；`plan_garrison_task` / `plan_conquer_task` 组合上述 Task 实现驻守/攻占。
 - **调度层**：`dispatch_next` / `finish_step` / `schedule_advance` / 队列与 guard 监听只做单飞调度、探针与回调分发。
@@ -14,14 +19,12 @@
 - **单飞串行队列（FIFO）**：`queue / in_flight / busy`；每次仅派发 1 支军队的移动或攻击，经 `cm:notify_on_character_movement` + `cm:notify_on_character_halt` 等待停步，延迟 150ms 推进下一步；配 8s `real_callback` 兜底（检测仍在移动则续等）。
 - **执行期动态熔断**：队列启动时临时注册 `PendingBattle` 与 `DilemmaIssuedEvent` 监听，触发即清空队列；队列结束或取消时立刻 `core:remove_listener` 卸载（平时常驻监听为 **0**）。
 - **玩家回合开始统一触发**：入口 `legion_manager.lua` 常驻监听 `FactionTurnStart`（仅玩家派系）在 `reconcile()` 后延迟 0.5s 调 `orders.on_player_turn_start()`。
-- **底层「到达目标」移动候选规划（统一抽象）**：`build_reachable_move_candidates(info, tx, ty, ref_x, ref_y, ring_radius, slot_idx, occupied, max_cands)`：
-  1. 优先返回围绕锚点 `(tx,ty)`、朝参考点一侧的 R=ring_radius 扇形候选，并用 `character:can_reach_position_in_stance(..., stance)`（使用角色当前 `info.stance`，空时回退 `"MILITARY_FORCE_ACTIVE_STANCE_TYPE_DEFAULT"`）过滤本回合可达点；
-  2. 追加沿「锚点 → 角色」连线从 `ring_radius` 向外搜索的行动力内最接近锚点可达点（最多 6 个回退候选；若一个都不可达则退回 10/6/3 格分段靠近）；
-  3. `ring_radius <= 0` 时直接以锚点为首选（用于回防省会），不可达同样回退最近可达点。
+- **底层「到达目标」移动候选规划（统一抽象）**：`build_reachable_move_candidates(info, tx, ty, ref_x, ref_y, ring_radius, slot_idx, occupied, max_cands)` 见第 0 节有界圆扩展算法；`can_reach_position_in_stance` 使用角色当前 `info.stance`，空时回退 `"MILITARY_FORCE_ACTIVE_STANCE_TYPE_DEFAULT"`。
   - 上层复用：`create_follow_task`（跟随主帅 R=2）、`create_defend_task`（回防城池）、作战 `approach`（主帅靠近目标）、`stage_position`（副队扇形铺桩 R=3）全部调用该函数。
 - **手动移动主帅跟随 & 手动操作跳过**：`orders.init` 注册 `CharacterFinishedMovingEvent` 常驻监听（前置 `state.get_legion_by_mf(mf_cqi)` O(1) 过滤与玩家派系校验），通过存放递增 `step.token` 的 `scripted_move_guard` 区分脚本移动与玩家手动移动（600ms 延迟清理仅在 token 匹配时置 `nil`，不误清后续新步骤）：
   - 手动移动主帅：取消该军团本回合非 follow 任务（指令保留）、取消旧 follow 任务，按新坐标重新派发副队跟随；
   - 手动移动任意军团成员：标记 `manual_controlled[mf]` 为当前回合，回合内 follow/defend/combat 任务跳过操纵该将领（副队仍可被其他副队跟随任务移动，主帅被手动控制时作战任务本回合不操纵主帅）；
+  - 玩家通过模组面板显式下达军团指令（`order_follow_legion` / `order_garrison_legion` / `order_attack_legion` / `order_conquer_legion`）时清除该军团全员的本回合手动跳过标记，保证指令立即执行；
   - `on_player_turn_start` 清空上一回合手动标记。
 - **跟随主帅姿态同步**：`get_force_info` 读取 `mf:active_stance()` 存入 `stance`（回退 `gen:active_stance/stance` 与 DEFAULT）。`sync_legion_follow_stance` 让副队镜像主帅当前姿态（强行军/扎营/拦路劫掠/伏击等，回到默认姿态也会同步回来）：
   - 通过 `mf:can_activate_stance(stance)` 预判（不可激活则跳过并写 trace），非默认姿态可行时调用 `cm:force_character_force_into_stance(char_str, stance)`；默认姿态直接切换；

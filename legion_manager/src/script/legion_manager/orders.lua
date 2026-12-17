@@ -73,6 +73,23 @@ local MAX_CHASE_ROUNDS = 3
 local MAX_SPOT_TRIES = 2
 local NEARBY_PROVINCE_HOPS = 1
 
+-- 朝向目标点的有界圆扩展搜索参数（限制半径、方向数与查询总数，保证有限且开销可控）
+local MOVE_SEARCH_RADIUS_CAP = 36
+local MOVE_SEARCH_QUERY_BUDGET = 360
+local MOVE_LINE_FALLBACK_CAP = 48
+-- 以 A→B 方位为基准的 9 个方向（0° 优先，随后 ±22.5°、±45°、±67.5°、±90°）
+local MOVE_SEARCH_DIRS = {
+  { c = 1.00000, s = 0.00000 },
+  { c = 0.92388, s = 0.38268 },
+  { c = 0.92388, s = -0.38268 },
+  { c = 0.70711, s = 0.70711 },
+  { c = 0.70711, s = -0.70711 },
+  { c = 0.38268, s = 0.92388 },
+  { c = 0.38268, s = -0.92388 },
+  { c = 0.00000, s = 1.00000 },
+  { c = 0.00000, s = -1.00000 },
+}
+
 -- 指令分为持久性指令（每回合自动重新评估执行）与单次指令（仅下达当次执行）
 local PERSISTENT_DIRECTIVE_MODES = { garrison = true, conquer = true }
 local ONE_SHOT_DIRECTIVE_MODES = { attack = true }
@@ -228,6 +245,24 @@ local function mark_manual_controlled(mf_cqi)
     return
   end
   manual_controlled[mf] = current_turn_number()
+end
+
+-- 玩家通过模组面板显式下达军团指令时，清除该军团本回合的手动操作跳过标记
+local function clear_manual_controlled_for_legion(legion)
+  if type(legion) ~= "table" then
+    return
+  end
+  local leader = to_int(legion.leader_mf_cqi)
+  if leader ~= nil then
+    manual_controlled[leader] = nil
+  end
+  local members = legion.members or {}
+  for i = 1, #members do
+    local mf = to_int(members[i])
+    if mf ~= nil then
+      manual_controlled[mf] = nil
+    end
+  end
 end
 
 local function clear_scripted_guard(mf_cqi, token, delay_ms)
@@ -920,19 +955,7 @@ local function can_char_reach_position(info, x, y)
   return nil
 end
 
-local function filter_char_reachable(info, cands)
-  local out = {}
-  for i = 1, #(cands or {}) do
-    local pt = cands[i]
-    local can = can_char_reach_position(info, pt.x, pt.y)
-    if can ~= false then
-      out[#out + 1] = pt
-    end
-  end
-  return out
-end
-
--- 沿锚点 (tx,ty) 到角色连线的反方向，从 min_r 向外搜索角色本回合可达的最近点（最多 6 个回退候选）
+-- 沿锚点 (tx,ty) 到角色连线的反方向，从 min_r 向外搜索角色本回合可达的最近点（最多 6 个回退候选，半径有上限）
 local function build_nearest_reachable_candidates(info, tx, ty, min_r)
   local out = {}
   if info == nil or tx == nil or ty == nil then
@@ -951,6 +974,9 @@ local function build_nearest_reachable_candidates(info, tx, ty, min_r)
     start_r = 1
   end
   local max_r = math.floor(d)
+  if max_r > MOVE_LINE_FALLBACK_CAP then
+    max_r = MOVE_LINE_FALLBACK_CAP
+  end
   for r = start_r, max_r do
     local px = math.floor(tx + ux * r + 0.5)
     local py = math.floor(ty + uy * r + 0.5)
@@ -972,82 +998,166 @@ local function build_nearest_reachable_candidates(info, tx, ty, min_r)
   return out
 end
 
+-- 有界圆扩展：以目标点 A=(ax,ay) 为圆心从 min_r 起逐圈扩大，在 A→B 方位及两侧共 9 个方向采样，
+-- 找到第一圈中本回合行动力可达的采样点（同圈多个可达点取离 B 最近者，即朝向 B 的交点）。
+-- 半径上限 MOVE_SEARCH_RADIUS_CAP，所有调用共享查询预算 budget.left（初始 MOVE_SEARCH_QUERY_BUDGET），
+-- 可达性接口不可用（返回 nil）或预算耗尽立即返回 nil，由上层兜底处理。
+local function find_circle_expand_point(info, ax, ay, min_r, budget)
+  if info == nil or info.gen == nil or info.ap <= 0 or ax == nil or ay == nil then
+    return nil
+  end
+  if budget ~= nil and (budget.left or 0) <= 0 then
+    return nil
+  end
+  local bx, by = info.pos_x or 0, info.pos_y or 0
+  local dx, dy = bx - ax, by - ay
+  local d = math.sqrt(dx * dx + dy * dy)
+  if d <= 0.001 then
+    return nil
+  end
+  local ux, uy = dx / d, dy / d
+  local start_r = min_r ~= nil and min_r or 1
+  if start_r < 1 then
+    start_r = 1
+  end
+  local max_r = math.floor(d)
+  if max_r > MOVE_SEARCH_RADIUS_CAP then
+    max_r = MOVE_SEARCH_RADIUS_CAP
+  end
+  if max_r < start_r then
+    return nil
+  end
+  local bx_i, by_i = math.floor(bx + 0.5), math.floor(by + 0.5)
+  local seen = {}
+  for r = start_r, max_r do
+    local best = nil
+    local best_dsq = nil
+    for i = 1, #MOVE_SEARCH_DIRS do
+      if budget ~= nil then
+        if (budget.left or 0) <= 0 then
+          return nil
+        end
+        budget.left = budget.left - 1
+      end
+      local dir = MOVE_SEARCH_DIRS[i]
+      local rx = ux * dir.c - uy * dir.s
+      local ry = ux * dir.s + uy * dir.c
+      local px = math.floor(ax + rx * r + 0.5)
+      local py = math.floor(ay + ry * r + 0.5)
+      local k = tostring(px) .. ":" .. tostring(py)
+      if not seen[k] and not (px == bx_i and py == by_i) then
+        seen[k] = true
+        local can = can_char_reach_position(info, px, py)
+        if can == nil then
+          -- 可达性接口不可用：不做采样，交由上层兜底
+          return nil
+        end
+        if can == true then
+          local dsq = (px - bx) * (px - bx) + (py - by) * (py - by)
+          if best == nil or dsq < best_dsq then
+            best = { x = px, y = py, key = k }
+            best_dsq = dsq
+          end
+          if i == 1 then
+            -- 朝向 B 的采样点已是同圈离 B 最近点
+            return best
+          end
+        end
+      end
+    end
+    if best ~= nil then
+      return best
+    end
+  end
+  return nil
+end
+
 -- 统一的「向锚点移动」候选点规划（上层跟随/防守/扇形铺开/靠近共用）：
--- 1) 优先返回围绕 (tx,ty)、朝向 (ref_x,ref_y) 一侧的 R=ring_radius 扇形候选（按原版可达性接口过滤）；
--- 2) 追加行动力内最接近锚点的可达点作为引擎拒绝候选时的回退。
--- ring_radius <= 0 时直接以锚点本身为首选，再做最近可达点回退。
+-- 1) 锚点可直接到达 -> 直达锚点（环位场景优先所有可直接到达的环位）；
+-- 2) 不可直达 -> 对目标做有界圆扩展，取可达前沿点（本回合走到行动力尽头，下回合重算）；
+-- 3) 兜底链：沿直线采样最近可达点 -> 锚点/环位本身交给引擎路径规划（引擎拒绝时由上层换候选）。
+-- 所有搜索半径与查询次数均有上限，不会无界扩大。
 local function build_reachable_move_candidates(info, tx, ty, ref_x, ref_y, ring_radius, slot_idx, occupied, max_ring_cands)
   local out = {}
   if info == nil or tx == nil or ty == nil then
     return out
   end
   local seen = {}
-  local function append(pt)
-    if pt == nil then
+  local function append(x, y)
+    if x == nil or y == nil then
       return
     end
-    local k = pt.key or (tostring(pt.x) .. ":" .. tostring(pt.y))
+    local k = tostring(x) .. ":" .. tostring(y)
     if not seen[k] then
       seen[k] = true
-      out[#out + 1] = { x = pt.x, y = pt.y, key = k }
+      out[#out + 1] = { x = x, y = y, key = k }
     end
   end
+  local budget = { left = MOVE_SEARCH_QUERY_BUDGET }
+
   if ring_radius ~= nil and ring_radius > 0 then
     local ring = build_ring_candidates(
       tx, ty, ref_x, ref_y,
       ring_radius, slot_idx, occupied, max_ring_cands or MAX_SPOT_TRIES
     )
-    ring = filter_char_reachable(info, ring)
+    -- 1) 可直接到达的环点优先
+    local direct_any = false
     for i = 1, #ring do
-      append(ring[i])
+      local pt = ring[i]
+      if can_char_reach_position(info, pt.x, pt.y) == true then
+        append(pt.x, pt.y)
+        direct_any = true
+      end
     end
-  else
-    local can = can_char_reach_position(info, tx, ty)
-    if can ~= false then
-      append({ x = tx, y = ty, key = tostring(tx) .. ":" .. tostring(ty) })
+    -- 2) 环点均不可直达：对每个环点做有界圆扩展找可达前沿交点
+    if not direct_any then
+      for i = 1, #ring do
+        if budget.left <= 0 then
+          break
+        end
+        local expand = find_circle_expand_point(info, ring[i].x, ring[i].y, 1, budget)
+        if expand ~= nil then
+          append(expand.x, expand.y)
+        end
+      end
     end
+    -- 3) 兜底：直线最近可达点 + 环点本身交给引擎路径规划
+    local fallback = build_nearest_reachable_candidates(info, tx, ty, ring_radius)
+    for i = 1, #fallback do
+      append(fallback[i].x, fallback[i].y)
+    end
+    if not direct_any then
+      for i = 1, #ring do
+        append(ring[i].x, ring[i].y)
+      end
+    end
+    return out
   end
-  local min_r = (ring_radius ~= nil and ring_radius > 0) and ring_radius or 3
-  local fallback = build_nearest_reachable_candidates(info, tx, ty, min_r)
-  for i = 1, #fallback do
-    append(fallback[i])
-  end
-  return out
-end
 
--- 上层移动目标候选（结合引擎路径规划）：
--- 若本回合有可达环点，保持原有环点优先 + 最近可达点兜底；
--- 若环点本回合全部不可达（目标较远），优先返回环点本身作为引擎 move_to 目标，
--- 让引擎按真实地形路径推进并停在行动力尽头（下回合由上层任务重新计算），
--- 最后再附上旧的最近可达点作为引擎拒绝目标时的兜底。
-local function build_engine_move_candidates(info, tx, ty, ref_x, ref_y, ring_radius, slot_idx, occupied, max_ring_cands)
-  if ring_radius == nil or ring_radius <= 0 then
-    return build_reachable_move_candidates(info, tx, ty, ref_x, ref_y, ring_radius, slot_idx, occupied, max_ring_cands)
-  end
-  local ring = build_ring_candidates(tx, ty, ref_x, ref_y, ring_radius, slot_idx, occupied, max_ring_cands or MAX_SPOT_TRIES)
-  local reachable_ring = filter_char_reachable(info, ring)
-  local old = build_reachable_move_candidates(info, tx, ty, ref_x, ref_y, ring_radius, slot_idx, occupied, max_ring_cands)
-  if #reachable_ring > 0 then
-    return old
-  end
-  local out = {}
-  local seen = {}
-  local function append(pt)
-    if pt == nil then
-      return
+  -- 单点目标 A：直达 -> 有界圆扩展 -> 直线回退 -> 引擎直投
+  local direct = can_char_reach_position(info, tx, ty)
+  if direct == true then
+    append(tx, ty)
+    local fallback = build_nearest_reachable_candidates(info, tx, ty, 3)
+    for i = 1, #fallback do
+      append(fallback[i].x, fallback[i].y)
     end
-    local k = pt.key or (tostring(pt.x) .. ":" .. tostring(pt.y))
-    if not seen[k] then
-      seen[k] = true
-      out[#out + 1] = { x = pt.x, y = pt.y, key = k }
+    return out
+  end
+  if direct == false then
+    local expand = find_circle_expand_point(info, tx, ty, 1, budget)
+    if expand ~= nil then
+      append(expand.x, expand.y)
     end
+    local fallback = build_nearest_reachable_candidates(info, tx, ty, 3)
+    for i = 1, #fallback do
+      append(fallback[i].x, fallback[i].y)
+    end
+    append(tx, ty)
+    return out
   end
-  for i = 1, #ring do
-    append(ring[i])
-  end
-  for i = 1, #old do
-    append(old[i])
-  end
+  -- 可达性接口不可用：不做采样，直接交给引擎
+  append(tx, ty)
   return out
 end
 
@@ -1801,7 +1911,7 @@ local function create_follow_task(legion_id)
         if not self.done_mf[m.mf_cqi] then
           if m.ap > 0 and not is_manual_controlled(m.mf_cqi)
             and dist_sq(m.pos_x, m.pos_y, leader.pos_x, leader.pos_y) > FOLLOW_STOP_SQ then
-            local cands = build_engine_move_candidates(
+            local cands = build_reachable_move_candidates(
               m,
               leader.pos_x, leader.pos_y,
               m.pos_x, m.pos_y,
@@ -2266,7 +2376,7 @@ local function create_combat_task(legion_id, target, opts)
               escort_slot = escort_slot + 1
               if not self.positioned[m.mf_cqi] then
                 if m.ap > 0 and not is_manual_controlled(m.mf_cqi) then
-                  local cands = build_engine_move_candidates(
+                  local cands = build_reachable_move_candidates(
                     m, tx, ty,
                     leader.pos_x, leader.pos_y,
                     SUPPORT_RING_RADIUS, escort_slot, occupied, 5
@@ -2564,6 +2674,7 @@ function M.order_follow_legion(legion_id)
   if legion == nil then
     return false, "err_no_legion"
   end
+  clear_manual_controlled_for_legion(legion)
   M.cancel_legion(id)
   local ok = state.set_legion_directive(id, { mode = "none" })
   if not ok then
@@ -2581,12 +2692,14 @@ function M.order_garrison_legion(legion_id, province_key)
     return false, "err_no_state"
   end
   local id = to_int(legion_id)
-  if id == nil or state.get_legion(id) == nil then
+  local legion = id ~= nil and state.get_legion(id) or nil
+  if legion == nil then
     return false, "err_no_legion"
   end
   if type(province_key) ~= "string" or province_key == "" then
     return false, "err_bad_province"
   end
+  clear_manual_controlled_for_legion(legion)
   M.cancel_legion(id)
   log("order_garrison legion=" .. tostring(id) .. " prov=" .. tostring(province_key))
   local ok = state.set_legion_directive(id, { mode = "garrison", province_key = province_key })
@@ -2615,6 +2728,7 @@ function M.order_attack_legion(legion_id, target)
   if normalized == nil then
     return false, "err_bad_target"
   end
+  clear_manual_controlled_for_legion(legion)
   if normalized.kind == "force" and normalized.char_cqi == nil then
     local pre = get_force_info(normalized.id)
     if pre ~= nil then
@@ -2656,12 +2770,14 @@ function M.order_conquer_legion(legion_id, province_key)
     return false, "err_no_state"
   end
   local id = to_int(legion_id)
-  if id == nil or state.get_legion(id) == nil then
+  local legion = id ~= nil and state.get_legion(id) or nil
+  if legion == nil then
     return false, "err_no_legion"
   end
   if type(province_key) ~= "string" or province_key == "" then
     return false, "err_bad_province"
   end
+  clear_manual_controlled_for_legion(legion)
   log("order_conquer legion=" .. tostring(id) .. " prov=" .. tostring(province_key))
   M.cancel_legion(id)
   local ok = state.set_legion_directive(id, { mode = "conquer", province_key = province_key })
