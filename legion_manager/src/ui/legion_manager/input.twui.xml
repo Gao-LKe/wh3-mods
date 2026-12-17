@@ -1,43 +1,43 @@
 <?xml version="1.0"?>
 <layout version="142" comment="" precache_condition="">
 	<hierarchy>
-		<root this="D743261C-D09A-4892-B31579CF3F809785">
-			<legion_mg_input this="98EBFAB6-883E-460A-8B482728BDFB68FB">
-				<highlight this="E4FDF567-4A4C-4166-AC58773901689952"/>
+		<root this="023C2378-7954-4CA4-B4FCA01815B3ADB0">
+			<legion_mg_input this="F92AA88E-523E-4CF8-9B69480D88E7D2C9">
+				<highlight this="682B9DD8-BD10-415D-9FA6D18F847315C6"/>
 			</legion_mg_input>
 		</root>
 	</hierarchy>
 	<components>
-		<root this="D743261C-D09A-4892-B31579CF3F809785" id="root" tooltipslocalised="true" uniqueguid="D743261C-D09A-4892-B31579CF3F809785" currentstate="B305AD6B-3016-4DBA-8A42EC1B4F51EB57" defaultstate="B305AD6B-3016-4DBA-8A42EC1B4F51EB57">
+		<root this="023C2378-7954-4CA4-B4FCA01815B3ADB0" id="root" tooltipslocalised="true" uniqueguid="023C2378-7954-4CA4-B4FCA01815B3ADB0" currentstate="384EEDE4-F341-42D7-9F272FC39A3B68EE" defaultstate="384EEDE4-F341-42D7-9F272FC39A3B68EE">
 			<states>
-				<default this="B305AD6B-3016-4DBA-8A42EC1B4F51EB57" name="default" width="1600" height="900" uniqueguid="B305AD6B-3016-4DBA-8A42EC1B4F51EB57"/>
+				<default this="384EEDE4-F341-42D7-9F272FC39A3B68EE" name="default" width="1600" height="900" uniqueguid="384EEDE4-F341-42D7-9F272FC39A3B68EE"/>
 			</states>
 		</root>
-		<legion_mg_input this="98EBFAB6-883E-460A-8B482728BDFB68FB" id="legion_mg_input" priority="155" tooltipslocalised="true" uniqueguid="98EBFAB6-883E-460A-8B482728BDFB68FB" currentstate="1DCF290B-7947-414B-99813E45B0B94BCE" defaultstate="1DCF290B-7947-414B-99813E45B0B94BCE">
+		<legion_mg_input this="F92AA88E-523E-4CF8-9B69480D88E7D2C9" id="legion_mg_input" priority="155" tooltipslocalised="true" uniqueguid="F92AA88E-523E-4CF8-9B69480D88E7D2C9" currentstate="B2889D59-BDD5-4E82-9225E76C50310FE0" defaultstate="B2889D59-BDD5-4E82-9225E76C50310FE0">
 			<callbackwithcontextlist>
 				<callback_with_context callback_id="TextInput"/>
 			</callbackwithcontextlist>
 			<componentimages>
-				<component_image this="922D91A5-8846-415C-BC01733B9DB8B21F" uniqueguid="922D91A5-8846-415C-BC01733B9DB8B21F" imagepath="ui/skins/default/1x1_blank_white.png"/>
+				<component_image this="004B8B75-E7BC-4C03-BECB14CCF0AE0429" uniqueguid="004B8B75-E7BC-4C03-BECB14CCF0AE0429" imagepath="ui/skins/default/1x1_blank_white.png"/>
 			</componentimages>
 			<states>
-				<active this="1DCF290B-7947-414B-99813E45B0B94BCE" name="active" width="380" height="32" interactive="true" uniqueguid="1DCF290B-7947-414B-99813E45B0B94BCE">
+				<active this="B2889D59-BDD5-4E82-9225E76C50310FE0" name="active" width="380" height="32" interactive="true" uniqueguid="B2889D59-BDD5-4E82-9225E76C50310FE0">
 					<imagemetrics>
-						<image this="2185BA96-7A33-40AE-BDD57793E90DA887" uniqueguid="2185BA96-7A33-40AE-BDD57793E90DA887" componentimage="922D91A5-8846-415C-BC01733B9DB8B21F" width="380" height="32" colour="#7C653EFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="641E8E29-1E34-46D7-ACAA8DABF4AC5FC2" uniqueguid="641E8E29-1E34-46D7-ACAA8DABF4AC5FC2" componentimage="922D91A5-8846-415C-BC01733B9DB8B21F" width="378" height="30" colour="#0F0D0AFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="F8D51F7B-696A-4E92-A2089C92FDA24C54" uniqueguid="F8D51F7B-696A-4E92-A2089C92FDA24C54" componentimage="004B8B75-E7BC-4C03-BECB14CCF0AE0429" width="380" height="32" colour="#7C653EFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="7D201693-5EAC-469A-BC0EF61FFF4A6DAE" uniqueguid="7D201693-5EAC-469A-BC0EF61FFF4A6DAE" componentimage="004B8B75-E7BC-4C03-BECB14CCF0AE0429" width="378" height="30" colour="#0F0D0AFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text text="" textvalign="Center" texthalign="Left" textxoffset="8.00,8.00" texthbehaviour="Never split" font_m_size="12" font_m_colour="#F4EBD6FF" font_m_leading="3" fontcat_name="body_12"/>
 				</active>
 			</states>
 		</legion_mg_input>
-		<highlight this="E4FDF567-4A4C-4166-AC58773901689952" id="highlight" docking="Center" component_anchor_point="0.50,0.50" priority="156" tooltipslocalised="true" uniqueguid="E4FDF567-4A4C-4166-AC58773901689952" currentstate="083F51C6-469A-496E-9CAC031CE42B6382" defaultstate="083F51C6-469A-496E-9CAC031CE42B6382">
+		<highlight this="682B9DD8-BD10-415D-9FA6D18F847315C6" id="highlight" docking="Center" component_anchor_point="0.50,0.50" priority="156" tooltipslocalised="true" uniqueguid="682B9DD8-BD10-415D-9FA6D18F847315C6" currentstate="818DB68A-446C-4184-A98FA29F0A412A59" defaultstate="818DB68A-446C-4184-A98FA29F0A412A59">
 			<componentimages>
-				<component_image this="0E17F8DD-8807-4D63-86EC548683C4AAF1" uniqueguid="0E17F8DD-8807-4D63-86EC548683C4AAF1" imagepath="ui/skins/default/1x1_blank_white.png"/>
+				<component_image this="E5BAECA9-8C62-423B-954DDC969DF831C7" uniqueguid="E5BAECA9-8C62-423B-954DDC969DF831C7" imagepath="ui/skins/default/1x1_blank_white.png"/>
 			</componentimages>
 			<states>
-				<default this="083F51C6-469A-496E-9CAC031CE42B6382" name="default" width="10" height="20" uniqueguid="083F51C6-469A-496E-9CAC031CE42B6382">
+				<default this="818DB68A-446C-4184-A98FA29F0A412A59" name="default" width="10" height="20" uniqueguid="818DB68A-446C-4184-A98FA29F0A412A59">
 					<imagemetrics>
-						<image this="A20570AD-B8A2-4FD8-8A069FCF315F3822" uniqueguid="A20570AD-B8A2-4FD8-8A069FCF315F3822" componentimage="0E17F8DD-8807-4D63-86EC548683C4AAF1" width="10" height="20" colour="#F4EBD655" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="4C891D91-0C69-42E1-91D41533AF964FF4" uniqueguid="4C891D91-0C69-42E1-91D41533AF964FF4" componentimage="E5BAECA9-8C62-423B-954DDC969DF831C7" width="10" height="20" colour="#F4EBD655" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 				</default>
 			</states>

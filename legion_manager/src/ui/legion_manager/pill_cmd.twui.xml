@@ -1,20 +1,20 @@
 <?xml version="1.0"?>
 <layout version="142" comment="" precache_condition="">
 	<hierarchy>
-		<root this="7A2303B9-9F6F-4FB3-9F132C4C56070CC9">
-			<legion_mg_pill_cmd this="8710249B-6639-4701-80503371C303FE73"/>
+		<root this="3DBB2E0A-BD8A-4C9C-93C47822864A8D07">
+			<legion_mg_pill_cmd this="7F420881-110E-4AC2-9F52A0ACBD105A50"/>
 		</root>
 	</hierarchy>
 	<components>
-		<legion_mg_pill_cmd this="8710249B-6639-4701-80503371C303FE73" id="legion_mg_pill_cmd" priority="120" tooltipslocalised="true"
-			uniqueguid="8710249B-6639-4701-80503371C303FE73" currentstate="4AC051E2-54C0-4CAD-B88BCEA3053724B2" defaultstate="4AC051E2-54C0-4CAD-B88BCEA3053724B2">
+		<legion_mg_pill_cmd this="7F420881-110E-4AC2-9F52A0ACBD105A50" id="legion_mg_pill_cmd" priority="120" tooltipslocalised="true"
+			uniqueguid="7F420881-110E-4AC2-9F52A0ACBD105A50" currentstate="657FB9E7-39C5-427E-8CEEF7FB28CE73F2" defaultstate="657FB9E7-39C5-427E-8CEEF7FB28CE73F2">
 			<componentimages>
-				<component_image this="4599FF50-5135-48D0-A2B7FF5D60AAE4C8" uniqueguid="4599FF50-5135-48D0-A2B7FF5D60AAE4C8" imagepath="ui/skins/default/legion_manager_pill_cmd.png"/>
+				<component_image this="A071C106-C0A8-4066-9E083BB422130ED0" uniqueguid="A071C106-C0A8-4066-9E083BB422130ED0" imagepath="ui/skins/default/legion_manager_pill_cmd.png"/>
 			</componentimages>
 			<states>
-				<active this="4AC051E2-54C0-4CAD-B88BCEA3053724B2" name="active" uniqueguid="4AC051E2-54C0-4CAD-B88BCEA3053724B2" width="96" height="22" interactive="false">
+				<active this="657FB9E7-39C5-427E-8CEEF7FB28CE73F2" name="active" uniqueguid="657FB9E7-39C5-427E-8CEEF7FB28CE73F2" width="96" height="22" interactive="false">
 					<imagemetrics>
-						<image this="F65E014D-82BF-4C05-8F0CA0C91FBB2C70" uniqueguid="F65E014D-82BF-4C05-8F0CA0C91FBB2C70" componentimage="4599FF50-5135-48D0-A2B7FF5D60AAE4C8" width="96" height="22" colour="#FFFFFFFF" dockpoint="Center" canresizeheight="true" canresizewidth="true" tile="false" margin="4.00,10.00,4.00,10.00"/>
+						<image this="6527359D-B28F-490B-B22273ABF5499683" uniqueguid="6527359D-B28F-490B-B22273ABF5499683" componentimage="A071C106-C0A8-4066-9E083BB422130ED0" width="96" height="22" colour="#FFFFFFFF" dockpoint="Center" canresizeheight="true" canresizewidth="true" tile="false" margin="4.00,10.00,4.00,10.00"/>
 					</imagemetrics>
 					<component_text
 						text=""
@@ -29,10 +29,10 @@
 				</active>
 			</states>
 		</legion_mg_pill_cmd>
-		<root this="7A2303B9-9F6F-4FB3-9F132C4C56070CC9" id="root" uniqueguid="7A2303B9-9F6F-4FB3-9F132C4C56070CC9" tooltipslocalised="true"
-			currentstate="30A0FF47-6338-48D0-9BF462B7A426FD1A" defaultstate="30A0FF47-6338-48D0-9BF462B7A426FD1A">
+		<root this="3DBB2E0A-BD8A-4C9C-93C47822864A8D07" id="root" uniqueguid="3DBB2E0A-BD8A-4C9C-93C47822864A8D07" tooltipslocalised="true"
+			currentstate="B1720521-6DDA-4B0E-B5C0FD00BF197A1E" defaultstate="B1720521-6DDA-4B0E-B5C0FD00BF197A1E">
 			<states>
-				<newstate this="30A0FF47-6338-48D0-9BF462B7A426FD1A" name="NewState" uniqueguid="30A0FF47-6338-48D0-9BF462B7A426FD1A"
+				<newstate this="B1720521-6DDA-4B0E-B5C0FD00BF197A1E" name="NewState" uniqueguid="B1720521-6DDA-4B0E-B5C0FD00BF197A1E"
 					width="1600" height="900" interactive="false"/>
 			</states>
 		</root>

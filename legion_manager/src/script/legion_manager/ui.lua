@@ -5,7 +5,7 @@
 
 local M = {}
 
-local DEBUG_LOG = true
+local DEBUG_LOG = false
 
 local env = {}
 local state_ref = nil
@@ -30,6 +30,7 @@ local is_zh = true
 local panel_open = false
 local expanded_legions = {}
 local unassigned_expanded = true
+local sort_mode = "none"
 local current_page = 1
 local total_page_count = 1
 local status_text = ""
@@ -49,6 +50,7 @@ local dialog_state = nil
 local panel_clicks = {}
 local menu_clicks = {}
 local button_rects = {}
+local button_uics = {}
 
 local render_scheduled = false
 local listener_bound = false
@@ -60,6 +62,9 @@ local TPL_DIR = "ui/legion_manager/"
 local TPL = {
   PANEL = TPL_DIR .. "panel.twui.xml",
   SMOKE_TOP = TPL_DIR .. "smoke_top.twui.xml",
+  SMOKE_BOTTOM = TPL_DIR .. "smoke_bottom.twui.xml",
+  SCROLL_LIST = TPL_DIR .. "scroll_list.twui.xml",
+  ROW_HOST = TPL_DIR .. "row_host.twui.xml",
   HEADER = TPL_DIR .. "header.twui.xml",
   FOOTER = TPL_DIR .. "footer.twui.xml",
   LABEL = TPL_DIR .. "label.twui.xml",
@@ -109,6 +114,7 @@ local ICON = {
   DELETE = "ui/skins/default/legion_manager_delete.png",
   NEW_LEGION = "ui/skins/default/legion_manager_new_legion.png",
   REFRESH = "ui/skins/default/legion_manager_refresh.png",
+  SORT = "ui/skins/default/legion_manager_sort.png",
   CLOSE = "ui/skins/default/legion_manager_close.png",
   HP = "ui/skins/default/legion_manager_hp.png",
   AP = "ui/skins/default/legion_manager_ap.png",
@@ -127,6 +133,7 @@ local ICON = {
 local ID_ENTRY = PREFIX .. "entry"
 local ID_NEW_BTN = PREFIX .. "new_btn"
 local ID_STOP_BTN = PREFIX .. "stop_btn"
+local ID_SORT_BTN = PREFIX .. "sort_btn"
 local ID_REFRESH_BTN = PREFIX .. "refresh_btn"
 local ID_CLOSE_BTN = PREFIX .. "close_btn"
 local ID_PREV_BTN = PREFIX .. "prev_btn"
@@ -167,6 +174,13 @@ local STR = {
     stop_tip = "停止当前指令队列",
     refresh_btn = "刷新",
     refresh_tip = "从引擎刷新军团与军队数据",
+    sort_tip = "排序（军团内部与散列军队内部）",
+    menu_sort_title = "军队排序",
+    sort_name = "按名称",
+    sort_upkeep = "按维护费（从大到小）",
+    sort_units = "按军队数量（从大到小）",
+    sort_current_tag = "（当前）",
+    status_sorted = "已切换排序：%s",
     close_btn = "×",
     close_tip = "关闭军团管理面板",
     section_legions = "军团列表 (%d)",
@@ -383,6 +397,13 @@ local STR = {
     stop_tip = "Stop the current order queue",
     refresh_btn = "Refresh",
     refresh_tip = "Refresh legion and force data from the engine",
+    sort_tip = "Sort armies within legions and unassigned",
+    menu_sort_title = "Sort Armies",
+    sort_name = "By Name",
+    sort_upkeep = "By Upkeep (High to Low)",
+    sort_units = "By Unit Count (High to Low)",
+    sort_current_tag = " (Current)",
+    status_sorted = "Sorted: %s",
     close_btn = "×",
     close_tip = "Close Legion Manager panel",
     section_legions = "Legions (%d)",
@@ -1461,6 +1482,7 @@ local function layout_buttons(slot, specs, right_x, y, h, clicks, top_right_x, t
       if bid ~= nil and spec.action ~= nil then
         clicks[bid] = spec.action
         button_rects[bid] = { x = bx, y = by, w = bw, h = h }
+        button_uics[bid] = b
       end
       if spec.top_right ~= true then
         cur_x = cur_x + bw + gap
@@ -1536,8 +1558,65 @@ local function compute_snapshot_totals()
   return total_forces, total_upkeep
 end
 
-local function make_row_child(pool_prefix, index, suffix, template, priority)
-  local c = make(panel, pool_prefix .. "_row_" .. index .. "_" .. suffix, template)
+local function find_child_uic(parent_uic, child_name)
+  if not valid(parent_uic) or type(child_name) ~= "string" or child_name == "" then
+    return nil
+  end
+  local ok, raw = pcall(function()
+    return parent_uic:Find(child_name)
+  end)
+  if not ok or raw == nil then
+    return nil
+  end
+  if type(raw) == "table" and valid(raw) then
+    return raw
+  end
+  if env.UIComponent ~= nil then
+    local ok_w, wrapped = pcall(function()
+      return env.UIComponent(raw)
+    end)
+    if ok_w and valid(wrapped) then
+      return wrapped
+    end
+  end
+  if valid(raw) then
+    return raw
+  end
+  return nil
+end
+
+local function list_parent()
+  if widgets ~= nil and valid(widgets.list_box) then
+    return widgets.list_box
+  end
+  return panel
+end
+
+local function adopt_into_list(container)
+  if widgets == nil or not valid(widgets.list_box) or not valid(container) then
+    return
+  end
+  pcall(function()
+    local addr = container:Address()
+    if addr ~= nil then
+      widgets.list_box:Adopt(addr)
+    end
+  end)
+end
+
+local function place_row_host(host, x, y, w, h)
+  if not valid(host) then
+    return
+  end
+  place(host, x, y, w, h)
+  pcall(function()
+    host:SetCanResizeWidth(false)
+    host:SetCanResizeHeight(false)
+  end)
+end
+
+local function make_row_child(parent_uic, pool_prefix, index, suffix, template, priority)
+  local c = make(parent_uic, pool_prefix .. "_row_" .. index .. "_" .. suffix, template)
   bump_priority(c, priority or 122)
   set_visible(c, false)
   return c
@@ -1549,63 +1628,67 @@ local function ensure_row_slot(pool, prefix, row_template, max_buttons, index, b
   end
   local slot = pool[index]
   if slot == nil then
-    slot = { buttons = {}, button_ids = {}, button_icons = {}, button_count = max_buttons, decor = {}, unit_icons = {}, prefix = prefix, index = index }
-    slot.row = make(panel, prefix .. "_row_" .. index, row_template)
+    local container = make(list_parent(), prefix .. "_host_" .. index, TPL.ROW_HOST)
+    bump_priority(container, 121)
+    set_visible(container, false)
+    local host = valid(container) and container or list_parent()
+    slot = { container = container, buttons = {}, button_ids = {}, button_icons = {}, button_count = max_buttons, decor = {}, unit_icons = {}, prefix = prefix, index = index }
+    slot.row = make(host, prefix .. "_row_" .. index, row_template)
     slot.row_id = read_method(slot.row, "Id", "")
     bump_priority(slot.row, 121)
     if prefix == "legion" then
-      slot.arrow = make_row_child(prefix, index, "arrow", TPL.ICON, 122)
-      slot.banner_box = make_row_child(prefix, index, "banner_box", TPL.ICON, 122)
-      slot.banner = make_row_child(prefix, index, "banner", TPL.ICON, 123)
-      slot.title = make_row_child(prefix, index, "title", TPL.BADGE, 122)
-      slot.stance_pill = make_row_child(prefix, index, "stance_pill", TPL.PILL_STANCE, 122)
-      slot.status = make_row_child(prefix, index, "status", TPL.PILL_CMD, 122)
-      slot.ic_army = make_row_child(prefix, index, "ic_army", TPL.ICON, 122)
-      slot.lbl_army = make_row_child(prefix, index, "lbl_army", TPL.VALUE, 122)
-      slot.ic_units = make_row_child(prefix, index, "ic_units", TPL.ICON, 122)
-      slot.lbl_units = make_row_child(prefix, index, "lbl_units", TPL.VALUE, 122)
-      slot.ic_upkeep = make_row_child(prefix, index, "ic_upkeep", TPL.ICON, 122)
-      slot.lbl_upkeep = make_row_child(prefix, index, "lbl_upkeep", TPL.VALUE, 122)
+      slot.arrow = make_row_child(host, prefix, index, "arrow", TPL.ICON, 122)
+      slot.banner_box = make_row_child(host, prefix, index, "banner_box", TPL.ICON, 122)
+      slot.banner = make_row_child(host, prefix, index, "banner", TPL.ICON, 123)
+      slot.title = make_row_child(host, prefix, index, "title", TPL.BADGE, 122)
+      slot.stance_pill = make_row_child(host, prefix, index, "stance_pill", TPL.PILL_STANCE, 122)
+      slot.status = make_row_child(host, prefix, index, "status", TPL.PILL_CMD, 122)
+      slot.ic_army = make_row_child(host, prefix, index, "ic_army", TPL.ICON, 122)
+      slot.lbl_army = make_row_child(host, prefix, index, "lbl_army", TPL.VALUE, 122)
+      slot.ic_units = make_row_child(host, prefix, index, "ic_units", TPL.ICON, 122)
+      slot.lbl_units = make_row_child(host, prefix, index, "lbl_units", TPL.VALUE, 122)
+      slot.ic_upkeep = make_row_child(host, prefix, index, "ic_upkeep", TPL.ICON, 122)
+      slot.lbl_upkeep = make_row_child(host, prefix, index, "lbl_upkeep", TPL.VALUE, 122)
       slot.decor = {
         slot.arrow, slot.banner_box, slot.banner, slot.title, slot.stance_pill, slot.status,
         slot.ic_army, slot.lbl_army, slot.ic_units, slot.lbl_units, slot.ic_upkeep, slot.lbl_upkeep,
       }
     else
-      slot.tree_line = make_row_child(prefix, index, "tree_line", TPL.ICON, 121)
-      slot.leader_bg = make_row_child(prefix, index, "leader_bg", TPL.SUBROW_COMMANDER, 121)
-      slot.pframe = make_row_child(prefix, index, "pframe", TPL.PORTRAIT, 122)
+      slot.tree_line = make_row_child(host, prefix, index, "tree_line", TPL.ICON, 121)
+      slot.leader_bg = make_row_child(host, prefix, index, "leader_bg", TPL.SUBROW_COMMANDER, 121)
+      slot.pframe = make_row_child(host, prefix, index, "pframe", TPL.PORTRAIT, 122)
       slot.portrait = make(slot.pframe, prefix .. "_row_" .. index .. "_portrait", TPL.ICON)
       bump_priority(slot.portrait, 123)
       set_visible(slot.portrait, false)
-      slot.pframe_gold = make_row_child(prefix, index, "pframe_gold", TPL.PORTRAIT_GOLD, 124)
-      slot.portrait_btn = make_row_child(prefix, index, "portrait_btn", TPL.ICON_BUTTON, 124)
+      slot.pframe_gold = make_row_child(host, prefix, index, "pframe_gold", TPL.PORTRAIT_GOLD, 124)
+      slot.portrait_btn = make_row_child(host, prefix, index, "portrait_btn", TPL.ICON_BUTTON, 124)
       slot.portrait_btn_id = read_method(slot.portrait_btn, "Id", "")
-      slot.star = make_row_child(prefix, index, "star", TPL.ICON, 125)
-      slot.subtitle = make_row_child(prefix, index, "subtitle", TPL.MUTED, 122)
-      slot.title = make_row_child(prefix, index, "title", TPL.BADGE, 122)
-      slot.leader_badge = make_row_child(prefix, index, "leader_badge", TPL.PILL_LEADER, 122)
-      slot.ic_prov = make_row_child(prefix, index, "ic_prov", TPL.ICON, 122)
-      slot.lbl_prov = make_row_child(prefix, index, "lbl_prov", TPL.MUTED, 122)
-      slot.status = make_row_child(prefix, index, "status", TPL.VALUE, 122)
-      slot.ic_units = make_row_child(prefix, index, "ic_units", TPL.ICON, 122)
-      slot.lbl_units = make_row_child(prefix, index, "lbl_units", TPL.VALUE, 122)
-      slot.ic_upkeep = make_row_child(prefix, index, "ic_upkeep", TPL.ICON, 122)
-      slot.lbl_upkeep_tag = make_row_child(prefix, index, "lbl_upkeep_tag", TPL.MUTED, 122)
-      slot.lbl_upkeep = make_row_child(prefix, index, "lbl_upkeep", TPL.BAR_LABEL, 122)
-      slot.ic_hp = make_row_child(prefix, index, "ic_hp", TPL.ICON, 122)
-      slot.lbl_hp = make_row_child(prefix, index, "lbl_hp", TPL.VALUE, 122)
-      slot.ic_move = make_row_child(prefix, index, "ic_move", TPL.ICON, 122)
-      slot.lbl_move = make_row_child(prefix, index, "lbl_move", TPL.VALUE, 122)
-      slot.bar_hp_bg = make_row_child(prefix, index, "bar_hp_bg", TPL.BAR_BG, 122)
-      slot.bar_hp_fill = make_row_child(prefix, index, "bar_hp_fill", TPL.BAR_FILL_HP, 123)
-      slot.bar_hp_text = make_row_child(prefix, index, "bar_hp_text", TPL.BAR_LABEL, 124)
-      slot.bar_ap_bg = make_row_child(prefix, index, "bar_ap_bg", TPL.BAR_BG, 122)
-      slot.bar_ap_fill = make_row_child(prefix, index, "bar_ap_fill", TPL.BAR_FILL_AP, 123)
-      slot.bar_ap_text = make_row_child(prefix, index, "bar_ap_text", TPL.BAR_LABEL, 124)
-      slot.unit_tray = make_row_child(prefix, index, "unit_tray", TPL.ICON, 122)
-      slot.vline_1 = make_row_child(prefix, index, "vline_1", TPL.VLINE, 122)
-      slot.vline_left = make_row_child(prefix, index, "vline_l", TPL.VLINE, 122)
-      slot.vline_right = make_row_child(prefix, index, "vline_r", TPL.VLINE, 122)
+      slot.star = make_row_child(host, prefix, index, "star", TPL.ICON, 125)
+      slot.subtitle = make_row_child(host, prefix, index, "subtitle", TPL.MUTED, 122)
+      slot.title = make_row_child(host, prefix, index, "title", TPL.BADGE, 122)
+      slot.leader_badge = make_row_child(host, prefix, index, "leader_badge", TPL.PILL_LEADER, 122)
+      slot.ic_prov = make_row_child(host, prefix, index, "ic_prov", TPL.ICON, 122)
+      slot.lbl_prov = make_row_child(host, prefix, index, "lbl_prov", TPL.MUTED, 122)
+      slot.status = make_row_child(host, prefix, index, "status", TPL.VALUE, 122)
+      slot.ic_units = make_row_child(host, prefix, index, "ic_units", TPL.ICON, 122)
+      slot.lbl_units = make_row_child(host, prefix, index, "lbl_units", TPL.VALUE, 122)
+      slot.ic_upkeep = make_row_child(host, prefix, index, "ic_upkeep", TPL.ICON, 122)
+      slot.lbl_upkeep_tag = make_row_child(host, prefix, index, "lbl_upkeep_tag", TPL.MUTED, 122)
+      slot.lbl_upkeep = make_row_child(host, prefix, index, "lbl_upkeep", TPL.BAR_LABEL, 122)
+      slot.ic_hp = make_row_child(host, prefix, index, "ic_hp", TPL.ICON, 122)
+      slot.lbl_hp = make_row_child(host, prefix, index, "lbl_hp", TPL.VALUE, 122)
+      slot.ic_move = make_row_child(host, prefix, index, "ic_move", TPL.ICON, 122)
+      slot.lbl_move = make_row_child(host, prefix, index, "lbl_move", TPL.VALUE, 122)
+      slot.bar_hp_bg = make_row_child(host, prefix, index, "bar_hp_bg", TPL.BAR_BG, 122)
+      slot.bar_hp_fill = make_row_child(host, prefix, index, "bar_hp_fill", TPL.BAR_FILL_HP, 123)
+      slot.bar_hp_text = make_row_child(host, prefix, index, "bar_hp_text", TPL.BAR_LABEL, 124)
+      slot.bar_ap_bg = make_row_child(host, prefix, index, "bar_ap_bg", TPL.BAR_BG, 122)
+      slot.bar_ap_fill = make_row_child(host, prefix, index, "bar_ap_fill", TPL.BAR_FILL_AP, 123)
+      slot.bar_ap_text = make_row_child(host, prefix, index, "bar_ap_text", TPL.BAR_LABEL, 124)
+      slot.unit_tray = make_row_child(host, prefix, index, "unit_tray", TPL.ICON, 122)
+      slot.vline_1 = make_row_child(host, prefix, index, "vline_1", TPL.VLINE, 122)
+      slot.vline_left = make_row_child(host, prefix, index, "vline_l", TPL.VLINE, 122)
+      slot.vline_right = make_row_child(host, prefix, index, "vline_r", TPL.VLINE, 122)
       slot.decor = {
         slot.tree_line, slot.leader_bg, slot.pframe, slot.portrait, slot.pframe_gold, slot.portrait_btn, slot.star,
         slot.subtitle, slot.title, slot.leader_badge,
@@ -1618,11 +1701,11 @@ local function ensure_row_slot(pool, prefix, row_template, max_buttons, index, b
     end
     for j = 1, max_buttons do
       local btn_tpl = (type(button_templates) == "table" and button_templates[j]) or TPL.BUTTON
-      local b = make(panel, prefix .. "_row_" .. index .. "_btn_" .. j, btn_tpl)
+      local b = make(host, prefix .. "_row_" .. index .. "_btn_" .. j, btn_tpl)
       slot.buttons[j] = b
       slot.button_ids[j] = read_method(b, "Id", "")
       bump_priority(b, 123)
-      local bi = make(panel, prefix .. "_row_" .. index .. "_btn_ic_" .. j, TPL.ICON)
+      local bi = make(host, prefix .. "_row_" .. index .. "_btn_ic_" .. j, TPL.ICON)
       slot.button_icons[j] = bi
       bump_priority(bi, 124)
       set_visible(bi, false)
@@ -1638,12 +1721,17 @@ local function ensure_section(index)
   end
   local sec = widgets.sections[index]
   if sec == nil then
-    local toggle_btn = make(panel, "section_" .. index .. "_toggle", TPL.ICON_BUTTON)
+    local container = make(list_parent(), "section_host_" .. index, TPL.ROW_HOST)
+    bump_priority(container, 121)
+    set_visible(container, false)
+    local host = valid(container) and container or list_parent()
+    local toggle_btn = make(host, "section_" .. index .. "_toggle", TPL.ICON_BUTTON)
     sec = {
-      diamond = make(panel, "section_" .. index .. "_diamond", TPL.ICON),
-      label = make(panel, "section_" .. index, TPL.LABEL),
-      count_pill = make(panel, "section_" .. index .. "_count", TPL.PILL_STANCE),
-      line = make(panel, "section_" .. index .. "_line", TPL.ACCENT),
+      container = container,
+      diamond = make(host, "section_" .. index .. "_diamond", TPL.ICON),
+      label = make(host, "section_" .. index, TPL.LABEL),
+      count_pill = make(host, "section_" .. index .. "_count", TPL.PILL_STANCE),
+      line = make(host, "section_" .. index .. "_line", TPL.ACCENT),
       toggle_btn = toggle_btn,
       toggle_id = read_method(toggle_btn, "Id", ""),
     }
@@ -1664,8 +1752,9 @@ local function ensure_divider(index)
   end
   local comp = widgets.dividers[index]
   if comp == nil then
-    comp = make(panel, "divider_" .. index, TPL.ACCENT)
+    comp = make(list_parent(), "divider_" .. index, TPL.ROW_HOST)
     bump_priority(comp, 121)
+    set_visible(comp, false)
     widgets.dividers[index] = comp
   end
   return comp
@@ -1678,6 +1767,7 @@ local function hide_panel_slots()
   local pools = { widgets.legion_rows, widgets.member_rows, widgets.unassigned_rows }
   for pi = 1, #pools do
     for _, slot in pairs(pools[pi]) do
+      set_visible(slot.container, false)
       set_visible(slot.row, false)
       if type(slot.decor) == "table" then
         for d = 1, #slot.decor do
@@ -1699,6 +1789,7 @@ local function hide_panel_slots()
   end
   for _, sec in pairs(widgets.sections) do
     if type(sec) == "table" then
+      set_visible(sec.container, false)
       set_visible(sec.diamond, false)
       set_visible(sec.label, false)
       set_visible(sec.count_pill, false)
@@ -1727,13 +1818,24 @@ local function create_panel(h)
     dividers = {},
   }
   widgets.header_smoke = make(panel, "header_smoke", TPL.SMOKE_TOP)
+  widgets.footer_smoke = make(panel, "footer_smoke", TPL.SMOKE_BOTTOM)
   widgets.header_bg = make(panel, "header_bg", TPL.HEADER)
+  widgets.scroll_list = make(panel, "scroll_list", TPL.SCROLL_LIST)
+  if valid(widgets.scroll_list) then
+    widgets.list_clip = find_child_uic(widgets.scroll_list, "list_clip")
+    if valid(widgets.list_clip) then
+      widgets.list_box = find_child_uic(widgets.list_clip, "list_box")
+    end
+    widgets.vslider = find_child_uic(widgets.scroll_list, "vslider")
+  end
   widgets.header_banner = make(panel, "header_banner", TPL.ICON)
   widgets.title = make(panel, "title", TPL.BADGE)
   widgets.header_sep = make(panel, "header_sep", TPL.VLINE)
   widgets.header_summary = make(panel, "header_summary", TPL.MUTED)
   widgets.new_btn = make(panel, "new_btn", TPL.HEADER_ICON_BTN)
   widgets.new_btn_icon = make(panel, "new_btn_icon", TPL.ICON)
+  widgets.sort_btn = make(panel, "sort_btn", TPL.HEADER_ICON_BTN)
+  widgets.sort_btn_icon = make(panel, "sort_btn_icon", TPL.ICON)
   widgets.stop_btn = make(panel, "stop_btn", TPL.BUTTON)
   widgets.refresh_btn = make(panel, "refresh_btn", TPL.HEADER_ICON_BTN)
   widgets.refresh_btn_icon = make(panel, "refresh_btn_icon", TPL.ICON)
@@ -1749,13 +1851,20 @@ local function create_panel(h)
     panel:PropagatePriority(120)
   end)
   bump_priority(widgets.header_smoke, 121)
+  bump_priority(widgets.footer_smoke, 121)
   bump_priority(widgets.header_bg, 121)
+  bump_priority(widgets.scroll_list, 121)
+  bump_priority(widgets.list_clip, 121)
+  bump_priority(widgets.list_box, 121)
+  bump_priority(widgets.vslider, 123)
   bump_priority(widgets.header_banner, 122)
   bump_priority(widgets.title, 122)
   bump_priority(widgets.header_sep, 122)
   bump_priority(widgets.header_summary, 122)
   bump_priority(widgets.new_btn, 122)
   bump_priority(widgets.new_btn_icon, 123)
+  bump_priority(widgets.sort_btn, 122)
+  bump_priority(widgets.sort_btn_icon, 123)
   bump_priority(widgets.stop_btn, 122)
   bump_priority(widgets.refresh_btn, 122)
   bump_priority(widgets.refresh_btn_icon, 123)
@@ -1897,6 +2006,50 @@ local close_menu
 
 -- ---------------- 面板渲染 ----------------
 
+local function sort_forces(list)
+  if type(list) ~= "table" or #list <= 1 or sort_mode == "none" then
+    return list
+  end
+  local copy = {}
+  for i = 1, #list do
+    copy[i] = list[i]
+  end
+  if sort_mode == "name" then
+    table.sort(copy, function(a, b)
+      local fa = type(a) == "table" and tostring(a.leader_name or "") or ""
+      local fb = type(b) == "table" and tostring(b.leader_name or "") or ""
+      local _, na = split_leader_title(fa)
+      local _, nb = split_leader_title(fb)
+      if na ~= nb then
+        return na < nb
+      end
+      if fa ~= fb then
+        return fa < fb
+      end
+      return (tonumber(a and a.mf_cqi) or 0) < (tonumber(b and b.mf_cqi) or 0)
+    end)
+  elseif sort_mode == "upkeep" then
+    table.sort(copy, function(a, b)
+      local ua = tonumber(a and a.upkeep) or 0
+      local ub = tonumber(b and b.upkeep) or 0
+      if ua ~= ub then
+        return ua > ub
+      end
+      return (tonumber(a and a.mf_cqi) or 0) < (tonumber(b and b.mf_cqi) or 0)
+    end)
+  elseif sort_mode == "units" then
+    table.sort(copy, function(a, b)
+      local ca = tonumber(a and a.unit_count) or 0
+      local cb = tonumber(b and b.unit_count) or 0
+      if ca ~= cb then
+        return ca > cb
+      end
+      return (tonumber(a and a.mf_cqi) or 0) < (tonumber(b and b.mf_cqi) or 0)
+    end)
+  end
+  return copy
+end
+
 local function build_panel_items()
   local items = {}
   local legions = (type(snapshot) == "table" and type(snapshot.legions) == "table") and snapshot.legions or {}
@@ -1919,15 +2072,16 @@ local function build_panel_items()
         height = ITEM_H_LEGION,
       }
       if is_exp and type(legion.members) == "table" then
-        for j = 1, #legion.members do
-          local member = legion.members[j]
+        local ordered_members = sort_forces(legion.members)
+        for j = 1, #ordered_members do
+          local member = ordered_members[j]
           if type(member) == "table" then
             items[#items + 1] = {
               kind = "member",
               legion = legion,
               force = member,
               is_leader = (member.mf_cqi == legion.leader_mf_cqi),
-              is_last_member = (j == #legion.members),
+              is_last_member = (j == #ordered_members),
               height = ITEM_H_MEMBER,
             }
           end
@@ -1945,8 +2099,9 @@ local function build_panel_items()
     height = ITEM_H_SECTION,
   }
   if unassigned_expanded == true then
-    for i = 1, #unassigned do
-      local force = unassigned[i]
+    local ordered_unassigned = sort_forces(unassigned)
+    for i = 1, #ordered_unassigned do
+      local force = ordered_unassigned[i]
       if type(force) == "table" then
         items[#items + 1] = { kind = "unassigned", force = force, height = ITEM_H_UNASSIGNED }
       end
@@ -1978,9 +2133,9 @@ local function render_panel()
     return
   end
   local rx, ry, rw, rh = get_root_geometry()
-  local panel_w = 1000
+  local panel_w = 1020
   local top_margin = 52
-  local bottom_reserve = 260
+  local bottom_reserve = 265
   local avail_h = rh - top_margin - bottom_reserve
   local panel_h = math.floor(math.min(760, math.max(400, avail_h)))
   local panel_x = rx + math.floor((rw - panel_w) * 0.56)
@@ -1995,26 +2150,17 @@ local function render_panel()
   if panel_x > max_x then
     panel_x = max_x
   end
-  local panel_y = ry + top_margin
-  if avail_h > panel_h then
-    local extra = math.floor((avail_h - panel_h) * 0.25)
-    if extra > 40 then
-      extra = 40
-    end
-    panel_y = panel_y + extra
-  end
-  local max_y = ry + rh - bottom_reserve - panel_h
-  if max_y < ry + top_margin then
-    max_y = ry + top_margin
-  end
-  if panel_y > max_y then
-    panel_y = max_y
+  -- 面板尽量居中偏下，紧贴底部原生军队详情栏上方（不遮挡底部详情栏）
+  local panel_y = ry + rh - bottom_reserve - panel_h
+  if panel_y < ry + top_margin then
+    panel_y = ry + top_margin
   end
   place(panel, panel_x, panel_y, panel_w, panel_h)
   set_visible(panel, true)
 
   panel_clicks = {}
   button_rects = {}
+  button_uics = {}
 
   -- 1. 通栏顶栏（50px 高，底衬原版顶部流动烟雾动画 + 半透明暗金底与渐隐金线）
   local top_bar_h = 50
@@ -2054,8 +2200,26 @@ local function render_panel()
     set_visible(widgets.refresh_btn_icon, true)
   end
 
+  local sort_w = 30
+  local sort_x = refresh_x - 8 - sort_w
+  if valid(widgets.sort_btn) then
+    place(widgets.sort_btn, sort_x, top_y, sort_w, top_h)
+    set_text(widgets.sort_btn, "")
+    set_tooltip(widgets.sort_btn, T("sort_tip"))
+    set_btn_disabled(widgets.sort_btn, false)
+    set_visible(widgets.sort_btn, true)
+    panel_clicks[ID_SORT_BTN] = { type = "open_sort_menu", button_id = ID_SORT_BTN }
+    button_rects[ID_SORT_BTN] = { x = sort_x, y = top_y, w = sort_w, h = top_h }
+    button_uics[ID_SORT_BTN] = widgets.sort_btn
+  end
+  if valid(widgets.sort_btn_icon) then
+    place(widgets.sort_btn_icon, sort_x + 7, top_y + 7, 16, 16)
+    set_image(widgets.sort_btn_icon, ICON.SORT)
+    set_visible(widgets.sort_btn_icon, true)
+  end
+
   local new_w = 30
-  local new_x = refresh_x - 8 - new_w
+  local new_x = sort_x - 8 - new_w
   place(widgets.new_btn, new_x, top_y, new_w, top_h)
   set_text(widgets.new_btn, "")
   set_tooltip(widgets.new_btn, T("new_tip"))
@@ -2103,33 +2267,78 @@ local function render_panel()
     set_visible(widgets.header_summary, true)
   end
 
-  -- 2. 列表区（扁平化虚拟表 + 分页）
+  -- 2. 原生 Listview 滚动列表区（取消分页，全部条目铺入 list_box，右侧 vslider 滚动）
   local list_top_pad = 12
   local bottom_bar_h = 44
   local list_x = panel_x + 20
   local list_y = panel_y + top_bar_h + list_top_pad
-  local list_w = panel_w - 40
+  local list_w = 960
+  local scroll_w = list_w + 24
   local list_h = panel_h - top_bar_h - list_top_pad - bottom_bar_h - 6
   if list_h < 60 then
     list_h = 60
   end
 
   local items = build_panel_items()
-  local pages = paginate_items(items, list_h)
-  total_page_count = #pages
-  if total_page_count < 1 then
-    total_page_count = 1
+  local total_h = 0
+  for i = 1, #items do
+    total_h = total_h + (tonumber(items[i].height) or 0)
   end
-  if current_page < 1 then
-    current_page = 1
+  total_h = total_h + 6
+  total_page_count = 1
+  current_page = 1
+  local page_items = items
+
+  local max_scroll = math.max(0, total_h - list_h)
+  if valid(widgets.scroll_list) then
+    place(widgets.scroll_list, list_x, list_y, scroll_w, list_h)
+    set_visible(widgets.scroll_list, true)
   end
-  if current_page > total_page_count then
-    current_page = total_page_count
+  if valid(widgets.list_clip) then
+    place(widgets.list_clip, list_x, list_y, list_w, list_h)
+    set_visible(widgets.list_clip, true)
   end
-  local page_items = pages[current_page] or {}
+  if valid(widgets.vslider) then
+    local vs_h = math.max(40, list_h - 32)
+    place(widgets.vslider, list_x + list_w + 8, list_y + 16, 10, vs_h)
+    set_visible(widgets.vslider, max_scroll > 0)
+  end
+
+  local base_y = list_y
+  if valid(widgets.list_box) then
+    local ok_pos, _, cur_lb_y = pcall(function()
+      return widgets.list_box:Position()
+    end)
+    if max_scroll <= 0 then
+      base_y = list_y
+      if not ok_pos or cur_lb_y ~= list_y then
+        pcall(function()
+          widgets.list_box:MoveTo(list_x, list_y)
+        end)
+      end
+    elseif ok_pos and type(cur_lb_y) == "number" then
+      local clamped_y = cur_lb_y
+      if clamped_y > list_y then
+        clamped_y = list_y
+      elseif clamped_y < list_y - max_scroll then
+        clamped_y = list_y - max_scroll
+      end
+      base_y = clamped_y
+      if clamped_y ~= cur_lb_y then
+        pcall(function()
+          widgets.list_box:MoveTo(list_x, clamped_y)
+        end)
+      end
+    else
+      pcall(function()
+        widgets.list_box:MoveTo(list_x, list_y)
+      end)
+    end
+    set_visible(widgets.list_box, true)
+  end
 
   hide_panel_slots()
-  local y = list_y
+  local y = base_y
   local leg_i, mem_i, una_i, sec_i, div_i = 0, 0, 0, 0, 0
   local content_right = list_x + list_w - 12
 
@@ -2367,7 +2576,8 @@ local function render_panel()
       if comp == nil then
         local prefix = slot.prefix or "member"
         local index = slot.index or 0
-        comp = make(panel, prefix .. "_row_" .. index .. "_uc_" .. i, TPL.ICON)
+        local uc_parent = valid(slot.container) and slot.container or list_parent()
+        comp = make(uc_parent, prefix .. "_row_" .. index .. "_uc_" .. i, TPL.ICON)
         bump_priority(comp, 123)
         set_visible(comp, false)
         unit_icons[i] = comp
@@ -2423,6 +2633,7 @@ local function render_panel()
       if is_visible and bid ~= nil and spec.action ~= nil then
         panel_clicks[bid] = spec.action
         button_rects[bid] = { x = bx, y = by, w = bw, h = bh }
+        button_uics[bid] = b
       end
     end
 
@@ -2491,12 +2702,77 @@ local function render_panel()
     })
   end
 
+  -- Pass 1：先构建所有可见项的 row_host 骨架（锁定尺寸、按序 Adopt），再调 list_box:Layout() 让引擎算出真实屏幕坐标
+  local row_entries = {}
+  local p1_y = base_y
   for ii = 1, #page_items do
     local it = page_items[ii]
-    local ok_item, err_item = xpcall(function()
+    local rec = { it = it, y_fallback = p1_y }
     if it.kind == "section" then
       sec_i = sec_i + 1
       local sec = ensure_section(sec_i)
+      rec.sec = sec
+      rec.container = type(sec) == "table" and sec.container or nil
+    elseif it.kind == "divider" then
+      div_i = div_i + 1
+      local div = ensure_divider(div_i)
+      rec.div = div
+      rec.container = div
+    elseif it.kind == "legion" then
+      leg_i = leg_i + 1
+      local slot = ensure_row_slot(widgets.legion_rows, "legion", TPL.ROW, 3, leg_i, {
+        [1] = TPL.ICON_BUTTON,
+        [2] = TPL.ICON_BUTTON,
+        [3] = TPL.ICON_BUTTON,
+      })
+      rec.slot = slot
+      rec.idx = leg_i
+      rec.container = slot ~= nil and slot.container or nil
+    elseif it.kind == "member" then
+      mem_i = mem_i + 1
+      local slot = ensure_row_slot(widgets.member_rows, "member", TPL.SUBROW, 5, mem_i, CARD_ROW_BUTTON_TEMPLATES)
+      rec.slot = slot
+      rec.idx = mem_i
+      rec.container = slot ~= nil and slot.container or nil
+    elseif it.kind == "unassigned" then
+      una_i = una_i + 1
+      local slot = ensure_row_slot(widgets.unassigned_rows, "unassigned", TPL.SUBROW, 5, una_i, CARD_ROW_BUTTON_TEMPLATES)
+      rec.slot = slot
+      rec.idx = una_i
+      rec.container = slot ~= nil and slot.container or nil
+    end
+    if valid(rec.container) then
+      place_row_host(rec.container, list_x, p1_y, list_w, it.height)
+      set_visible(rec.container, true)
+      adopt_into_list(rec.container)
+    end
+    row_entries[ii] = rec
+    p1_y = p1_y + it.height
+  end
+  if valid(widgets.list_box) then
+    pcall(function()
+      widgets.list_box:SetCanResizeWidth(false)
+      widgets.list_box:SetCanResizeHeight(true)
+      widgets.list_box:Layout()
+    end)
+  end
+
+  -- Pass 2：按引擎 Layout 后每个 row_host 的真实屏幕坐标填充行内控件，与滚动偏移彻底解耦
+  for ii = 1, #row_entries do
+    local rec = row_entries[ii]
+    local it = rec.it
+    y = rec.y_fallback
+    if valid(rec.container) then
+      local ok_rp, _, ry_c = pcall(function()
+        return rec.container:Position()
+      end)
+      if ok_rp and type(ry_c) == "number" then
+        y = ry_c
+      end
+    end
+    local ok_item, err_item = xpcall(function()
+    if it.kind == "section" then
+      local sec = rec.sec
       if type(sec) == "table" and valid(sec.label) then
         local sec_text = tostring(it.text or "")
         local lbl_w = math.max(60, estimate_text_px(sec_text, 14) + 12)
@@ -2538,16 +2814,10 @@ local function render_panel()
         end
       end
     elseif it.kind == "divider" then
-      -- 分组之间使用留白间距，横线已融入下一分组标题右侧
-      div_i = div_i + 1
+      -- 留白容器已在 Pass 1 定位并 Adopt
     elseif it.kind == "legion" then
-      leg_i = leg_i + 1
       local legion = it.legion
-      local slot = ensure_row_slot(widgets.legion_rows, "legion", TPL.ROW, 3, leg_i, {
-        [1] = TPL.ICON_BUTTON,
-        [2] = TPL.ICON_BUTTON,
-        [3] = TPL.ICON_BUTTON,
-      })
+      local slot = rec.slot
       if slot ~= nil and valid(slot.row) then
         local specs = {
           {
@@ -2672,11 +2942,10 @@ local function render_panel()
         log("legion slot invalid! idx=" .. tostring(leg_i) .. " row_valid=" .. tostring(slot ~= nil and valid(slot.row)))
       end
     elseif it.kind == "member" then
-      mem_i = mem_i + 1
       local legion = it.legion
       local force = it.force
       local is_leader = it.is_leader == true
-      local slot = ensure_row_slot(widgets.member_rows, "member", TPL.SUBROW, 5, mem_i, CARD_ROW_BUTTON_TEMPLATES)
+      local slot = rec.slot
       if slot ~= nil and valid(slot.row) then
         render_member_card(slot, force, list_x + 16, y + 3, list_w - 16, CARD_H_MEMBER, {
           is_leader = is_leader,
@@ -2685,16 +2954,15 @@ local function render_panel()
         })
       end
     elseif it.kind == "unassigned" then
-      una_i = una_i + 1
       local force = it.force
-      local slot = ensure_row_slot(widgets.unassigned_rows, "unassigned", TPL.SUBROW, 5, una_i, CARD_ROW_BUTTON_TEMPLATES)
+      local slot = rec.slot
       if slot ~= nil and valid(slot.row) then
         render_member_card(slot, force, list_x, y + 3, list_w, CARD_H_MEMBER, {
           is_unassigned = true,
           force_name = force.leader_name,
         })
       else
-        log("unassigned slot invalid! idx=" .. tostring(una_i) .. " row_valid=" .. tostring(slot ~= nil and valid(slot.row)))
+        log("unassigned slot invalid! idx=" .. tostring(rec.idx) .. " row_valid=" .. tostring(slot ~= nil and valid(slot.row)))
       end
     end
     end, function(e)
@@ -2706,37 +2974,95 @@ local function render_panel()
     if not ok_item then
       log("render item[" .. tostring(ii) .. "] kind=" .. tostring(it.kind) .. " ERROR: " .. tostring(err_item))
     end
-    y = y + it.height
   end
 
-  -- 3. 底部栏（42px 暗底 + 顶部细金线）：左分页 + 右绿点状态提示
+  -- 仅由 list_box 原生 LayoutEngine(sizetocontent) 汇总真实高度，并用带 false 的 1px 宽度抖动通知 Listview 刷新 vslider 上限
+  local function nudge_scroll_list()
+    if not valid(panel) or widgets == nil then
+      return
+    end
+    if valid(widgets.list_box) then
+      pcall(function()
+        widgets.list_box:SetCanResizeWidth(false)
+        widgets.list_box:SetCanResizeHeight(true)
+        widgets.list_box:Layout()
+      end)
+    end
+    if valid(widgets.scroll_list) then
+      pcall(function()
+        widgets.scroll_list:SetCanResizeWidth(true)
+        widgets.scroll_list:SetCanResizeHeight(true)
+        widgets.scroll_list:Resize(scroll_w - 1, list_h, false)
+        widgets.scroll_list:Resize(scroll_w, list_h, false)
+        widgets.scroll_list:Layout()
+      end)
+    end
+    if valid(widgets.list_clip) and (read_method(widgets.list_clip, "Width", 0) ~= list_w or read_method(widgets.list_clip, "Height", 0) ~= list_h) then
+      place(widgets.list_clip, list_x, list_y, list_w, list_h)
+    end
+    if valid(widgets.vslider) then
+      local vs_h = math.max(40, list_h - 32)
+      if read_method(widgets.vslider, "Height", 0) ~= vs_h then
+        place(widgets.vslider, list_x + list_w + 8, list_y + 16, 10, vs_h)
+      end
+    end
+    if valid(widgets.list_box) then
+      pcall(function()
+        local ok_p, _, cur_y = pcall(function()
+          return widgets.list_box:Position()
+        end)
+        if ok_p and type(cur_y) == "number" then
+          if max_scroll <= 0 and cur_y ~= list_y then
+            widgets.list_box:MoveTo(list_x, list_y)
+          elseif max_scroll > 0 and cur_y < list_y - max_scroll then
+            widgets.list_box:MoveTo(list_x, list_y - max_scroll)
+          end
+        end
+      end)
+    end
+    local lb_h = valid(widgets.list_box) and read_method(widgets.list_box, "Height", -1) or -1
+    local lc_h = valid(widgets.list_clip) and read_method(widgets.list_clip, "Height", -1) or -1
+    local vs_max, vs_val = "?", "?"
+    if valid(widgets.vslider) and type(widgets.vslider.GetProperty) == "function" then
+      local ok1, v1 = pcall(function() return widgets.vslider:GetProperty("maxValue") end)
+      local ok2, v2 = pcall(function() return widgets.vslider:GetProperty("Value") end)
+      if ok1 then vs_max = tostring(v1) end
+      if ok2 then vs_val = tostring(v2) end
+    end
+    file_log("scroll items=" .. tostring(#page_items) .. " total_h=" .. tostring(total_h)
+      .. " list_h=" .. tostring(list_h) .. " max_scroll=" .. tostring(max_scroll)
+      .. " lb_h=" .. tostring(lb_h) .. " lc_h=" .. tostring(lc_h)
+      .. " vs_max=" .. vs_max .. " vs_val=" .. vs_val)
+  end
+  nudge_scroll_list()
+  local cm = env.cm
+  if cm ~= nil and type(cm.real_callback) == "function" then
+    pcall(function()
+      cm:real_callback(function()
+        if panel_open then
+          nudge_scroll_list()
+        end
+      end, 15)
+    end)
+  end
+
+  -- 3. 底部栏（42px 半透明暗金底 + 底部原版流动烟雾动画 + 顶部渐隐金线）：移除分页按钮，仅保留绿点 + 状态提示
   local footer_h = 42
   local footer_y = panel_y + panel_h - footer_h - 1
+  if valid(widgets.footer_smoke) then
+    place(widgets.footer_smoke, panel_x + 2, panel_y + panel_h - 182, panel_w - 4, 180)
+    set_visible(widgets.footer_smoke, true)
+  end
   if valid(widgets.footer_bg) then
     place(widgets.footer_bg, panel_x + 1, footer_y, panel_w - 2, footer_h)
     set_visible(widgets.footer_bg, true)
   end
 
-  local prev_x = panel_x + 20
-  local btn_y = footer_y + 8
-  place(widgets.prev_btn, prev_x, btn_y, 26, 26)
-  set_text(widgets.prev_btn, T("prev_btn"))
-  set_tooltip(widgets.prev_btn, T("tip_prev"))
-  set_btn_disabled(widgets.prev_btn, current_page <= 1)
-  set_visible(widgets.prev_btn, true)
+  set_visible(widgets.prev_btn, false)
+  set_visible(widgets.page_label, false)
+  set_visible(widgets.next_btn, false)
 
-  place(widgets.page_label, prev_x + 32, btn_y + 2, 64, 22)
-  set_text(widgets.page_label, string.format(T("page_fmt"), current_page, total_page_count))
-  set_visible(widgets.page_label, true)
-
-  local next_x = prev_x + 32 + 64 + 6
-  place(widgets.next_btn, next_x, btn_y, 26, 26)
-  set_text(widgets.next_btn, T("next_btn"))
-  set_tooltip(widgets.next_btn, T("tip_next"))
-  set_btn_disabled(widgets.next_btn, current_page >= total_page_count)
-  set_visible(widgets.next_btn, true)
-
-  local dot_x = next_x + 26 + 18
+  local dot_x = panel_x + 20
   local has_status = type(status_text) == "string" and status_text ~= ""
   if valid(widgets.status_dot) then
     place(widgets.status_dot, dot_x, footer_y + 17, 8, 8)
@@ -2772,6 +3098,9 @@ render_menu = function()
     end
     menu_clicks = {}
     return
+  end
+  if not valid(menu_panel) and valid(hud) then
+    create_menu(hud)
   end
   if menu_widgets == nil then
     return
@@ -2809,6 +3138,26 @@ render_menu = function()
   local pager_h = pages > 1 and (item_h + item_gap) or 0
   local menu_h = header_h + shown_count * (item_h + item_gap) + pager_h + 8
   local anchor = button_rects[menu_state.anchor_id]
+  local anchor_uic = button_uics[menu_state.anchor_id]
+  if valid(anchor_uic) then
+    local ok_p, ax, ay = pcall(function()
+      return anchor_uic:Position()
+    end)
+    local ok_w, aw = pcall(function()
+      return anchor_uic:Width()
+    end)
+    local ok_h, ah = pcall(function()
+      return anchor_uic:Height()
+    end)
+    if ok_p and type(ax) == "number" and type(ay) == "number" then
+      anchor = {
+        x = ax,
+        y = ay,
+        w = (ok_w and type(aw) == "number") and aw or (anchor and anchor.w or 28),
+        h = (ok_h and type(ah) == "number") and ah or (anchor and anchor.h or 28),
+      }
+    end
+  end
   local mx, my
   if type(anchor) == "table" then
     if menu_state.align_right then
@@ -3253,7 +3602,7 @@ end
 local function open_menu(trigger_id, anchor_id, title, items, width, opts)
   if menu_state ~= nil and menu_state.trigger_id == trigger_id then
     close_menu()
-    request_ui_refresh()
+    render_menu()
     return
   end
   opts = type(opts) == "table" and opts or {}
@@ -3267,7 +3616,7 @@ local function open_menu(trigger_id, anchor_id, title, items, width, opts)
     up = opts.up == true,
     align_right = opts.align_right == true,
   }
-  request_ui_refresh()
+  render_menu()
 end
 
 -- ---------------- 军队模板辅助 ----------------
@@ -4281,6 +4630,28 @@ local function build_force_ops_menu(button_id, char_cqi, mf_cqi, force_name, leg
   open_menu(button_id, button_id, T("menu_force_ops_title"), items, 150, { up = true, align_right = true })
 end
 
+local function build_sort_menu(button_id)
+  local options = {
+    { mode = "name", label = T("sort_name") },
+    { mode = "upkeep", label = T("sort_upkeep") },
+    { mode = "units", label = T("sort_units") },
+  }
+  local items = {}
+  for i = 1, #options do
+    local opt = options[i]
+    local is_cur = (sort_mode == opt.mode)
+    items[#items + 1] = {
+      text = is_cur and (opt.label .. T("sort_current_tag")) or opt.label,
+      tip = opt.label,
+      on_click = function()
+        sort_mode = opt.mode
+        status_text = T("status_sorted", opt.label)
+      end,
+    }
+  end
+  open_menu(button_id, button_id, T("menu_sort_title"), items, 200, { align_right = true })
+end
+
 local function handle_action(action)
   if type(action) ~= "table" then
     return
@@ -4306,6 +4677,8 @@ local function handle_action(action)
         end)
       end
     end
+  elseif t == "open_sort_menu" then
+    build_sort_menu(action.button_id)
   elseif t == "open_directive_legion" then
     build_directive_legion_menu(action.legion_id, action.button_id)
   elseif t == "open_join" then
@@ -4355,6 +4728,7 @@ local function is_menu_trigger_action(action)
     return false
   end
   return action.type == "open_directive_legion"
+    or action.type == "open_sort_menu"
     or action.type == "open_join"
     or action.type == "open_member_more"
     or action.type == "open_force_ops"
@@ -4371,7 +4745,7 @@ local function handle_click(id)
   if menu_state ~= nil then
     if menu_widgets ~= nil and id == menu_widgets.close_id then
       close_menu()
-      request_ui_refresh()
+      render_menu()
       return
     end
     if id == ID_MENU_PREV or id == ID_MENU_NEXT then
@@ -4381,7 +4755,7 @@ local function handle_click(id)
       elseif id == ID_MENU_NEXT and menu_state.page < pages then
         menu_state.page = menu_state.page + 1
       end
-      request_ui_refresh()
+      render_menu()
       return
     end
     local menu_item = menu_clicks[id]
@@ -4398,7 +4772,7 @@ local function handle_click(id)
     end
     if id ~= ID_ENTRY and not is_menu_trigger_action(action) then
       close_menu()
-      request_ui_refresh()
+      render_menu()
     end
   end
 
@@ -4470,7 +4844,11 @@ local function handle_click(id)
     if not ok then
       log("action failed: " .. tostring(err))
     end
-    request_ui_refresh()
+    if is_menu_trigger_action(action) then
+      render_menu()
+    else
+      request_ui_refresh()
+    end
     return
   end
 end

@@ -1,28 +1,28 @@
 <?xml version="1.0"?>
 <layout version="142" comment="" precache_condition="">
 	<hierarchy>
-		<root this="3AA3ADA8-B731-4BAB-9021619B47D6528E">
-			<legion_mg_subrow_commander this="ABD5C552-151B-45A2-A6D52D2C8ED27492"/>
+		<root this="B784F7B9-DFE0-49F5-B57F2CD865FE3A54">
+			<legion_mg_subrow_commander this="275DC64B-4152-432F-B85D44E54AE9D9FA"/>
 		</root>
 	</hierarchy>
 	<components>
-		<legion_mg_subrow_commander this="ABD5C552-151B-45A2-A6D52D2C8ED27492" id="legion_mg_subrow_commander" priority="120" tooltipslocalised="true"
-			uniqueguid="ABD5C552-151B-45A2-A6D52D2C8ED27492" currentstate="B500CCC8-4252-4861-9483943F117532E5" defaultstate="B500CCC8-4252-4861-9483943F117532E5">
+		<legion_mg_subrow_commander this="275DC64B-4152-432F-B85D44E54AE9D9FA" id="legion_mg_subrow_commander" priority="120" tooltipslocalised="true"
+			uniqueguid="275DC64B-4152-432F-B85D44E54AE9D9FA" currentstate="69A47854-986D-48B5-BC426BC5BA5A34C1" defaultstate="69A47854-986D-48B5-BC426BC5BA5A34C1">
 			<componentimages>
-				<component_image this="099BCE1D-883D-47E8-B41E3C2B3F7BF6D1" uniqueguid="099BCE1D-883D-47E8-B41E3C2B3F7BF6D1" imagepath="ui/skins/default/legion_manager_card_commander.png"/>
+				<component_image this="2ACEA136-09E4-483E-BC682E7D94A29878" uniqueguid="2ACEA136-09E4-483E-BC682E7D94A29878" imagepath="ui/skins/default/legion_manager_card_commander.png"/>
 			</componentimages>
 			<states>
-				<active this="B500CCC8-4252-4861-9483943F117532E5" name="active" uniqueguid="B500CCC8-4252-4861-9483943F117532E5" width="944" height="126" interactive="false">
+				<active this="69A47854-986D-48B5-BC426BC5BA5A34C1" name="active" uniqueguid="69A47854-986D-48B5-BC426BC5BA5A34C1" width="944" height="126" interactive="false">
 					<imagemetrics>
-						<image this="089382F3-AF6D-4B86-AED3C1AB9F8C3525" uniqueguid="089382F3-AF6D-4B86-AED3C1AB9F8C3525" componentimage="099BCE1D-883D-47E8-B41E3C2B3F7BF6D1" width="944" height="126" colour="#FFFFFFFF" dockpoint="Center" canresizeheight="true" canresizewidth="true" tile="false" margin="8.00,12.00,8.00,12.00"/>
+						<image this="D08D4DAE-C67B-4C93-B27C8EF3AA3DCF3C" uniqueguid="D08D4DAE-C67B-4C93-B27C8EF3AA3DCF3C" componentimage="2ACEA136-09E4-483E-BC682E7D94A29878" width="944" height="126" colour="#FFFFFFFF" dockpoint="Center" canresizeheight="true" canresizewidth="true" tile="false" margin="8.00,12.00,8.00,12.00"/>
 					</imagemetrics>
 				</active>
 			</states>
 		</legion_mg_subrow_commander>
-		<root this="3AA3ADA8-B731-4BAB-9021619B47D6528E" id="root" uniqueguid="3AA3ADA8-B731-4BAB-9021619B47D6528E" tooltipslocalised="true"
-			currentstate="9F5F331D-3EB3-4AC3-861B94C416057586" defaultstate="9F5F331D-3EB3-4AC3-861B94C416057586">
+		<root this="B784F7B9-DFE0-49F5-B57F2CD865FE3A54" id="root" uniqueguid="B784F7B9-DFE0-49F5-B57F2CD865FE3A54" tooltipslocalised="true"
+			currentstate="5BEA66D1-737F-4C2C-A511745D84B11FC6" defaultstate="5BEA66D1-737F-4C2C-A511745D84B11FC6">
 			<states>
-				<newstate this="9F5F331D-3EB3-4AC3-861B94C416057586" name="NewState" uniqueguid="9F5F331D-3EB3-4AC3-861B94C416057586"
+				<newstate this="5BEA66D1-737F-4C2C-A511745D84B11FC6" name="NewState" uniqueguid="5BEA66D1-737F-4C2C-A511745D84B11FC6"
 					width="1600" height="900" interactive="false"/>
 			</states>
 		</root>

@@ -1,28 +1,28 @@
 <?xml version="1.0"?>
 <layout version="142" comment="" precache_condition="">
 	<hierarchy>
-		<root this="546ED43F-2582-41D6-8CFFACF7470DD31E">
-			<legion_mg_bar_fill_ap this="9F8F23E3-0297-47DA-AABC378BEFCC4DFD"/>
+		<root this="7246D55F-71D0-42CE-BE015014A29D1DFB">
+			<legion_mg_bar_fill_ap this="8924BE9B-DE32-4586-860B21C162CB8192"/>
 		</root>
 	</hierarchy>
 	<components>
-		<legion_mg_bar_fill_ap this="9F8F23E3-0297-47DA-AABC378BEFCC4DFD" id="legion_mg_bar_fill_ap" priority="120" tooltipslocalised="true"
-			uniqueguid="9F8F23E3-0297-47DA-AABC378BEFCC4DFD" currentstate="4CBB90CB-5065-4559-8843BFC08ACAA17A" defaultstate="4CBB90CB-5065-4559-8843BFC08ACAA17A">
+		<legion_mg_bar_fill_ap this="8924BE9B-DE32-4586-860B21C162CB8192" id="legion_mg_bar_fill_ap" priority="120" tooltipslocalised="true"
+			uniqueguid="8924BE9B-DE32-4586-860B21C162CB8192" currentstate="6995D676-4F22-4604-813011134419BA9A" defaultstate="6995D676-4F22-4604-813011134419BA9A">
 			<componentimages>
-				<component_image this="2621F229-9B47-4261-8C08B101B808FEB2" uniqueguid="2621F229-9B47-4261-8C08B101B808FEB2" imagepath="ui/skins/default/legion_manager_bar_ap_fill.png"/>
+				<component_image this="1385834C-09CD-41AF-8F7A342E084D9A3D" uniqueguid="1385834C-09CD-41AF-8F7A342E084D9A3D" imagepath="ui/skins/default/legion_manager_bar_ap_fill.png"/>
 			</componentimages>
 			<states>
-				<active this="4CBB90CB-5065-4559-8843BFC08ACAA17A" name="active" uniqueguid="4CBB90CB-5065-4559-8843BFC08ACAA17A" width="142" height="6" interactive="false">
+				<active this="6995D676-4F22-4604-813011134419BA9A" name="active" uniqueguid="6995D676-4F22-4604-813011134419BA9A" width="142" height="6" interactive="false">
 					<imagemetrics>
-						<image this="E3D5C427-8E62-4DC7-96B2DD25AD6363AD" uniqueguid="E3D5C427-8E62-4DC7-96B2DD25AD6363AD" componentimage="2621F229-9B47-4261-8C08B101B808FEB2" width="142" height="6" colour="#FFFFFFFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="E1A3EA66-0AB3-4049-9A5506910938D96D" uniqueguid="E1A3EA66-0AB3-4049-9A5506910938D96D" componentimage="1385834C-09CD-41AF-8F7A342E084D9A3D" width="142" height="6" colour="#FFFFFFFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 				</active>
 			</states>
 		</legion_mg_bar_fill_ap>
-		<root this="546ED43F-2582-41D6-8CFFACF7470DD31E" id="root" uniqueguid="546ED43F-2582-41D6-8CFFACF7470DD31E" tooltipslocalised="true"
-			currentstate="7816C802-6ED9-4CBD-901E1CEA7E51BD55" defaultstate="7816C802-6ED9-4CBD-901E1CEA7E51BD55">
+		<root this="7246D55F-71D0-42CE-BE015014A29D1DFB" id="root" uniqueguid="7246D55F-71D0-42CE-BE015014A29D1DFB" tooltipslocalised="true"
+			currentstate="98E7BB52-C929-49D6-8342C28E6EE93BC7" defaultstate="98E7BB52-C929-49D6-8342C28E6EE93BC7">
 			<states>
-				<newstate this="7816C802-6ED9-4CBD-901E1CEA7E51BD55" name="NewState" uniqueguid="7816C802-6ED9-4CBD-901E1CEA7E51BD55"
+				<newstate this="98E7BB52-C929-49D6-8342C28E6EE93BC7" name="NewState" uniqueguid="98E7BB52-C929-49D6-8342C28E6EE93BC7"
 					width="1600" height="900" interactive="false"/>
 			</states>
 		</root>

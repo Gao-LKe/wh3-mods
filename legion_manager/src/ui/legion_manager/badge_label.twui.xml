@@ -1,15 +1,15 @@
 <?xml version="1.0"?>
 <layout version="142" comment="" precache_condition="">
 	<hierarchy>
-		<root this="C7B15A17-BD46-4FD0-93F0971E4E442FE1">
-			<legion_mg_badge_label this="2A93A6BE-422F-4BD8-B28D804C90F8F391"/>
+		<root this="C9C1A0CD-2D17-4AB9-ACF99FE6F92413FB">
+			<legion_mg_badge_label this="B1F7470D-DEB7-42FB-95D722FED7678AEA"/>
 		</root>
 	</hierarchy>
 	<components>
-		<legion_mg_badge_label this="2A93A6BE-422F-4BD8-B28D804C90F8F391" id="legion_mg_badge_label" priority="120" tooltipslocalised="true"
-			uniqueguid="2A93A6BE-422F-4BD8-B28D804C90F8F391" currentstate="768C96B5-1A98-4C2D-BBD48FE726EFA988" defaultstate="768C96B5-1A98-4C2D-BBD48FE726EFA988">
+		<legion_mg_badge_label this="B1F7470D-DEB7-42FB-95D722FED7678AEA" id="legion_mg_badge_label" priority="120" tooltipslocalised="true"
+			uniqueguid="B1F7470D-DEB7-42FB-95D722FED7678AEA" currentstate="87413E0E-9640-4970-B215EB8D0202E830" defaultstate="87413E0E-9640-4970-B215EB8D0202E830">
 			<states>
-				<newstate this="768C96B5-1A98-4C2D-BBD48FE726EFA988" name="NewState" uniqueguid="768C96B5-1A98-4C2D-BBD48FE726EFA988" width="320" height="24" interactive="false">
+				<newstate this="87413E0E-9640-4970-B215EB8D0202E830" name="NewState" uniqueguid="87413E0E-9640-4970-B215EB8D0202E830" width="320" height="24" interactive="false">
 					<component_text
 						text=""
 						textvalign="Center"
@@ -23,10 +23,10 @@
 				</newstate>
 			</states>
 		</legion_mg_badge_label>
-		<root this="C7B15A17-BD46-4FD0-93F0971E4E442FE1" id="root" uniqueguid="C7B15A17-BD46-4FD0-93F0971E4E442FE1" tooltipslocalised="true"
-			currentstate="41495D70-A72A-44C9-B4ADA652EDFCE8E6" defaultstate="41495D70-A72A-44C9-B4ADA652EDFCE8E6">
+		<root this="C9C1A0CD-2D17-4AB9-ACF99FE6F92413FB" id="root" uniqueguid="C9C1A0CD-2D17-4AB9-ACF99FE6F92413FB" tooltipslocalised="true"
+			currentstate="60360596-4B57-4498-9284BA6FD5DC77D6" defaultstate="60360596-4B57-4498-9284BA6FD5DC77D6">
 			<states>
-				<newstate this="41495D70-A72A-44C9-B4ADA652EDFCE8E6" name="NewState" uniqueguid="41495D70-A72A-44C9-B4ADA652EDFCE8E6"
+				<newstate this="60360596-4B57-4498-9284BA6FD5DC77D6" name="NewState" uniqueguid="60360596-4B57-4498-9284BA6FD5DC77D6"
 					width="1600" height="900" interactive="false"/>
 			</states>
 		</root>

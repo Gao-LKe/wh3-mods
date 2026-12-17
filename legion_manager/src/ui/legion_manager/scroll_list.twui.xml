@@ -1,0 +1,205 @@
+<?xml version="1.0"?>
+<layout version="142" comment="" precache_condition="">
+	<hierarchy>
+		<root this="A591B1E6-F80B-4C3F-9B2F8FFE021E70A8">
+			<legion_mg_scroll_list this="45A63FB5-F180-4AFF-86122DB6A6784CB8">
+				<list_clip this="8906E52A-C17B-46C0-AE077278F45451A3">
+					<list_box this="D46C0DEA-1A34-4086-B6D1901E50EFD3C2"/>
+				</list_clip>
+				<vslider this="9D2343F1-61C7-4642-B82FEF8AE53269A6">
+					<handle this="9EC90F8F-15BD-425F-987E2C9E569045A4"/>
+					<top this="F4F1E7E2-0204-48AB-BBE9CA277812AE3F"/>
+					<bottom this="6A8518EE-45F1-40BC-8D57A8C4192B8206"/>
+				</vslider>
+			</legion_mg_scroll_list>
+		</root>
+	</hierarchy>
+	<components>
+		<legion_mg_scroll_list this="45A63FB5-F180-4AFF-86122DB6A6784CB8" id="legion_mg_scroll_list" priority="121" tooltipslocalised="true"
+			uniqueguid="45A63FB5-F180-4AFF-86122DB6A6784CB8" currentstate="0E5784F5-C338-41D3-A78CBBC592CB8029" defaultstate="0E5784F5-C338-41D3-A78CBBC592CB8029">
+			<callbackwithcontextlist>
+				<callback_with_context callback_id="Listview">
+					<child_m_user_properties>
+						<property name="dont_reset" value=""/>
+					</child_m_user_properties>
+				</callback_with_context>
+			</callbackwithcontextlist>
+			<states>
+				<newstate this="0E5784F5-C338-41D3-A78CBBC592CB8029" name="NewState" uniqueguid="0E5784F5-C338-41D3-A78CBBC592CB8029" width="984" height="600" interactive="true"/>
+			</states>
+		</legion_mg_scroll_list>
+		<list_clip this="8906E52A-C17B-46C0-AE077278F45451A3" id="list_clip" clipchildren="true" docking="Top Left" priority="121" tooltipslocalised="true"
+			uniqueguid="8906E52A-C17B-46C0-AE077278F45451A3" currentstate="864FCEAB-3C9C-4077-B90FA30F485379A9" defaultstate="864FCEAB-3C9C-4077-B90FA30F485379A9">
+			<states>
+				<newstate this="864FCEAB-3C9C-4077-B90FA30F485379A9" name="NewState" uniqueguid="864FCEAB-3C9C-4077-B90FA30F485379A9" width="960" height="600" interactive="true"/>
+			</states>
+		</list_clip>
+		<list_box this="D46C0DEA-1A34-4086-B6D1901E50EFD3C2" id="list_box" docking="Top Left" priority="121" tooltipslocalised="true"
+			uniqueguid="D46C0DEA-1A34-4086-B6D1901E50EFD3C2" currentstate="733D2F1B-92D3-4CBB-BC82E2C80495B170" defaultstate="733D2F1B-92D3-4CBB-BC82E2C80495B170">
+			<callbackwithcontextlist>
+				<callback_with_context callback_id="List"/>
+				<callback_with_context callback_id="LayoutFinishedReporterCallback"/>
+			</callbackwithcontextlist>
+			<states>
+				<newstate this="733D2F1B-92D3-4CBB-BC82E2C80495B170" name="NewState" uniqueguid="733D2F1B-92D3-4CBB-BC82E2C80495B170" width="960" height="600" interactive="true"/>
+			</states>
+			<LayoutEngine type="List" spacing="0.00,0.00" sizetocontent="true">
+				<columnwidths>
+					<column width="960"/>
+				</columnwidths>
+			</LayoutEngine>
+		</list_box>
+		<vslider this="9D2343F1-61C7-4642-B82FEF8AE53269A6" id="vslider" docking="Center Right" dock_offset="0.00,0.00" component_anchor_point="1.00,0.50" priority="123" tooltipslocalised="true"
+			uniqueguid="9D2343F1-61C7-4642-B82FEF8AE53269A6" currentstate="082F5FA3-6BF6-4E66-93138CEE1DCD5B17" defaultstate="082F5FA3-6BF6-4E66-93138CEE1DCD5B17">
+			<callbackwithcontextlist>
+				<callback_with_context callback_id="VSlider"/>
+			</callbackwithcontextlist>
+			<userproperties>
+				<property name="Notify" value=""/>
+				<property name="Value" value="0"/>
+				<property name="maxValue" value="100"/>
+				<property name="minValue" value="0"/>
+				<property name="stepSize" value="132"/>
+			</userproperties>
+			<componentimages>
+				<component_image this="5AF3D969-9322-495F-994F3E98E03B283D" uniqueguid="5AF3D969-9322-495F-994F3E98E03B283D" imagepath="ui/skins/default/legion_manager_scroll_track.png"/>
+			</componentimages>
+			<states>
+				<active this="082F5FA3-6BF6-4E66-93138CEE1DCD5B17" name="active" uniqueguid="082F5FA3-6BF6-4E66-93138CEE1DCD5B17" width="10" height="556" interactive="true">
+					<imagemetrics>
+						<image this="7CD541C9-14D0-47A0-9F5341FDF474BBCD" uniqueguid="7CD541C9-14D0-47A0-9F5341FDF474BBCD" componentimage="5AF3D969-9322-495F-994F3E98E03B283D" width="10" height="556" colour="#FFFFFFFF" dockpoint="Center" canresizeheight="true" canresizewidth="false" tile="false" margin="6.00,2.00,6.00,2.00"/>
+					</imagemetrics>
+				</active>
+				<inactive this="B0A6E57F-A804-43F7-B53FD75C66D31FF1" name="inactive" uniqueguid="B0A6E57F-A804-43F7-B53FD75C66D31FF1" width="10" height="556" interactive="false" disabled="true">
+					<imagemetrics>
+						<image this="FA563FB8-D1D0-4860-88CADAA359D504C7" uniqueguid="FA563FB8-D1D0-4860-88CADAA359D504C7" componentimage="5AF3D969-9322-495F-994F3E98E03B283D" width="10" height="556" colour="#FFFFFF44" dockpoint="Center" canresizeheight="true" canresizewidth="false" tile="false" margin="6.00,2.00,6.00,2.00"/>
+					</imagemetrics>
+				</inactive>
+			</states>
+		</vslider>
+		<handle this="9EC90F8F-15BD-425F-987E2C9E569045A4" id="handle" priority="124" tooltipslocalised="true"
+			uniqueguid="9EC90F8F-15BD-425F-987E2C9E569045A4" currentstate="05D752BF-C3B3-4BC2-9EE7E230E101B580" defaultstate="05D752BF-C3B3-4BC2-9EE7E230E101B580">
+			<callbackwithcontextlist>
+				<callback_with_context callback_id="VSliderHandle"/>
+			</callbackwithcontextlist>
+			<userproperties>
+				<property name="min_size" value="32"/>
+			</userproperties>
+			<componentimages>
+				<component_image this="AB214385-EECA-408A-9FB7BF9D1AF9E075" uniqueguid="AB214385-EECA-408A-9FB7BF9D1AF9E075" imagepath="ui/skins/default/legion_manager_scroll_thumb.png"/>
+				<component_image this="28BA8983-A293-4AC6-870BE2C406EDA0DB" uniqueguid="28BA8983-A293-4AC6-870BE2C406EDA0DB" imagepath="ui/skins/default/legion_manager_scroll_thumb_hover.png"/>
+			</componentimages>
+			<states>
+				<active this="05D752BF-C3B3-4BC2-9EE7E230E101B580" name="active" uniqueguid="05D752BF-C3B3-4BC2-9EE7E230E101B580" width="8" height="44" interactive="true">
+					<imagemetrics>
+						<image this="B52FB2E5-E666-4331-938D3711A3038C25" uniqueguid="B52FB2E5-E666-4331-938D3711A3038C25" componentimage="AB214385-EECA-408A-9FB7BF9D1AF9E075" width="8" height="44" colour="#FFFFFFFF" dockpoint="Center" canresizeheight="true" canresizewidth="false" tile="false" margin="6.00,2.00,6.00,2.00"/>
+					</imagemetrics>
+				</active>
+				<hover this="871E5344-D930-42BD-8240AFE397A0AF6C" name="hover" uniqueguid="871E5344-D930-42BD-8240AFE397A0AF6C" width="8" height="44" interactive="true">
+					<imagemetrics>
+						<image this="E0DF7B4A-00F2-4E36-9A8213A6C9949114" uniqueguid="E0DF7B4A-00F2-4E36-9A8213A6C9949114" componentimage="28BA8983-A293-4AC6-870BE2C406EDA0DB" width="8" height="44" colour="#FFFFFFFF" dockpoint="Center" canresizeheight="true" canresizewidth="false" tile="false" margin="6.00,2.00,6.00,2.00"/>
+					</imagemetrics>
+				</hover>
+				<down_off this="99CED3B9-1E33-4759-938642CF2BE727FF" name="down_off" uniqueguid="99CED3B9-1E33-4759-938642CF2BE727FF" width="8" height="44" interactive="true">
+					<imagemetrics>
+						<image this="C5725375-DCE8-4FF5-ADFDE9C3AE7549BF" uniqueguid="C5725375-DCE8-4FF5-ADFDE9C3AE7549BF" componentimage="AB214385-EECA-408A-9FB7BF9D1AF9E075" width="8" height="44" colour="#E0D0B0FF" dockpoint="Center" canresizeheight="true" canresizewidth="false" tile="false" margin="6.00,2.00,6.00,2.00"/>
+					</imagemetrics>
+				</down_off>
+				<inactive this="58A3F416-7BE9-4589-879B236770511C7A" name="inactive" uniqueguid="58A3F416-7BE9-4589-879B236770511C7A" width="8" height="44" interactive="true" disabled="true">
+					<imagemetrics>
+						<image this="1B7ED3CA-AF81-4AE1-BF8F8D3619ED0422" uniqueguid="1B7ED3CA-AF81-4AE1-BF8F8D3619ED0422" componentimage="AB214385-EECA-408A-9FB7BF9D1AF9E075" width="8" height="44" colour="#FFFFFF55" dockpoint="Center" canresizeheight="true" canresizewidth="false" tile="false" margin="6.00,2.00,6.00,2.00"/>
+					</imagemetrics>
+				</inactive>
+			</states>
+		</handle>
+		<top this="F4F1E7E2-0204-48AB-BBE9CA277812AE3F" id="top" docking="Top Center" dock_offset="0.00,-8.00" component_anchor_point="0.50,0.50" priority="124" tooltipslocalised="true"
+			uniqueguid="F4F1E7E2-0204-48AB-BBE9CA277812AE3F" currentstate="5EDCED88-C820-40FF-997E3F02193C20C5" defaultstate="5EDCED88-C820-40FF-997E3F02193C20C5">
+			<callbackwithcontextlist>
+				<callback_with_context callback_id="SliderDecrementButton"/>
+			</callbackwithcontextlist>
+			<userproperties>
+				<property name="stepSize" value="132"/>
+			</userproperties>
+			<componentimages>
+				<component_image this="60282839-0B17-4E56-945BCCDD957BFFEE" uniqueguid="60282839-0B17-4E56-945BCCDD957BFFEE" imagepath="ui/skins/default/slider_vertical_top_active.png"/>
+				<component_image this="0DEC754D-5F19-483A-8D87DB91D905CDE6" uniqueguid="0DEC754D-5F19-483A-8D87DB91D905CDE6" imagepath="ui/skins/default/slider_vertical_top_pressed.png"/>
+				<component_image this="F8913E45-6B81-4E7E-BF214338C151B3C5" uniqueguid="F8913E45-6B81-4E7E-BF214338C151B3C5" imagepath="ui/skins/default/slider_vertical_top_hover.png"/>
+			</componentimages>
+			<states>
+				<active this="5EDCED88-C820-40FF-997E3F02193C20C5" name="active" uniqueguid="5EDCED88-C820-40FF-997E3F02193C20C5" width="10" height="14" interactive="true">
+					<imagemetrics>
+						<image this="FF20DD15-7A7E-44C3-83E3683236F9F061" uniqueguid="FF20DD15-7A7E-44C3-83E3683236F9F061" componentimage="60282839-0B17-4E56-945BCCDD957BFFEE" width="10" height="14" dockpoint="Center"/>
+					</imagemetrics>
+				</active>
+				<hover this="CE8A5A4B-5D48-4FAF-AE2C310D03AE68BA" name="hover" uniqueguid="CE8A5A4B-5D48-4FAF-AE2C310D03AE68BA" width="10" height="14" interactive="true">
+					<imagemetrics>
+						<image this="4BC7D8F7-6CB5-4B10-A9313E166289D8BC" uniqueguid="4BC7D8F7-6CB5-4B10-A9313E166289D8BC" componentimage="F8913E45-6B81-4E7E-BF214338C151B3C5" width="10" height="14" dockpoint="Center"/>
+					</imagemetrics>
+				</hover>
+				<down this="A3167811-557C-4844-8110343209042983" name="down" uniqueguid="A3167811-557C-4844-8110343209042983" width="10" height="14" interactive="true">
+					<imagemetrics>
+						<image this="F0CF5EFF-8EBB-4C13-B8851F1FE55B1E12" uniqueguid="F0CF5EFF-8EBB-4C13-B8851F1FE55B1E12" componentimage="0DEC754D-5F19-483A-8D87DB91D905CDE6" width="10" height="14" dockpoint="Center"/>
+					</imagemetrics>
+				</down>
+				<down_off this="1951BA2B-BCE3-4E54-893F10B20281AD86" name="down_off" uniqueguid="1951BA2B-BCE3-4E54-893F10B20281AD86" width="10" height="14" interactive="true">
+					<imagemetrics>
+						<image this="31373452-BA5C-45DA-8512748355E7EE09" uniqueguid="31373452-BA5C-45DA-8512748355E7EE09" componentimage="60282839-0B17-4E56-945BCCDD957BFFEE" width="10" height="14" dockpoint="Center"/>
+					</imagemetrics>
+				</down_off>
+				<inactive this="9C863D41-B8C5-4785-BC0642CAA845E87C" name="inactive" uniqueguid="9C863D41-B8C5-4785-BC0642CAA845E87C" width="10" height="14" interactive="true" disabled="true">
+					<imagemetrics>
+						<image this="1B649D27-F11E-432A-9DF7DD92BB2D8992" uniqueguid="1B649D27-F11E-432A-9DF7DD92BB2D8992" componentimage="60282839-0B17-4E56-945BCCDD957BFFEE" width="10" height="14" dockpoint="Center"/>
+					</imagemetrics>
+				</inactive>
+			</states>
+		</top>
+		<bottom this="6A8518EE-45F1-40BC-8D57A8C4192B8206" id="bottom" docking="Bottom Center" dock_offset="0.00,8.00" component_anchor_point="0.50,0.50" priority="124" tooltipslocalised="true"
+			uniqueguid="6A8518EE-45F1-40BC-8D57A8C4192B8206" currentstate="AE4CDF06-3AF9-4836-82057ED150F22F41" defaultstate="AE4CDF06-3AF9-4836-82057ED150F22F41">
+			<callbackwithcontextlist>
+				<callback_with_context callback_id="SliderIncrementButton"/>
+			</callbackwithcontextlist>
+			<userproperties>
+				<property name="stepSize" value="132"/>
+			</userproperties>
+			<componentimages>
+				<component_image this="12D74A35-63EF-49DE-98F94A4A481791F0" uniqueguid="12D74A35-63EF-49DE-98F94A4A481791F0" imagepath="ui/skins/default/slider_vertical_bottom_active.png"/>
+				<component_image this="D7860ED3-88E0-437A-88AB96DBDD072CD2" uniqueguid="D7860ED3-88E0-437A-88AB96DBDD072CD2" imagepath="ui/skins/default/slider_vertical_bottom_pressed.png"/>
+				<component_image this="A9293D64-1591-4490-90A5055542EBF9B0" uniqueguid="A9293D64-1591-4490-90A5055542EBF9B0" imagepath="ui/skins/default/slider_vertical_bottom_hover.png"/>
+			</componentimages>
+			<states>
+				<active this="AE4CDF06-3AF9-4836-82057ED150F22F41" name="active" uniqueguid="AE4CDF06-3AF9-4836-82057ED150F22F41" width="10" height="14" interactive="true">
+					<imagemetrics>
+						<image this="51084C29-1E90-4329-BE24CA64253ACFC6" uniqueguid="51084C29-1E90-4329-BE24CA64253ACFC6" componentimage="12D74A35-63EF-49DE-98F94A4A481791F0" width="10" height="14" dockpoint="Center"/>
+					</imagemetrics>
+				</active>
+				<hover this="9ACA6B5E-F139-4E9F-8A4B68A5AD3F0D92" name="hover" uniqueguid="9ACA6B5E-F139-4E9F-8A4B68A5AD3F0D92" width="10" height="14" interactive="true">
+					<imagemetrics>
+						<image this="8C588F8E-676C-4C79-B6945F17945A00B9" uniqueguid="8C588F8E-676C-4C79-B6945F17945A00B9" componentimage="A9293D64-1591-4490-90A5055542EBF9B0" width="10" height="14" dockpoint="Center"/>
+					</imagemetrics>
+				</hover>
+				<down this="67736A1B-6E04-4206-9486171166C1719E" name="down" uniqueguid="67736A1B-6E04-4206-9486171166C1719E" width="10" height="14" interactive="true">
+					<imagemetrics>
+						<image this="4C86AC28-C886-42EE-8F51729CEC462C8E" uniqueguid="4C86AC28-C886-42EE-8F51729CEC462C8E" componentimage="D7860ED3-88E0-437A-88AB96DBDD072CD2" width="10" height="14" dockpoint="Center"/>
+					</imagemetrics>
+				</down>
+				<down_off this="834D90E1-E341-46DA-A0012BF63717FFCA" name="down_off" uniqueguid="834D90E1-E341-46DA-A0012BF63717FFCA" width="10" height="14" interactive="true">
+					<imagemetrics>
+						<image this="8038ABC7-DB8A-40AD-B019AEA87FFC0CB3" uniqueguid="8038ABC7-DB8A-40AD-B019AEA87FFC0CB3" componentimage="12D74A35-63EF-49DE-98F94A4A481791F0" width="10" height="14" dockpoint="Center"/>
+					</imagemetrics>
+				</down_off>
+				<inactive this="22D94F1C-59F1-4A75-B9B46E4F42EF38AE" name="inactive" uniqueguid="22D94F1C-59F1-4A75-B9B46E4F42EF38AE" width="10" height="14" interactive="true" disabled="true">
+					<imagemetrics>
+						<image this="CD6F8FAD-33F2-4B2E-A4EAB2671CA9C293" uniqueguid="CD6F8FAD-33F2-4B2E-A4EAB2671CA9C293" componentimage="12D74A35-63EF-49DE-98F94A4A481791F0" width="10" height="14" dockpoint="Center"/>
+					</imagemetrics>
+				</inactive>
+			</states>
+		</bottom>
+		<root this="A591B1E6-F80B-4C3F-9B2F8FFE021E70A8" id="root" uniqueguid="A591B1E6-F80B-4C3F-9B2F8FFE021E70A8" tooltipslocalised="true"
+			currentstate="085B8224-01B0-422F-8689CD3AFF761C73" defaultstate="085B8224-01B0-422F-8689CD3AFF761C73">
+			<states>
+				<newstate this="085B8224-01B0-422F-8689CD3AFF761C73" name="NewState" uniqueguid="085B8224-01B0-422F-8689CD3AFF761C73"
+					width="1600" height="900" interactive="false"/>
+			</states>
+		</root>
+	</components>
+</layout>

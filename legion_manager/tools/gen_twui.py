@@ -310,6 +310,286 @@ def gen_smoke_top():
     write("smoke_top.twui.xml", wrap_layout(root, "legion_mg_smoke_top", comp, comp_xml, root_xml))
 
 
+def gen_smoke_bottom():
+    """复刻 WH3 原生底部流动烟雾动画（与顶部镜像翻转，贴底向上柔和晕染）。"""
+    root, _, root_xml = root_block()
+    comp = uid()
+    state = uid()
+    ci = uid()
+    img = uid()
+    comp_xml = (
+        '\t\t<legion_mg_smoke_bottom this="{comp}" id="legion_mg_smoke_bottom" priority="121" tooltipslocalised="true"\n'
+        '\t\t\tuniqueguid="{comp}" currentstate="{st}" defaultstate="{st}">\n'
+        '\t\t\t<callbackwithcontextlist>\n'
+        '\t\t\t\t<callback_with_context callback_id="ContextVisibilitySetter" context_object_id="CcoStaticObject" context_function_id="IsLoadingScreenActive == false"/>\n'
+        '\t\t\t</callbackwithcontextlist>\n'
+        '\t\t\t<componentimages>\n'
+        '\t\t\t\t<component_image this="{ci}" uniqueguid="{ci}"/>\n'
+        '\t\t\t</componentimages>\n'
+        '\t\t\t<states>\n'
+        '\t\t\t\t<default this="{st}" name="default" width="996" height="180" interactive="false" material_name="ui/effects/materials/magic_flame.xml.material" uniqueguid="{st}">\n'
+        '\t\t\t\t\t<imagemetrics>\n'
+        '\t\t\t\t\t\t<image this="{img}" uniqueguid="{img}" componentimage="{ci}" width="996" height="180" y_flipped="true" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>\n'
+        '\t\t\t\t\t</imagemetrics>\n'
+        '\t\t\t\t\t<material_m_parameter_overrides>\n'
+        '\t\t\t\t\t\t<property name="distortion_strength" x="0.200000003" y="0" z="0" w="0" is_override_of_default="true"/>\n'
+        '\t\t\t\t\t\t<property name="flow_speed" x="-0.00999999978" y="0" z="0" w="0" is_override_of_default="true"/>\n'
+        '\t\t\t\t\t\t<property name="sparkle_distortion" x="0.100000001" y="0" z="0" w="0" is_override_of_default="false"/>\n'
+        '\t\t\t\t\t\t<property name="sparkle_ro" x="0" y="0" z="0" w="0" is_override_of_default="false"/>\n'
+        '\t\t\t\t\t\t<property name="sparkle_speed1" x="0.150000006" y="0" z="0" w="0" is_override_of_default="false"/>\n'
+        '\t\t\t\t\t\t<property name="sparkle_speed2" x="0.100000001" y="0" z="0" w="0" is_override_of_default="false"/>\n'
+        '\t\t\t\t\t\t<property name="sparkle_strength" x="0" y="0" z="0" w="0" is_override_of_default="true"/>\n'
+        '\t\t\t\t\t\t<property name="sparkle_tiling" x="2" y="0" z="0" w="0" is_override_of_default="false"/>\n'
+        '\t\t\t\t\t\t<property name="uv_distortion_pan" x="0.100000001" y="0.100000001" z="0" w="0" is_override_of_default="true"/>\n'
+        '\t\t\t\t\t\t<property name="u_tiling" x="8" y="0" z="0" w="0" is_override_of_default="false"/>\n'
+        '\t\t\t\t\t\t<property name="v_tiling" x="5" y="0" z="0" w="0" is_override_of_default="false"/>\n'
+        '\t\t\t\t\t\t<property name="heat_percent" x="1" y="0" z="0" w="0" is_override_of_default="false"/>\n'
+        '\t\t\t\t\t</material_m_parameter_overrides>\n'
+        '\t\t\t\t\t<material_m_texture_overrides>\n'
+        '\t\t\t\t\t\t<property slot_id="t_xml_effect_colours" filepath="ui\\effects\\textures\\effect_panel_smoke.dds" is_override_of_default="true"/>\n'
+        '\t\t\t\t\t\t<property slot_id="t_xml_heat_mask" filepath="ui\\effects\\textures\\panel_smoke_heat_DU.dds" is_override_of_default="true"/>\n'
+        '\t\t\t\t\t\t<property slot_id="t_xml_shape_flow" filepath="ui\\effects\\textures\\magic_flame_flow_UD.dds" is_override_of_default="true"/>\n'
+        '\t\t\t\t\t\t<property slot_id="t_xml_uv_distortion" filepath="commontextures\\cloud_shadow_02.dds" is_override_of_default="false"/>\n'
+        '\t\t\t\t\t\t<property slot_id="t_xml_uv_element" filepath="commontextures\\default_noise1.dds" is_override_of_default="false"/>\n'
+        '\t\t\t\t\t\t<property slot_id="t_xml_general_mask" filepath="commontextures\\default_white.dds" is_override_of_default="false"/>\n'
+        '\t\t\t\t\t\t<property slot_id="t_xml_sparkle1" filepath="commontextures\\volumetric_noise.dds" is_override_of_default="false"/>\n'
+        '\t\t\t\t\t</material_m_texture_overrides>\n'
+        '\t\t\t\t</default>\n'
+        '\t\t\t</states>\n'
+        '\t\t</legion_mg_smoke_bottom>'
+    ).format(comp=comp, st=state, ci=ci, img=img)
+    write("smoke_bottom.twui.xml", wrap_layout(root, "legion_mg_smoke_bottom", comp, comp_xml, root_xml))
+
+
+def gen_scroll_list():
+    """WH3 原生 Listview 滚动容器（list_clip + list_box + vslider/handle/top/bottom）。"""
+    root, _, root_xml = root_block()
+    lv = uid()
+    lv_st = uid()
+    clip = uid()
+    clip_st = uid()
+    box = uid()
+    box_st = uid()
+    vs = uid()
+    vs_st_act = uid()
+    vs_st_inact = uid()
+    vs_ci = uid()
+    vs_img_act = uid()
+    vs_img_inact = uid()
+    hdl = uid()
+    hdl_st_act = uid()
+    hdl_st_hov = uid()
+    hdl_st_down = uid()
+    hdl_st_inact = uid()
+    hdl_ci_main = uid()
+    hdl_ci_under = uid()
+    top_btn = uid()
+    bot_btn = uid()
+
+    def make_slider_arrow(comp_id, comp_uid, cb_id, dock, offset, img_act, img_press, img_hov):
+        ci_a = uid()
+        ci_p = uid()
+        ci_h = uid()
+        states_def = [
+            ("active", ci_a, False),
+            ("hover", ci_h, False),
+            ("down", ci_p, False),
+            ("down_off", ci_a, False),
+            ("inactive", ci_a, True),
+        ]
+        first_st = uid()
+        s_parts = []
+        for idx, (sname, ci_use, dis) in enumerate(states_def):
+            st = first_st if idx == 0 else uid()
+            im = uid()
+            dis_attr = ' disabled="true"' if dis else ""
+            s_parts.append(
+                '\t\t\t\t<{sn} this="{st}" name="{sn}" uniqueguid="{st}" width="10" height="14" interactive="true"{dis}>\n'
+                '\t\t\t\t\t<imagemetrics>\n'
+                '\t\t\t\t\t\t<image this="{im}" uniqueguid="{im}" componentimage="{ci}" width="10" height="14" dockpoint="Center"/>\n'
+                '\t\t\t\t\t</imagemetrics>\n'
+                '\t\t\t\t</{sn}>'.format(sn=sname, st=st, dis=dis_attr, im=im, ci=ci_use)
+            )
+        return (
+            '\t\t<{cid} this="{u}" id="{cid}" docking="{dock}" dock_offset="{off}" component_anchor_point="0.50,0.50" priority="124" tooltipslocalised="true"\n'
+            '\t\t\tuniqueguid="{u}" currentstate="{fst}" defaultstate="{fst}">\n'
+            '\t\t\t<callbackwithcontextlist>\n'
+            '\t\t\t\t<callback_with_context callback_id="{cb}"/>\n'
+            '\t\t\t</callbackwithcontextlist>\n'
+            '\t\t\t<userproperties>\n'
+            '\t\t\t\t<property name="stepSize" value="132"/>\n'
+            '\t\t\t</userproperties>\n'
+            '\t\t\t<componentimages>\n'
+            '\t\t\t\t<component_image this="{cia}" uniqueguid="{cia}" imagepath="{ia}"/>\n'
+            '\t\t\t\t<component_image this="{cip}" uniqueguid="{cip}" imagepath="{ip}"/>\n'
+            '\t\t\t\t<component_image this="{cih}" uniqueguid="{cih}" imagepath="{ih}"/>\n'
+            '\t\t\t</componentimages>\n'
+            '\t\t\t<states>\n'
+            '{states}\n'
+            '\t\t\t</states>\n'
+            '\t\t</{cid}>'
+        ).format(
+            cid=comp_id, u=comp_uid, dock=dock, off=offset, fst=first_st, cb=cb_id,
+            cia=ci_a, cip=ci_p, cih=ci_h, ia=img_act, ip=img_press, ih=img_hov,
+            states="\n".join(s_parts),
+        )
+
+    def make_handle_state(sname, st_uid, ci_use, col_main, dis=False):
+        im_m = uid()
+        dis_attr = ' disabled="true"' if dis else ""
+        return (
+            '\t\t\t\t<{sn} this="{st}" name="{sn}" uniqueguid="{st}" width="8" height="44" interactive="true"{dis}>\n'
+            '\t\t\t\t\t<imagemetrics>\n'
+            '\t\t\t\t\t\t<image this="{imm}" uniqueguid="{imm}" componentimage="{cim}" width="8" height="44" colour="{col}" dockpoint="Center" canresizeheight="true" canresizewidth="false" tile="false" margin="6.00,2.00,6.00,2.00"/>\n'
+            '\t\t\t\t\t</imagemetrics>\n'
+            '\t\t\t\t</{sn}>'
+        ).format(sn=sname, st=st_uid, dis=dis_attr, imm=im_m, cim=ci_use, col=col_main)
+
+    top_xml = make_slider_arrow(
+        "top", top_btn, "SliderDecrementButton", "Top Center", "0.00,-8.00",
+        "ui/skins/default/slider_vertical_top_active.png",
+        "ui/skins/default/slider_vertical_top_pressed.png",
+        "ui/skins/default/slider_vertical_top_hover.png",
+    )
+    bot_xml = make_slider_arrow(
+        "bottom", bot_btn, "SliderIncrementButton", "Bottom Center", "0.00,8.00",
+        "ui/skins/default/slider_vertical_bottom_active.png",
+        "ui/skins/default/slider_vertical_bottom_pressed.png",
+        "ui/skins/default/slider_vertical_bottom_hover.png",
+    )
+
+    content = (
+        '<?xml version="1.0"?>\n'
+        '<layout version="142" comment="" precache_condition="">\n'
+        '\t<hierarchy>\n'
+        '\t\t<root this="{root}">\n'
+        '\t\t\t<legion_mg_scroll_list this="{lv}">\n'
+        '\t\t\t\t<list_clip this="{clip}">\n'
+        '\t\t\t\t\t<list_box this="{box}"/>\n'
+        '\t\t\t\t</list_clip>\n'
+        '\t\t\t\t<vslider this="{vs}">\n'
+        '\t\t\t\t\t<handle this="{hdl}"/>\n'
+        '\t\t\t\t\t<top this="{top}"/>\n'
+        '\t\t\t\t\t<bottom this="{bot}"/>\n'
+        '\t\t\t\t</vslider>\n'
+        '\t\t\t</legion_mg_scroll_list>\n'
+        '\t\t</root>\n'
+        '\t</hierarchy>\n'
+        '\t<components>\n'
+        '\t\t<legion_mg_scroll_list this="{lv}" id="legion_mg_scroll_list" priority="121" tooltipslocalised="true"\n'
+        '\t\t\tuniqueguid="{lv}" currentstate="{lv_st}" defaultstate="{lv_st}">\n'
+        '\t\t\t<callbackwithcontextlist>\n'
+        '\t\t\t\t<callback_with_context callback_id="Listview">\n'
+        '\t\t\t\t\t<child_m_user_properties>\n'
+        '\t\t\t\t\t\t<property name="dont_reset" value=""/>\n'
+        '\t\t\t\t\t</child_m_user_properties>\n'
+        '\t\t\t\t</callback_with_context>\n'
+        '\t\t\t</callbackwithcontextlist>\n'
+        '\t\t\t<states>\n'
+        '\t\t\t\t<newstate this="{lv_st}" name="NewState" uniqueguid="{lv_st}" width="984" height="600" interactive="true"/>\n'
+        '\t\t\t</states>\n'
+        '\t\t</legion_mg_scroll_list>\n'
+        '\t\t<list_clip this="{clip}" id="list_clip" clipchildren="true" docking="Top Left" priority="121" tooltipslocalised="true"\n'
+        '\t\t\tuniqueguid="{clip}" currentstate="{clip_st}" defaultstate="{clip_st}">\n'
+        '\t\t\t<states>\n'
+        '\t\t\t\t<newstate this="{clip_st}" name="NewState" uniqueguid="{clip_st}" width="960" height="600" interactive="true"/>\n'
+        '\t\t\t</states>\n'
+        '\t\t</list_clip>\n'
+        '\t\t<list_box this="{box}" id="list_box" docking="Top Left" priority="121" tooltipslocalised="true"\n'
+        '\t\t\tuniqueguid="{box}" currentstate="{box_st}" defaultstate="{box_st}">\n'
+        '\t\t\t<callbackwithcontextlist>\n'
+        '\t\t\t\t<callback_with_context callback_id="List"/>\n'
+        '\t\t\t\t<callback_with_context callback_id="LayoutFinishedReporterCallback"/>\n'
+        '\t\t\t</callbackwithcontextlist>\n'
+        '\t\t\t<states>\n'
+        '\t\t\t\t<newstate this="{box_st}" name="NewState" uniqueguid="{box_st}" width="960" height="600" interactive="true"/>\n'
+        '\t\t\t</states>\n'
+        '\t\t\t<LayoutEngine type="List" spacing="0.00,0.00" sizetocontent="true">\n'
+        '\t\t\t\t<columnwidths>\n'
+        '\t\t\t\t\t<column width="960"/>\n'
+        '\t\t\t\t</columnwidths>\n'
+        '\t\t\t</LayoutEngine>\n'
+        '\t\t</list_box>\n'
+        '\t\t<vslider this="{vs}" id="vslider" docking="Center Right" dock_offset="0.00,0.00" component_anchor_point="1.00,0.50" priority="123" tooltipslocalised="true"\n'
+        '\t\t\tuniqueguid="{vs}" currentstate="{vs_act}" defaultstate="{vs_act}">\n'
+        '\t\t\t<callbackwithcontextlist>\n'
+        '\t\t\t\t<callback_with_context callback_id="VSlider"/>\n'
+        '\t\t\t</callbackwithcontextlist>\n'
+        '\t\t\t<userproperties>\n'
+        '\t\t\t\t<property name="Notify" value=""/>\n'
+        '\t\t\t\t<property name="Value" value="0"/>\n'
+        '\t\t\t\t<property name="maxValue" value="100"/>\n'
+        '\t\t\t\t<property name="minValue" value="0"/>\n'
+        '\t\t\t\t<property name="stepSize" value="132"/>\n'
+        '\t\t\t</userproperties>\n'
+        '\t\t\t<componentimages>\n'
+        '\t\t\t\t<component_image this="{vs_ci}" uniqueguid="{vs_ci}" imagepath="ui/skins/default/legion_manager_scroll_track.png"/>\n'
+        '\t\t\t</componentimages>\n'
+        '\t\t\t<states>\n'
+        '\t\t\t\t<active this="{vs_act}" name="active" uniqueguid="{vs_act}" width="10" height="556" interactive="true">\n'
+        '\t\t\t\t\t<imagemetrics>\n'
+        '\t\t\t\t\t\t<image this="{vs_ia}" uniqueguid="{vs_ia}" componentimage="{vs_ci}" width="10" height="556" colour="#FFFFFFFF" dockpoint="Center" canresizeheight="true" canresizewidth="false" tile="false" margin="6.00,2.00,6.00,2.00"/>\n'
+        '\t\t\t\t\t</imagemetrics>\n'
+        '\t\t\t\t</active>\n'
+        '\t\t\t\t<inactive this="{vs_in}" name="inactive" uniqueguid="{vs_in}" width="10" height="556" interactive="false" disabled="true">\n'
+        '\t\t\t\t\t<imagemetrics>\n'
+        '\t\t\t\t\t\t<image this="{vs_ii}" uniqueguid="{vs_ii}" componentimage="{vs_ci}" width="10" height="556" colour="#FFFFFF44" dockpoint="Center" canresizeheight="true" canresizewidth="false" tile="false" margin="6.00,2.00,6.00,2.00"/>\n'
+        '\t\t\t\t\t</imagemetrics>\n'
+        '\t\t\t\t</inactive>\n'
+        '\t\t\t</states>\n'
+        '\t\t</vslider>\n'
+        '\t\t<handle this="{hdl}" id="handle" priority="124" tooltipslocalised="true"\n'
+        '\t\t\tuniqueguid="{hdl}" currentstate="{h_act}" defaultstate="{h_act}">\n'
+        '\t\t\t<callbackwithcontextlist>\n'
+        '\t\t\t\t<callback_with_context callback_id="VSliderHandle"/>\n'
+        '\t\t\t</callbackwithcontextlist>\n'
+        '\t\t\t<userproperties>\n'
+        '\t\t\t\t<property name="min_size" value="32"/>\n'
+        '\t\t\t</userproperties>\n'
+        '\t\t\t<componentimages>\n'
+        '\t\t\t\t<component_image this="{h_cm}" uniqueguid="{h_cm}" imagepath="ui/skins/default/legion_manager_scroll_thumb.png"/>\n'
+        '\t\t\t\t<component_image this="{h_cu}" uniqueguid="{h_cu}" imagepath="ui/skins/default/legion_manager_scroll_thumb_hover.png"/>\n'
+        '\t\t\t</componentimages>\n'
+        '\t\t\t<states>\n'
+        '{hdl_states}\n'
+        '\t\t\t</states>\n'
+        '\t\t</handle>\n'
+        '{top_xml}\n'
+        '{bot_xml}\n'
+        '{root_xml}\n'
+        '\t</components>\n'
+        '</layout>\n'
+    ).format(
+        root=root, lv=lv, lv_st=lv_st, clip=clip, clip_st=clip_st, box=box, box_st=box_st,
+        vs=vs, vs_act=vs_st_act, vs_in=vs_st_inact, vs_ci=vs_ci, vs_ia=vs_img_act, vs_ii=vs_img_inact,
+        hdl=hdl, h_act=hdl_st_act, h_cm=hdl_ci_main, h_cu=hdl_ci_under,
+        hdl_states="\n".join([
+            make_handle_state("active", hdl_st_act, hdl_ci_main, "#FFFFFFFF"),
+            make_handle_state("hover", hdl_st_hov, hdl_ci_under, "#FFFFFFFF"),
+            make_handle_state("down_off", hdl_st_down, hdl_ci_main, "#E0D0B0FF"),
+            make_handle_state("inactive", hdl_st_inact, hdl_ci_main, "#FFFFFF55", dis=True),
+        ]),
+        top=top_btn, bot=bot_btn, top_xml=top_xml, bot_xml=bot_xml, root_xml=root_xml,
+    )
+    write("scroll_list.twui.xml", content)
+
+
+def gen_row_host():
+    """透明轻量行容器（挂载为 list_box 直接子项，锁定缩放防止 LayoutEngine 拉伸子控件）。"""
+    root, _, root_xml = root_block()
+    comp = uid()
+    st = uid()
+    comp_xml = (
+        '\t\t<legion_mg_row_host this="{c}" id="legion_mg_row_host" allowhorizontalresize="false" allowverticalresize="false" priority="121" tooltipslocalised="true"\n'
+        '\t\t\tuniqueguid="{c}" currentstate="{s}" defaultstate="{s}">\n'
+        '\t\t\t<states>\n'
+        '\t\t\t\t<newstate this="{s}" name="NewState" uniqueguid="{s}" width="960" height="132" interactive="false"/>\n'
+        '\t\t\t</states>\n'
+        '\t\t</legion_mg_row_host>'
+    ).format(c=comp, s=st)
+    write("row_host.twui.xml", wrap_layout(root, "legion_mg_row_host", comp, comp_xml, root_xml))
+
+
 def gen_button():
     """通用暗金按钮（菜单项、弹窗按钮、分页按钮、停止按钮）。"""
     gen_stateful(
@@ -493,6 +773,9 @@ def main():
                      "ui/skins/default/legion_manager_card_commander.png",
                      interactive=False, margin="8.00,12.00,8.00,12.00")
     gen_smoke_top()
+    gen_smoke_bottom()
+    gen_scroll_list()
+    gen_row_host()
 
     # 2. 交互控件
     gen_row()
@@ -546,7 +829,7 @@ def main():
     gen_text_only("muted_label.twui.xml", "legion_mg_muted_label", 320, 20,
                   11, "#8E7D60FF", "body_12", "2.00,2.00")
 
-    print("Generated 28 twui templates in", OUT_DIR)
+    print("Generated 31 twui templates in", OUT_DIR)
 
 
 if __name__ == "__main__":

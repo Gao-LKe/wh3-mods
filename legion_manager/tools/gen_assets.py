@@ -201,6 +201,22 @@ def gen_refresh_icon():
     save_skin(img.resize((64, 64), Image.LANCZOS), "legion_manager_refresh.png")
 
 
+def gen_sort_icon():
+    """纤细暗金双向排序箭头「⇅」（顶栏排序按钮）。"""
+    img, draw, s = _new_icon_canvas()
+
+    def draw_it(col, dy):
+        # 左侧向上箭头
+        _stroke_polyline(draw, [(22, 48 + dy), (22, 16 + dy)], 4.4, col, s)
+        _stroke_polyline(draw, [(13, 25 + dy), (22, 16 + dy), (31, 25 + dy)], 4.4, col, s)
+        # 右侧向下箭头
+        _stroke_polyline(draw, [(42, 16 + dy), (42, 48 + dy)], 4.4, col, s)
+        _stroke_polyline(draw, [(33, 39 + dy), (42, 48 + dy), (51, 39 + dy)], 4.4, col, s)
+
+    _with_shadow(draw, draw_it, s)
+    save_skin(img.resize((64, 64), Image.LANCZOS), "legion_manager_sort.png")
+
+
 def gen_command_icon():
     """纤细线性燕尾令旗（军团行指令按钮）。"""
     img, draw, s = _new_icon_canvas()
@@ -492,11 +508,24 @@ def gen_header_bg():
 
 
 def gen_footer_bg():
-    """256×42 底部栏暗底 + 顶部细金线。"""
+    """256×42 底部栏半透明暗金底 + 顶部渐隐金线（透出后方原版底部流动烟雾动画）。"""
     w, h = 256, 42
-    img = Image.new("RGBA", (w, h), (16, 13, 10, 245))
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    draw.line([(0, 0), (w - 1, 0)], fill=(196, 158, 86, 48), width=1)
+    top, bot = (19, 16, 12, 185), (28, 23, 17, 140)
+    for y in range(1, h):
+        t = (y - 1) / float(max(1, h - 2))
+        draw.line([(0, y), (w - 1, y)], fill=lerp(top, bot, t))
+    # 顶部 1px 渐隐金线
+    for x in range(w):
+        u = x / float(w - 1)
+        if u < 0.2:
+            a = int(round(24 + (96 - 24) * (u / 0.2)))
+        elif u > 0.8:
+            a = int(round(24 + (96 - 24) * ((1.0 - u) / 0.2)))
+        else:
+            a = 96
+        img.putpixel((x, 0), (196, 158, 86, a))
     save_skin(img, "legion_manager_footer_bg.png")
 
 
@@ -662,6 +691,22 @@ def gen_pills_and_boxes():
     pbd.rectangle([1, 1, 52, 60], outline=(216, 174, 91, 90), width=1)
     save_skin(pb, "legion_manager_portrait_gold_border.png")
 
+    # 纤细暗金垂直滚动条轨道与滑块（10px 轨道 / 8px 圆角滑块）
+    tr = Image.new("RGBA", (10, 32), (0, 0, 0, 0))
+    trd = ImageDraw.Draw(tr)
+    trd.rounded_rectangle([2, 0, 7, 31], radius=3, fill=(14, 11, 8, 210), outline=(196, 158, 86, 42), width=1)
+    save_skin(tr, "legion_manager_scroll_track.png")
+
+    th = Image.new("RGBA", (8, 44), (0, 0, 0, 0))
+    thd = ImageDraw.Draw(th)
+    thd.rounded_rectangle([1, 0, 6, 43], radius=3, fill=(140, 114, 69, 235), outline=(200, 159, 82, 180), width=1)
+    save_skin(th, "legion_manager_scroll_thumb.png")
+
+    thh = Image.new("RGBA", (8, 44), (0, 0, 0, 0))
+    thhd = ImageDraw.Draw(thh)
+    thhd.rounded_rectangle([1, 0, 6, 43], radius=3, fill=(207, 167, 92, 250), outline=(242, 211, 136, 220), width=1)
+    save_skin(thh, "legion_manager_scroll_thumb_hover.png")
+
 
 # ---------------- 封面图（保留原样） ----------------
 
@@ -748,6 +793,7 @@ if __name__ == "__main__":
     gen_new_legion_icon()
     gen_close_icon()
     gen_refresh_icon()
+    gen_sort_icon()
     gen_command_icon()
     gen_banner_line_icon()
     gen_rename_icon()

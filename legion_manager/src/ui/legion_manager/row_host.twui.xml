@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<layout version="142" comment="" precache_condition="">
+	<hierarchy>
+		<root this="7A4C19E2-5B8D-43F1-9E2A6B8C1D4F7A01">
+			<legion_mg_row_host this="7A4C19E2-5B8D-43F1-9E2A6B8C1D4F7A03"/>
+		</root>
+	</hierarchy>
+	<components>
+		<legion_mg_row_host this="7A4C19E2-5B8D-43F1-9E2A6B8C1D4F7A03" id="legion_mg_row_host" allowhorizontalresize="false" allowverticalresize="false" priority="121" tooltipslocalised="true"
+			uniqueguid="7A4C19E2-5B8D-43F1-9E2A6B8C1D4F7A03" currentstate="7A4C19E2-5B8D-43F1-9E2A6B8C1D4F7A04" defaultstate="7A4C19E2-5B8D-43F1-9E2A6B8C1D4F7A04">
+			<states>
+				<newstate this="7A4C19E2-5B8D-43F1-9E2A6B8C1D4F7A04" name="NewState" uniqueguid="7A4C19E2-5B8D-43F1-9E2A6B8C1D4F7A04" width="960" height="132" interactive="false"/>
+			</states>
+		</legion_mg_row_host>
+		<root this="7A4C19E2-5B8D-43F1-9E2A6B8C1D4F7A01" id="root" uniqueguid="7A4C19E2-5B8D-43F1-9E2A6B8C1D4F7A01" tooltipslocalised="true"
+			currentstate="7A4C19E2-5B8D-43F1-9E2A6B8C1D4F7A02" defaultstate="7A4C19E2-5B8D-43F1-9E2A6B8C1D4F7A02">
+			<states>
+				<newstate this="7A4C19E2-5B8D-43F1-9E2A6B8C1D4F7A02" name="NewState" uniqueguid="7A4C19E2-5B8D-43F1-9E2A6B8C1D4F7A02"
+					width="1600" height="900" interactive="false"/>
+			</states>
+		</root>
+	</components>
+</layout>

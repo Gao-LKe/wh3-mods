@@ -1,23 +1,23 @@
 <?xml version="1.0"?>
 <layout version="142" comment="" precache_condition="">
 	<hierarchy>
-		<root this="B25D7C5F-EC2F-4BCF-859374529C178240">
-			<legion_mg_smoke_top this="1591C533-5DAE-4912-9F44A2F2827FDC47"/>
+		<root this="340999BE-F144-45EC-A8800DE8B63649AD">
+			<legion_mg_smoke_top this="63D23801-BDCC-4DC6-9C24242774F026FD"/>
 		</root>
 	</hierarchy>
 	<components>
-		<legion_mg_smoke_top this="1591C533-5DAE-4912-9F44A2F2827FDC47" id="legion_mg_smoke_top" priority="121" tooltipslocalised="true"
-			uniqueguid="1591C533-5DAE-4912-9F44A2F2827FDC47" currentstate="17AF85F7-064F-43FB-A243CA163AE58AC7" defaultstate="17AF85F7-064F-43FB-A243CA163AE58AC7">
+		<legion_mg_smoke_top this="63D23801-BDCC-4DC6-9C24242774F026FD" id="legion_mg_smoke_top" priority="121" tooltipslocalised="true"
+			uniqueguid="63D23801-BDCC-4DC6-9C24242774F026FD" currentstate="2C1208E1-53F8-49BB-925E2F858F09F2F8" defaultstate="2C1208E1-53F8-49BB-925E2F858F09F2F8">
 			<callbackwithcontextlist>
 				<callback_with_context callback_id="ContextVisibilitySetter" context_object_id="CcoStaticObject" context_function_id="IsLoadingScreenActive == false"/>
 			</callbackwithcontextlist>
 			<componentimages>
-				<component_image this="546E3B89-06DD-4BE4-B6066A38B54AD11C" uniqueguid="546E3B89-06DD-4BE4-B6066A38B54AD11C"/>
+				<component_image this="B044CF51-2742-4FA7-BEE3488E83171637" uniqueguid="B044CF51-2742-4FA7-BEE3488E83171637"/>
 			</componentimages>
 			<states>
-				<default this="17AF85F7-064F-43FB-A243CA163AE58AC7" name="default" width="996" height="180" interactive="false" material_name="ui/effects/materials/magic_flame.xml.material" uniqueguid="17AF85F7-064F-43FB-A243CA163AE58AC7">
+				<default this="2C1208E1-53F8-49BB-925E2F858F09F2F8" name="default" width="996" height="180" interactive="false" material_name="ui/effects/materials/magic_flame.xml.material" uniqueguid="2C1208E1-53F8-49BB-925E2F858F09F2F8">
 					<imagemetrics>
-						<image this="A019F399-2AE4-4038-86E705542541C8C3" uniqueguid="A019F399-2AE4-4038-86E705542541C8C3" componentimage="546E3B89-06DD-4BE4-B6066A38B54AD11C" width="996" height="180" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="D3EA5CA9-D6C6-4E3A-9E9DC7E66160194A" uniqueguid="D3EA5CA9-D6C6-4E3A-9E9DC7E66160194A" componentimage="B044CF51-2742-4FA7-BEE3488E83171637" width="996" height="180" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<material_m_parameter_overrides>
 						<property name="distortion_strength" x="0.200000003" y="0" z="0" w="0" is_override_of_default="true"/>
@@ -45,10 +45,10 @@
 				</default>
 			</states>
 		</legion_mg_smoke_top>
-		<root this="B25D7C5F-EC2F-4BCF-859374529C178240" id="root" uniqueguid="B25D7C5F-EC2F-4BCF-859374529C178240" tooltipslocalised="true"
-			currentstate="974D8B44-FCC4-463E-92B6A7D3DB107DEE" defaultstate="974D8B44-FCC4-463E-92B6A7D3DB107DEE">
+		<root this="340999BE-F144-45EC-A8800DE8B63649AD" id="root" uniqueguid="340999BE-F144-45EC-A8800DE8B63649AD" tooltipslocalised="true"
+			currentstate="419743C0-A81A-4494-9DA03B2F3D327E00" defaultstate="419743C0-A81A-4494-9DA03B2F3D327E00">
 			<states>
-				<newstate this="974D8B44-FCC4-463E-92B6A7D3DB107DEE" name="NewState" uniqueguid="974D8B44-FCC4-463E-92B6A7D3DB107DEE"
+				<newstate this="419743C0-A81A-4494-9DA03B2F3D327E00" name="NewState" uniqueguid="419743C0-A81A-4494-9DA03B2F3D327E00"
 					width="1600" height="900" interactive="false"/>
 			</states>
 		</root>

@@ -1,15 +1,15 @@
 <?xml version="1.0"?>
 <layout version="142" comment="" precache_condition="">
 	<hierarchy>
-		<root this="C65F75F3-86EA-40E6-9424A33F31873E79">
-			<legion_mg_label this="F3E75606-B907-4729-A0D8ECF7530A201E"/>
+		<root this="C35C6A87-4534-4953-AAC8E3540F9912E0">
+			<legion_mg_label this="53755C6F-AC77-49DB-9FB1DD11B3F8D443"/>
 		</root>
 	</hierarchy>
 	<components>
-		<legion_mg_label this="F3E75606-B907-4729-A0D8ECF7530A201E" id="legion_mg_label" priority="120" tooltipslocalised="true"
-			uniqueguid="F3E75606-B907-4729-A0D8ECF7530A201E" currentstate="4D003620-AE95-47F2-813284402C70531B" defaultstate="4D003620-AE95-47F2-813284402C70531B">
+		<legion_mg_label this="53755C6F-AC77-49DB-9FB1DD11B3F8D443" id="legion_mg_label" priority="120" tooltipslocalised="true"
+			uniqueguid="53755C6F-AC77-49DB-9FB1DD11B3F8D443" currentstate="DB7D5A48-C96E-4503-A7F25FAE1FC918D6" defaultstate="DB7D5A48-C96E-4503-A7F25FAE1FC918D6">
 			<states>
-				<newstate this="4D003620-AE95-47F2-813284402C70531B" name="NewState" uniqueguid="4D003620-AE95-47F2-813284402C70531B" width="360" height="24" interactive="false">
+				<newstate this="DB7D5A48-C96E-4503-A7F25FAE1FC918D6" name="NewState" uniqueguid="DB7D5A48-C96E-4503-A7F25FAE1FC918D6" width="360" height="24" interactive="false">
 					<component_text
 						text=""
 						textvalign="Center"
@@ -23,10 +23,10 @@
 				</newstate>
 			</states>
 		</legion_mg_label>
-		<root this="C65F75F3-86EA-40E6-9424A33F31873E79" id="root" uniqueguid="C65F75F3-86EA-40E6-9424A33F31873E79" tooltipslocalised="true"
-			currentstate="A27C1A55-CF09-4934-9C6D16A1310BF72E" defaultstate="A27C1A55-CF09-4934-9C6D16A1310BF72E">
+		<root this="C35C6A87-4534-4953-AAC8E3540F9912E0" id="root" uniqueguid="C35C6A87-4534-4953-AAC8E3540F9912E0" tooltipslocalised="true"
+			currentstate="EEDE09AE-2D94-454E-A7FFDA4E3D89F697" defaultstate="EEDE09AE-2D94-454E-A7FFDA4E3D89F697">
 			<states>
-				<newstate this="A27C1A55-CF09-4934-9C6D16A1310BF72E" name="NewState" uniqueguid="A27C1A55-CF09-4934-9C6D16A1310BF72E"
+				<newstate this="EEDE09AE-2D94-454E-A7FFDA4E3D89F697" name="NewState" uniqueguid="EEDE09AE-2D94-454E-A7FFDA4E3D89F697"
 					width="1600" height="900" interactive="false"/>
 			</states>
 		</root>

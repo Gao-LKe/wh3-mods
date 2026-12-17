@@ -1,24 +1,24 @@
 <?xml version="1.0"?>
 <layout version="142" comment="" precache_condition="">
 	<hierarchy>
-		<root this="89C3CA09-A9A7-47A1-B463E47F2B2C12B3">
-			<legion_mg_close_icon_btn this="4ABE1EE5-368E-427F-B3C680D5F2DE1E71"/>
+		<root this="FAF5B7A0-9FAE-4F63-AAC6ED5DAD749BE4">
+			<legion_mg_close_icon_btn this="107A1DC5-AC39-46A4-83BBC512A8AE3D46"/>
 		</root>
 	</hierarchy>
 	<components>
-		<legion_mg_close_icon_btn this="4ABE1EE5-368E-427F-B3C680D5F2DE1E71" id="legion_mg_close_icon_btn" priority="120" tooltipslocalised="true"
-			uniqueguid="4ABE1EE5-368E-427F-B3C680D5F2DE1E71" currentstate="C1B1C359-52DA-43C6-9A20A82E6D3DFB72" defaultstate="C1B1C359-52DA-43C6-9A20A82E6D3DFB72">
+		<legion_mg_close_icon_btn this="107A1DC5-AC39-46A4-83BBC512A8AE3D46" id="legion_mg_close_icon_btn" priority="120" tooltipslocalised="true"
+			uniqueguid="107A1DC5-AC39-46A4-83BBC512A8AE3D46" currentstate="127E36E6-5F5F-4BB6-8BAD19F276BC3FC9" defaultstate="127E36E6-5F5F-4BB6-8BAD19F276BC3FC9">
 			<callbackwithcontextlist>
 				<callback_with_context callback_id="Button"/>
 			</callbackwithcontextlist>
 			<componentimages>
-				<component_image this="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" uniqueguid="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" imagepath="ui/skins/default/1x1_blank_white.png"/>
+				<component_image this="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" uniqueguid="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" imagepath="ui/skins/default/1x1_blank_white.png"/>
 			</componentimages>
 			<states>
-				<active this="C1B1C359-52DA-43C6-9A20A82E6D3DFB72" name="active" uniqueguid="C1B1C359-52DA-43C6-9A20A82E6D3DFB72" width="30" height="30" interactive="true">
+				<active this="127E36E6-5F5F-4BB6-8BAD19F276BC3FC9" name="active" uniqueguid="127E36E6-5F5F-4BB6-8BAD19F276BC3FC9" width="30" height="30" interactive="true">
 					<imagemetrics>
-						<image this="D4E74328-BCAA-4376-ADE5C4E49113BEF6" uniqueguid="D4E74328-BCAA-4376-ADE5C4E49113BEF6" componentimage="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" width="30" height="30" colour="#4B3E2AFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="2644263B-9147-4A7A-86F62B6764C0AAB1" uniqueguid="2644263B-9147-4A7A-86F62B6764C0AAB1" componentimage="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" width="28" height="28" colour="#1E1A14FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="D8C54F44-9DB3-49B6-A77E8188146A1645" uniqueguid="D8C54F44-9DB3-49B6-A77E8188146A1645" componentimage="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" width="30" height="30" colour="#4B3E2AFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="83181387-FA77-44C8-8C267C663D9A19B9" uniqueguid="83181387-FA77-44C8-8C267C663D9A19B9" componentimage="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" width="28" height="28" colour="#1E1A14FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text
 						text=""
@@ -31,10 +31,10 @@
 						font_m_leading="3"
 						fontcat_name="body_14"/>
 				</active>
-				<hover this="A3C72C2B-809D-4CFB-978F06A2EF6E97F5" name="hover" uniqueguid="A3C72C2B-809D-4CFB-978F06A2EF6E97F5" width="30" height="30" interactive="true">
+				<hover this="B7A9DFCA-69CE-4443-91ABCC1E36F57ED7" name="hover" uniqueguid="B7A9DFCA-69CE-4443-91ABCC1E36F57ED7" width="30" height="30" interactive="true">
 					<imagemetrics>
-						<image this="BDE309EE-2828-4623-8B4A5FC5AB193988" uniqueguid="BDE309EE-2828-4623-8B4A5FC5AB193988" componentimage="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" width="30" height="30" colour="#B8544BFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="4CA453E3-E831-4E66-8710FDA64BA80299" uniqueguid="4CA453E3-E831-4E66-8710FDA64BA80299" componentimage="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" width="28" height="28" colour="#4A1F1CFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="E5CFEDA2-6CD8-4CAA-964E94F0A955D2BC" uniqueguid="E5CFEDA2-6CD8-4CAA-964E94F0A955D2BC" componentimage="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" width="30" height="30" colour="#B8544BFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="BDB37BBF-7214-446D-A6C1B2D97EE5357A" uniqueguid="BDB37BBF-7214-446D-A6C1B2D97EE5357A" componentimage="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" width="28" height="28" colour="#4A1F1CFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text
 						text=""
@@ -47,10 +47,10 @@
 						font_m_leading="3"
 						fontcat_name="body_14"/>
 				</hover>
-				<down this="DE7DEED1-D74D-43B6-A40AD906C349128F" name="down" uniqueguid="DE7DEED1-D74D-43B6-A40AD906C349128F" width="30" height="30" interactive="true">
+				<down this="DD712A59-D8D5-408E-987A0DE9207B9C20" name="down" uniqueguid="DD712A59-D8D5-408E-987A0DE9207B9C20" width="30" height="30" interactive="true">
 					<imagemetrics>
-						<image this="7482C180-BD57-4577-B08F7CABF74EA8AC" uniqueguid="7482C180-BD57-4577-B08F7CABF74EA8AC" componentimage="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" width="30" height="30" colour="#8F3D36FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="1AB10C35-451E-4A88-899B0C804A884F91" uniqueguid="1AB10C35-451E-4A88-899B0C804A884F91" componentimage="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" width="28" height="28" colour="#351614FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="B43479BB-FA37-4583-A44554B89E4129F8" uniqueguid="B43479BB-FA37-4583-A44554B89E4129F8" componentimage="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" width="30" height="30" colour="#8F3D36FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="D1E0B347-66DE-421C-9B5738448C788368" uniqueguid="D1E0B347-66DE-421C-9B5738448C788368" componentimage="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" width="28" height="28" colour="#351614FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text
 						text=""
@@ -63,10 +63,10 @@
 						font_m_leading="3"
 						fontcat_name="body_14"/>
 				</down>
-				<down_off this="CBEAE976-3045-47AF-ACFC47E3E9CCB1EF" name="down_off" uniqueguid="CBEAE976-3045-47AF-ACFC47E3E9CCB1EF" width="30" height="30" interactive="true">
+				<down_off this="75AEC8B0-144F-4295-9B2B172BB537EBCF" name="down_off" uniqueguid="75AEC8B0-144F-4295-9B2B172BB537EBCF" width="30" height="30" interactive="true">
 					<imagemetrics>
-						<image this="F9717901-919E-479C-A6F71F0794100138" uniqueguid="F9717901-919E-479C-A6F71F0794100138" componentimage="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" width="30" height="30" colour="#4B3E2AFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="7F11D2FE-899D-45D3-86D6D223EAAD639C" uniqueguid="7F11D2FE-899D-45D3-86D6D223EAAD639C" componentimage="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" width="28" height="28" colour="#1E1A14FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="E7D63B48-8DAB-4673-9695F8CFBFBA552B" uniqueguid="E7D63B48-8DAB-4673-9695F8CFBFBA552B" componentimage="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" width="30" height="30" colour="#4B3E2AFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="6381080B-499F-43A6-9C9D0EC9BFB39433" uniqueguid="6381080B-499F-43A6-9C9D0EC9BFB39433" componentimage="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" width="28" height="28" colour="#1E1A14FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text
 						text=""
@@ -79,10 +79,10 @@
 						font_m_leading="3"
 						fontcat_name="body_14"/>
 				</down_off>
-				<inactive this="551CAC56-2495-4203-AE4863A9B734073A" name="inactive" uniqueguid="551CAC56-2495-4203-AE4863A9B734073A" width="30" height="30" interactive="true" disabled="true">
+				<inactive this="CB364EA6-1F54-45B6-BB86AD5520422835" name="inactive" uniqueguid="CB364EA6-1F54-45B6-BB86AD5520422835" width="30" height="30" interactive="true" disabled="true">
 					<imagemetrics>
-						<image this="48DE0A51-C653-460F-87DCB5EB4198816B" uniqueguid="48DE0A51-C653-460F-87DCB5EB4198816B" componentimage="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" width="30" height="30" colour="#2E271CFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="E6400919-70AA-4DFB-92EB3FD4C00EA6BF" uniqueguid="E6400919-70AA-4DFB-92EB3FD4C00EA6BF" componentimage="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" width="28" height="28" colour="#15120EFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="1A0FEDBC-C3F9-4736-83DD070F97684AFF" uniqueguid="1A0FEDBC-C3F9-4736-83DD070F97684AFF" componentimage="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" width="30" height="30" colour="#2E271CFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="12667FAD-64EC-434B-BD86FBAED42F0C48" uniqueguid="12667FAD-64EC-434B-BD86FBAED42F0C48" componentimage="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" width="28" height="28" colour="#15120EFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text
 						text=""
@@ -95,10 +95,10 @@
 						font_m_leading="3"
 						fontcat_name="body_14"/>
 				</inactive>
-				<selected this="61BC9319-2582-41A1-BF543C191A5180D1" name="selected" uniqueguid="61BC9319-2582-41A1-BF543C191A5180D1" width="30" height="30" interactive="true">
+				<selected this="F7DA022C-BDD8-4FE3-AF8B17B1A2FD1CCE" name="selected" uniqueguid="F7DA022C-BDD8-4FE3-AF8B17B1A2FD1CCE" width="30" height="30" interactive="true">
 					<imagemetrics>
-						<image this="EBA3BA81-159E-4F68-A01D0284A1E128EB" uniqueguid="EBA3BA81-159E-4F68-A01D0284A1E128EB" componentimage="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" width="30" height="30" colour="#B8544BFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="7EE3EAB2-06FA-4F52-918B602D3A28D28A" uniqueguid="7EE3EAB2-06FA-4F52-918B602D3A28D28A" componentimage="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" width="28" height="28" colour="#4A1F1CFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="F62E1D16-7048-468B-92EBB18EC010F38D" uniqueguid="F62E1D16-7048-468B-92EBB18EC010F38D" componentimage="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" width="30" height="30" colour="#B8544BFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="90FC5A25-5BB8-4674-BD4DA520B5C12B81" uniqueguid="90FC5A25-5BB8-4674-BD4DA520B5C12B81" componentimage="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" width="28" height="28" colour="#4A1F1CFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text
 						text=""
@@ -111,10 +111,10 @@
 						font_m_leading="3"
 						fontcat_name="body_14"/>
 				</selected>
-				<selected_hover this="5398A513-8A3F-4F31-9468A356C86C6ACE" name="selected_hover" uniqueguid="5398A513-8A3F-4F31-9468A356C86C6ACE" width="30" height="30" interactive="true">
+				<selected_hover this="B6CCDE3C-7407-4582-B834CD698203F904" name="selected_hover" uniqueguid="B6CCDE3C-7407-4582-B834CD698203F904" width="30" height="30" interactive="true">
 					<imagemetrics>
-						<image this="1EE65886-04AE-45A1-806B54F6B8D2DDDC" uniqueguid="1EE65886-04AE-45A1-806B54F6B8D2DDDC" componentimage="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" width="30" height="30" colour="#CE6258FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="106F2D13-8875-4F2C-97EB86EE1B75D6EA" uniqueguid="106F2D13-8875-4F2C-97EB86EE1B75D6EA" componentimage="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" width="28" height="28" colour="#582420FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="97DB8A9F-00A5-4A89-8519051DA6FE9412" uniqueguid="97DB8A9F-00A5-4A89-8519051DA6FE9412" componentimage="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" width="30" height="30" colour="#CE6258FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="7056E0C7-CC20-404B-A2CA85B1454C1AF8" uniqueguid="7056E0C7-CC20-404B-A2CA85B1454C1AF8" componentimage="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" width="28" height="28" colour="#582420FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text
 						text=""
@@ -127,10 +127,10 @@
 						font_m_leading="3"
 						fontcat_name="body_14"/>
 				</selected_hover>
-				<selected_down this="3624AE3B-7F14-44B3-81455C11ACB29C2F" name="selected_down" uniqueguid="3624AE3B-7F14-44B3-81455C11ACB29C2F" width="30" height="30" interactive="true">
+				<selected_down this="6E8B5E01-3B20-4D83-833E98E6BF8BC12D" name="selected_down" uniqueguid="6E8B5E01-3B20-4D83-833E98E6BF8BC12D" width="30" height="30" interactive="true">
 					<imagemetrics>
-						<image this="352FCA53-8E5A-459F-A4E35D5059EBEF47" uniqueguid="352FCA53-8E5A-459F-A4E35D5059EBEF47" componentimage="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" width="30" height="30" colour="#B8544BFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="26D3C7DB-5AD4-44D4-972479E207A75140" uniqueguid="26D3C7DB-5AD4-44D4-972479E207A75140" componentimage="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" width="28" height="28" colour="#4A1F1CFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="E506C1ED-97A1-4D81-AA90029A1CBFC13F" uniqueguid="E506C1ED-97A1-4D81-AA90029A1CBFC13F" componentimage="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" width="30" height="30" colour="#B8544BFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="39445F2F-8850-4145-80691A4FABA2490A" uniqueguid="39445F2F-8850-4145-80691A4FABA2490A" componentimage="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" width="28" height="28" colour="#4A1F1CFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text
 						text=""
@@ -143,10 +143,10 @@
 						font_m_leading="3"
 						fontcat_name="body_14"/>
 				</selected_down>
-				<selected_down_off this="CA62B94C-EFF5-46D6-A967862A7CDF8917" name="selected_down_off" uniqueguid="CA62B94C-EFF5-46D6-A967862A7CDF8917" width="30" height="30" interactive="true">
+				<selected_down_off this="A631A073-BC5B-4FB3-9631DB4065A700C1" name="selected_down_off" uniqueguid="A631A073-BC5B-4FB3-9631DB4065A700C1" width="30" height="30" interactive="true">
 					<imagemetrics>
-						<image this="8287600F-98C2-4303-90B4F686BE8EB125" uniqueguid="8287600F-98C2-4303-90B4F686BE8EB125" componentimage="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" width="30" height="30" colour="#B8544BFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
-						<image this="04CBAB70-2508-46D3-85BFCD1F8EFE75B2" uniqueguid="04CBAB70-2508-46D3-85BFCD1F8EFE75B2" componentimage="64C11E8E-CE7F-4EFD-9404DA3198DB2DEC" width="28" height="28" colour="#4A1F1CFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="08314297-59B7-4DBB-87428121A6E1EB5A" uniqueguid="08314297-59B7-4DBB-87428121A6E1EB5A" componentimage="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" width="30" height="30" colour="#B8544BFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="08998563-071A-4685-B2C9417349DB12F1" uniqueguid="08998563-071A-4685-B2C9417349DB12F1" componentimage="D7E9B360-C5A8-4E59-AEB73B81C7FD60BD" width="28" height="28" colour="#4A1F1CFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 					<component_text
 						text=""
@@ -161,10 +161,10 @@
 				</selected_down_off>
 			</states>
 		</legion_mg_close_icon_btn>
-		<root this="89C3CA09-A9A7-47A1-B463E47F2B2C12B3" id="root" uniqueguid="89C3CA09-A9A7-47A1-B463E47F2B2C12B3" tooltipslocalised="true"
-			currentstate="10E51ED1-DBBB-4B2C-9FA6050E64905AE1" defaultstate="10E51ED1-DBBB-4B2C-9FA6050E64905AE1">
+		<root this="FAF5B7A0-9FAE-4F63-AAC6ED5DAD749BE4" id="root" uniqueguid="FAF5B7A0-9FAE-4F63-AAC6ED5DAD749BE4" tooltipslocalised="true"
+			currentstate="5DC1E34D-BC55-45F8-9E8CE48FC816F378" defaultstate="5DC1E34D-BC55-45F8-9E8CE48FC816F378">
 			<states>
-				<newstate this="10E51ED1-DBBB-4B2C-9FA6050E64905AE1" name="NewState" uniqueguid="10E51ED1-DBBB-4B2C-9FA6050E64905AE1"
+				<newstate this="5DC1E34D-BC55-45F8-9E8CE48FC816F378" name="NewState" uniqueguid="5DC1E34D-BC55-45F8-9E8CE48FC816F378"
 					width="1600" height="900" interactive="false"/>
 			</states>
 		</root>

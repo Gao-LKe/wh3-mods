@@ -3,7 +3,7 @@
 -- 常驻监听仅 1 个（FactionTurnStart 且玩家派系）。
 
 -- 全局调试日志开关（legion_manager_debug.log / legion_manager_orders.log）
-LEGION_MANAGER_DEBUG_LOG = true
+LEGION_MANAGER_DEBUG_LOG = false
 
 local state = nil
 local orders = nil

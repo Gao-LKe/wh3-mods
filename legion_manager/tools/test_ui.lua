@@ -61,9 +61,38 @@ local function make_comp(id, template, parent)
   function c:SetDockingPoint() end
   function c:SetDockOffset() end
   function c:PropagatePriority(p) self.priority = p end
-  function c:Layout() end
+  function c:Layout()
+    if self.id == "list_box" and type(self.adopted) == "table" then
+      local seen = {}
+      local ordered = {}
+      for i = #self.adopted, 1, -1 do
+        local addr = self.adopted[i]
+        if not seen[addr] then
+          seen[addr] = true
+          ordered[#ordered + 1] = addr
+        end
+      end
+      local total = 0
+      for i = #ordered, 1, -1 do
+        local child = registry[ordered[i]]
+        if child ~= nil and child.visible then
+          child.x = self.x
+          child.y = self.y + total
+          total = total + (tonumber(child.h) or 0)
+        end
+      end
+      if total > 0 then
+        self.h = total
+      end
+    end
+  end
   function c:SetInteractive() end
   function c:Destroy() end
+  c.children = {}
+  c.adopted = {}
+  function c:Find(name) return self.children[name] end
+  function c:Address() return self.id end
+  function c:Adopt(addr) self.adopted[#self.adopted + 1] = addr end
   function c:ChildCount() return 0 end
   return c
 end
@@ -91,6 +120,17 @@ function core:get_or_create_component(id, template, parent)
   local c = registry[id]
   if c == nil then
     c = make_comp(id, template, parent)
+    if template == "ui/legion_manager/scroll_list.twui.xml" then
+      local clip = make_comp("list_clip", "", c)
+      local box = make_comp("list_box", "", clip)
+      local vs = make_comp("vslider", "", c)
+      c.children["list_clip"] = clip
+      clip.children["list_box"] = box
+      c.children["vslider"] = vs
+      registry[id .. "_list_clip"] = clip
+      registry[id .. "_list_box"] = box
+      registry[id .. "_vslider"] = vs
+    end
     registry[id] = c
     order[#order + 1] = c
   end
@@ -405,6 +445,12 @@ end
 click("legion_mg_entry")
 check("panel created", registry["legion_mg_panel"] ~= nil)
 check("panel visible", registry["legion_mg_panel"] and registry["legion_mg_panel"].visible == true)
+check("panel width expanded for vslider", registry["legion_mg_panel"].w == 1020, registry["legion_mg_panel"].w)
+check("scroll list created and visible", registry["legion_mg_scroll_list"] ~= nil and registry["legion_mg_scroll_list"].visible == true)
+check("list_box created inside scroll_list", registry["legion_mg_scroll_list_list_box"] ~= nil and registry["legion_mg_scroll_list_list_box"].visible == true)
+check("footer pagination hidden in scroll mode", registry["legion_mg_prev_btn"].visible == false
+  and registry["legion_mg_page_label"].visible == false
+  and registry["legion_mg_next_btn"].visible == false)
 check("entry selected", registry["legion_mg_entry"].state == "selected")
 check("header summary shows total armies and upkeep", registry["legion_mg_header_summary"] ~= nil
   and registry["legion_mg_header_summary"].visible == true
@@ -1281,6 +1327,77 @@ if big_row_index ~= nil then
   check("big army unit card 21 not shown", uc_comp(prefix, 21) == nil or uc_comp(prefix, 21).visible == false)
   check("big army unit card 24 not shown", uc_comp(prefix, 24) == nil or uc_comp(prefix, 24).visible == false)
 end
+
+-- 滚动溢出验证：追加多支军队超过可视高度后，vslider 显示且 list_box 高度大于 list_clip，所有卡片同屏铺开
+for k = 1, 5 do
+  forces[#forces + 1] = mk_force(500 + k, "增援" .. tostring(k), 3, 200, 50, 100, "stirland")
+end
+state.notify_state_changed()
+local lb = registry["legion_mg_scroll_list_list_box"]
+local lc = registry["legion_mg_scroll_list_list_clip"]
+local vs = registry["legion_mg_scroll_list_vslider"]
+check("overflow shows vslider", vs ~= nil and vs.visible == true)
+check("overflow grows list_box taller than list_clip", lb ~= nil and lc ~= nil and lb.h > lc.h, lb and lc and (tostring(lb.h) .. "/" .. tostring(lc.h)))
+check("overflow renders last force without pagination", registry["legion_mg_unassigned_row_7_title"] ~= nil and registry["legion_mg_unassigned_row_7_title"].visible == true and registry["legion_mg_unassigned_row_7_title"].text == "增援5", registry["legion_mg_unassigned_row_7_title"] and registry["legion_mg_unassigned_row_7_title"].text)
+check("row hosts adopted directly into list_box", lb ~= nil and #lb.adopted >= 9 and registry["legion_mg_member_host_1"] ~= nil and registry["legion_mg_member_host_1"].parent == lb)
+
+-- 顶栏排序按钮：位于刷新左侧，含 3 项排序（按名称 / 按维护费 / 按军队数量）；军团不排，仅军团内与散军内排序
+local sort_btn = registry["legion_mg_sort_btn"]
+local refresh_btn = registry["legion_mg_refresh_btn"]
+local new_btn = registry["legion_mg_new_btn"]
+check("sort button visible left of refresh", sort_btn ~= nil and sort_btn.visible == true
+  and refresh_btn ~= nil and new_btn ~= nil
+  and sort_btn.x + sort_btn.w < refresh_btn.x and new_btn.x + new_btn.w < sort_btn.x)
+check("sort button icon image", registry["legion_mg_sort_btn_icon"] ~= nil
+  and registry["legion_mg_sort_btn_icon"].image == "ui/skins/default/legion_manager_sort.png")
+
+-- 准备两个军团（验证军团本身顺序不改变）与军团内/散军内多支不同维护费/兵队/名称的军队
+local leg_z = state.create_legion("Z军团")
+state.add_member(legion2_id, 501) -- 增援1: 3队 upkeep 50
+state.add_member(legion2_id, 401) -- 大军: 24队 upkeep 10
+-- 此时军团顺序应固定为：1=第二军团, 2=Z军团
+check("legion order before sort", registry["legion_mg_legion_row_1_title"].text == "第二军团"
+  and registry["legion_mg_legion_row_2_title"].text == "Z军团")
+
+-- 打开排序菜单，校验恰好 3 项
+click("legion_mg_sort_btn")
+check("sort menu visible", registry["legion_mg_menu_panel"].visible == true and registry["legion_mg_menu_title"].text == "军队排序")
+check("sort item 1 name", registry["legion_mg_menu_item_1"].text == "按名称")
+check("sort item 2 upkeep", registry["legion_mg_menu_item_2"].text == "按维护费（从大到小）")
+check("sort item 3 units", registry["legion_mg_menu_item_3"].text == "按军队数量（从大到小）")
+check("sort menu has exactly 3 items", registry["legion_mg_menu_item_4"] == nil or registry["legion_mg_menu_item_4"].visible == false)
+
+-- 选择「按维护费（从大到小）」：第二军团内 卡尔(300) > 增援1(50) > 大军(10)；散军内 散列将军(100) > 增援2..5(50)
+click("legion_mg_menu_item_2")
+check("sort upkeep keeps legion order", registry["legion_mg_legion_row_1_title"].text == "第二军团"
+  and registry["legion_mg_legion_row_2_title"].text == "Z军团")
+check("sort upkeep orders legion members desc", registry["legion_mg_member_row_1_title"].text == "卡尔·弗兰兹"
+  and registry["legion_mg_member_row_2_title"].text == "增援1"
+  and registry["legion_mg_member_row_3_title"].text == "大军",
+  registry["legion_mg_member_row_1_title"].text .. "/" .. registry["legion_mg_member_row_2_title"].text .. "/" .. registry["legion_mg_member_row_3_title"].text)
+check("sort upkeep orders unassigned desc", registry["legion_mg_unassigned_row_1_title"].text == "散列将军",
+  registry["legion_mg_unassigned_row_1_title"].text)
+
+-- 选择「按军队数量（从大到小）」：第二军团内 大军(24) > 卡尔(10) > 增援1(3)；散军内 散列将军(4) > 增援2..5(3)
+click("legion_mg_sort_btn")
+check("sort menu marks current upkeep", registry["legion_mg_menu_item_2"].text == "按维护费（从大到小）（当前）")
+click("legion_mg_menu_item_3")
+check("sort units keeps legion order", registry["legion_mg_legion_row_1_title"].text == "第二军团"
+  and registry["legion_mg_legion_row_2_title"].text == "Z军团")
+check("sort units orders legion members desc", registry["legion_mg_member_row_1_title"].text == "大军"
+  and registry["legion_mg_member_row_2_title"].text == "卡尔·弗兰兹"
+  and registry["legion_mg_member_row_3_title"].text == "增援1",
+  registry["legion_mg_member_row_1_title"].text .. "/" .. registry["legion_mg_member_row_2_title"].text .. "/" .. registry["legion_mg_member_row_3_title"].text)
+check("sort units orders unassigned desc", registry["legion_mg_unassigned_row_1_title"].text == "散列将军")
+
+-- 选择「按名称」：军团顺序不变，军团内部按名称稳定排序
+click("legion_mg_sort_btn")
+click("legion_mg_menu_item_1")
+check("sort name keeps legion order", registry["legion_mg_legion_row_1_title"].text == "第二军团"
+  and registry["legion_mg_legion_row_2_title"].text == "Z军团")
+check("sort name orders legion members asc", registry["legion_mg_member_row_1_title"].text <= registry["legion_mg_member_row_2_title"].text
+  and registry["legion_mg_member_row_2_title"].text <= registry["legion_mg_member_row_3_title"].text)
+check("sort name orders unassigned asc", registry["legion_mg_unassigned_row_1_title"].text <= registry["legion_mg_unassigned_row_2_title"].text)
 
 print(string.format("SUMMARY: %d passed, %d failed", passed, failed))
 if #out_msgs > 0 then

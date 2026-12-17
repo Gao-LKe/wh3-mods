@@ -9,7 +9,7 @@
 local M = {}
 
 -- 调试日志开关：关键节点同时写 legion_manager_orders.log 便于实机排查
-local DEBUG_LOG = true
+local DEBUG_LOG = false
 
 local env = {}
 local state = nil
