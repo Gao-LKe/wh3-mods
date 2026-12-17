@@ -1,117 +1,43 @@
 <?xml version="1.0"?>
 <layout version="142" comment="" precache_condition="">
 	<hierarchy>
-		<root this="A76CA5C7-FB1B-483D-B05C8745DEA17AA1">
-			<legion_mg_input this="79FAA176-1A1B-47DB-B43ECEF31DD70E1F">
-				<highlight this="036B6C18-D497-4D7F-815885B587859617"/>
+		<root this="D743261C-D09A-4892-B31579CF3F809785">
+			<legion_mg_input this="98EBFAB6-883E-460A-8B482728BDFB68FB">
+				<highlight this="E4FDF567-4A4C-4166-AC58773901689952"/>
 			</legion_mg_input>
 		</root>
 	</hierarchy>
 	<components>
-		<root
-			this="A76CA5C7-FB1B-483D-B05C8745DEA17AA1"
-			id="root"
-			tooltipslocalised="true"
-			uniqueguid="A76CA5C7-FB1B-483D-B05C8745DEA17AA1"
-			currentstate="C7EDAE39-ABED-4982-9B71881A69E00AFE"
-			defaultstate="C7EDAE39-ABED-4982-9B71881A69E00AFE">
+		<root this="D743261C-D09A-4892-B31579CF3F809785" id="root" tooltipslocalised="true" uniqueguid="D743261C-D09A-4892-B31579CF3F809785" currentstate="B305AD6B-3016-4DBA-8A42EC1B4F51EB57" defaultstate="B305AD6B-3016-4DBA-8A42EC1B4F51EB57">
 			<states>
-				<default
-					this="C7EDAE39-ABED-4982-9B71881A69E00AFE"
-					name="default"
-					width="1600"
-					height="900"
-					uniqueguid="C7EDAE39-ABED-4982-9B71881A69E00AFE"/>
+				<default this="B305AD6B-3016-4DBA-8A42EC1B4F51EB57" name="default" width="1600" height="900" uniqueguid="B305AD6B-3016-4DBA-8A42EC1B4F51EB57"/>
 			</states>
 		</root>
-		<legion_mg_input
-			this="79FAA176-1A1B-47DB-B43ECEF31DD70E1F"
-			id="legion_mg_input"
-			priority="155"
-			tooltipslocalised="true"
-			uniqueguid="79FAA176-1A1B-47DB-B43ECEF31DD70E1F"
-			currentstate="DCB5206D-13CE-4CA3-B66CFDA96CB1D6F2"
-			defaultstate="DCB5206D-13CE-4CA3-B66CFDA96CB1D6F2">
+		<legion_mg_input this="98EBFAB6-883E-460A-8B482728BDFB68FB" id="legion_mg_input" priority="155" tooltipslocalised="true" uniqueguid="98EBFAB6-883E-460A-8B482728BDFB68FB" currentstate="1DCF290B-7947-414B-99813E45B0B94BCE" defaultstate="1DCF290B-7947-414B-99813E45B0B94BCE">
 			<callbackwithcontextlist>
 				<callback_with_context callback_id="TextInput"/>
 			</callbackwithcontextlist>
 			<componentimages>
-				<component_image this="2ABD9864-4467-40EB-8E3B7F5173BF86C2" uniqueguid="2ABD9864-4467-40EB-8E3B7F5173BF86C2"/>
+				<component_image this="922D91A5-8846-415C-BC01733B9DB8B21F" uniqueguid="922D91A5-8846-415C-BC01733B9DB8B21F" imagepath="ui/skins/default/1x1_blank_white.png"/>
 			</componentimages>
 			<states>
-				<active
-					this="DCB5206D-13CE-4CA3-B66CFDA96CB1D6F2"
-					name="active"
-					width="380"
-					height="32"
-					interactive="true"
-					uniqueguid="DCB5206D-13CE-4CA3-B66CFDA96CB1D6F2">
+				<active this="1DCF290B-7947-414B-99813E45B0B94BCE" name="active" width="380" height="32" interactive="true" uniqueguid="1DCF290B-7947-414B-99813E45B0B94BCE">
 					<imagemetrics>
-						<image
-							this="EAE00FFF-DDEB-4784-9B0854C57006E7CB"
-							uniqueguid="EAE00FFF-DDEB-4784-9B0854C57006E7CB"
-							componentimage="2ABD9864-4467-40EB-8E3B7F5173BF86C2"
-							width="380"
-							height="32"
-							colour="#9E7E43FF"
-							dockpoint="Center"
-							canresizeheight="true"
-							canresizewidth="true"/>
-						<image
-							this="96BBAB2E-00AA-47D3-8B9D03AE5280E273"
-							uniqueguid="96BBAB2E-00AA-47D3-8B9D03AE5280E273"
-							componentimage="2ABD9864-4467-40EB-8E3B7F5173BF86C2"
-													width="378"
-							height="30"
-							colour="#0E0B08FF"
-							dockpoint="Center"
-							canresizeheight="true"
-							canresizewidth="true"/>
+						<image this="2185BA96-7A33-40AE-BDD57793E90DA887" uniqueguid="2185BA96-7A33-40AE-BDD57793E90DA887" componentimage="922D91A5-8846-415C-BC01733B9DB8B21F" width="380" height="32" colour="#7C653EFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="641E8E29-1E34-46D7-ACAA8DABF4AC5FC2" uniqueguid="641E8E29-1E34-46D7-ACAA8DABF4AC5FC2" componentimage="922D91A5-8846-415C-BC01733B9DB8B21F" width="378" height="30" colour="#0F0D0AFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
-					<component_text
-						text=""
-						textvalign="Center"
-						texthalign="Left"
-						textxoffset="8.00,8.00"
-						texthbehaviour="Never split"
-						font_m_size="12"
-						font_m_colour="#FFF8D7FF"
-						font_m_leading="3"
-						fontcat_name="body_12"/>
+					<component_text text="" textvalign="Center" texthalign="Left" textxoffset="8.00,8.00" texthbehaviour="Never split" font_m_size="12" font_m_colour="#F4EBD6FF" font_m_leading="3" fontcat_name="body_12"/>
 				</active>
 			</states>
 		</legion_mg_input>
-		<highlight
-			this="036B6C18-D497-4D7F-815885B587859617"
-			id="highlight"
-			docking="Center"
-			component_anchor_point="0.50,0.50"
-			priority="156"
-			tooltipslocalised="true"
-			uniqueguid="036B6C18-D497-4D7F-815885B587859617"
-			currentstate="414F4DD6-A02C-4756-8AEFEF36E17D6837"
-			defaultstate="414F4DD6-A02C-4756-8AEFEF36E17D6837">
+		<highlight this="E4FDF567-4A4C-4166-AC58773901689952" id="highlight" docking="Center" component_anchor_point="0.50,0.50" priority="156" tooltipslocalised="true" uniqueguid="E4FDF567-4A4C-4166-AC58773901689952" currentstate="083F51C6-469A-496E-9CAC031CE42B6382" defaultstate="083F51C6-469A-496E-9CAC031CE42B6382">
 			<componentimages>
-				<component_image this="E956B806-EB2A-4EF0-82E0B1CDEB62D2F5" uniqueguid="E956B806-EB2A-4EF0-82E0B1CDEB62D2F5"/>
+				<component_image this="0E17F8DD-8807-4D63-86EC548683C4AAF1" uniqueguid="0E17F8DD-8807-4D63-86EC548683C4AAF1" imagepath="ui/skins/default/1x1_blank_white.png"/>
 			</componentimages>
 			<states>
-				<default
-					this="414F4DD6-A02C-4756-8AEFEF36E17D6837"
-					name="default"
-					width="10"
-					height="20"
-					uniqueguid="414F4DD6-A02C-4756-8AEFEF36E17D6837">
+				<default this="083F51C6-469A-496E-9CAC031CE42B6382" name="default" width="10" height="20" uniqueguid="083F51C6-469A-496E-9CAC031CE42B6382">
 					<imagemetrics>
-						<image
-							this="3AD4C49C-0A78-4BE4-B51CD05ADBC9AB81"
-							uniqueguid="3AD4C49C-0A78-4BE4-B51CD05ADBC9AB81"
-							componentimage="E956B806-EB2A-4EF0-82E0B1CDEB62D2F5"
-							width="10"
-							height="20"
-							colour="#FFF8D755"
-							dockpoint="Center"
-							canresizeheight="true"
-							canresizewidth="true"/>
+						<image this="A20570AD-B8A2-4FD8-8A069FCF315F3822" uniqueguid="A20570AD-B8A2-4FD8-8A069FCF315F3822" componentimage="0E17F8DD-8807-4D63-86EC548683C4AAF1" width="10" height="20" colour="#F4EBD655" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 				</default>
 			</states>

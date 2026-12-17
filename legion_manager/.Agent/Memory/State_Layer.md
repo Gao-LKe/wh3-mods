@@ -29,3 +29,8 @@
 - 反序列化兼容旧存档（无 templates 字段按空处理），清洗非法项并按最大 id 修复 `next_template_id`。
 
 - 外部事件（姿态切换等）可调用 `state.notify_state_changed()` 主动触发 on_change/UI 快照刷新。
+
+## 2026-12-17 扩展
+- **directive.chain_provinces**：`new/copy/normalize/serialize/deserialize/get_legion/get_effective_directive/snapshot` 全链路支持；仅 `conquer` 保留并清洗（非空字符串、去重、排除当前 `province_key`、上限 64），其它模式置空；旧存档缺字段按 `{}`。语义：本次攻占链已完成并作为扩张锚点的省份列表。
+- **template_bindings**：`store.template_bindings[mf] = { mf_cqi, template_id }`；JSON 数组 `template_bindings`（按 mf 升序）随存档持久化，反序列化丢弃无效 mf/不存在模板引用；API `get_template_binding(mf)` / `list_template_bindings()` / `bind_template(mf, tpl_id)`（覆盖重绑）/ `unbind_template(mf)`；`remove_template` 级联解绑；`reconcile` 清理已消灭军队或失效模板绑定。
+- **disband_force(mf_cqi, char_cqi_hint)**：校验战斗（`is_pending_battle_active`/`is_processing_battle`）、玩家回合、force 存在与玩家派系；用数字 CQI 调 `cm:kill_character(cqi, true, true)`（数字分支销毁整军；缺失时回退 `kill_character_and_commanded_unit`）；成功清理成员/主帅晋升/空军团指令/post_battle/缓存/模板绑定并写 `pending_disband`；`get_player_active_forces` 过滤 pending 军队，引擎未移除时最多隐藏 20 次刷新后释放；失败返回错误 key 且不改 state。

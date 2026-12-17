@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<layout version="142" comment="" precache_condition="">
+	<hierarchy>
+		<root this="C047568B-E050-46F5-B264DD32834B235C">
+			<legion_mg_muted_label this="6BCC3C75-C9D3-403B-B3A0000EE3E196BF"/>
+		</root>
+	</hierarchy>
+	<components>
+		<legion_mg_muted_label this="6BCC3C75-C9D3-403B-B3A0000EE3E196BF" id="legion_mg_muted_label" priority="120" tooltipslocalised="true"
+			uniqueguid="6BCC3C75-C9D3-403B-B3A0000EE3E196BF" currentstate="BB2695A2-86DF-4308-97CF1F11A4B29A62" defaultstate="BB2695A2-86DF-4308-97CF1F11A4B29A62">
+			<states>
+				<newstate this="BB2695A2-86DF-4308-97CF1F11A4B29A62" name="NewState" uniqueguid="BB2695A2-86DF-4308-97CF1F11A4B29A62" width="320" height="20" interactive="false">
+					<component_text
+						text=""
+						textvalign="Center"
+						texthalign="Left"
+					textxoffset="2.00,2.00"
+						texthbehaviour="Never split"
+						font_m_size="11"
+						font_m_colour="#8E7D60FF"
+						font_m_leading="3"
+						fontcat_name="body_12"/>
+				</newstate>
+			</states>
+		</legion_mg_muted_label>
+		<root this="C047568B-E050-46F5-B264DD32834B235C" id="root" uniqueguid="C047568B-E050-46F5-B264DD32834B235C" tooltipslocalised="true"
+			currentstate="F1F58302-C0C7-4525-A640C06DFBA69770" defaultstate="F1F58302-C0C7-4525-A640C06DFBA69770">
+			<states>
+				<newstate this="F1F58302-C0C7-4525-A640C06DFBA69770" name="NewState" uniqueguid="F1F58302-C0C7-4525-A640C06DFBA69770"
+					width="1600" height="900" interactive="false"/>
+			</states>
+		</root>
+	</components>
+</layout>

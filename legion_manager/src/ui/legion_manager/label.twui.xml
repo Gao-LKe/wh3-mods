@@ -1,32 +1,32 @@
 <?xml version="1.0"?>
 <layout version="142" comment="" precache_condition="">
 	<hierarchy>
-		<root this="34EAFFB2-3386-4516-8347DC8898930185">
-			<legion_mg_label this="DC5F2ADF-BC9A-4D71-9AB7B18F86697009"/>
+		<root this="C65F75F3-86EA-40E6-9424A33F31873E79">
+			<legion_mg_label this="F3E75606-B907-4729-A0D8ECF7530A201E"/>
 		</root>
 	</hierarchy>
 	<components>
-		<legion_mg_label this="DC5F2ADF-BC9A-4D71-9AB7B18F86697009" id="legion_mg_label" priority="120" tooltipslocalised="true"
-			uniqueguid="DC5F2ADF-BC9A-4D71-9AB7B18F86697009" currentstate="6D4ADC5A-D87E-4505-9F33CB23A4C07238" defaultstate="6D4ADC5A-D87E-4505-9F33CB23A4C07238">
+		<legion_mg_label this="F3E75606-B907-4729-A0D8ECF7530A201E" id="legion_mg_label" priority="120" tooltipslocalised="true"
+			uniqueguid="F3E75606-B907-4729-A0D8ECF7530A201E" currentstate="4D003620-AE95-47F2-813284402C70531B" defaultstate="4D003620-AE95-47F2-813284402C70531B">
 			<states>
-				<newstate this="6D4ADC5A-D87E-4505-9F33CB23A4C07238" name="NewState" uniqueguid="6D4ADC5A-D87E-4505-9F33CB23A4C07238" width="360" height="26" interactive="false">
+				<newstate this="4D003620-AE95-47F2-813284402C70531B" name="NewState" uniqueguid="4D003620-AE95-47F2-813284402C70531B" width="360" height="24" interactive="false">
 					<component_text
 						text=""
 						textvalign="Center"
 						texthalign="Left"
-					textxoffset="4.00,4.00"
+					textxoffset="2.00,2.00"
 						texthbehaviour="Never split"
-						font_m_size="12"
-						font_m_colour="#D8CCB2FF"
+						font_m_size="13"
+						font_m_colour="#BFA77AFF"
 						font_m_leading="3"
 						fontcat_name="body_12"/>
 				</newstate>
 			</states>
 		</legion_mg_label>
-		<root this="34EAFFB2-3386-4516-8347DC8898930185" id="root" uniqueguid="34EAFFB2-3386-4516-8347DC8898930185" tooltipslocalised="true"
-			currentstate="8CCC8BB0-FC07-44F9-B31C2130FD5586E7" defaultstate="8CCC8BB0-FC07-44F9-B31C2130FD5586E7">
+		<root this="C65F75F3-86EA-40E6-9424A33F31873E79" id="root" uniqueguid="C65F75F3-86EA-40E6-9424A33F31873E79" tooltipslocalised="true"
+			currentstate="A27C1A55-CF09-4934-9C6D16A1310BF72E" defaultstate="A27C1A55-CF09-4934-9C6D16A1310BF72E">
 			<states>
-				<newstate this="8CCC8BB0-FC07-44F9-B31C2130FD5586E7" name="NewState" uniqueguid="8CCC8BB0-FC07-44F9-B31C2130FD5586E7"
+				<newstate this="A27C1A55-CF09-4934-9C6D16A1310BF72E" name="NewState" uniqueguid="A27C1A55-CF09-4934-9C6D16A1310BF72E"
 					width="1600" height="900" interactive="false"/>
 			</states>
 		</root>

@@ -1,32 +1,32 @@
 <?xml version="1.0"?>
 <layout version="142" comment="" precache_condition="">
 	<hierarchy>
-		<root this="831C2E2B-C184-4CD1-BF520CCD2533F44C">
-			<legion_mg_badge_label this="271D362A-050C-4D49-B5FFC9CBCF6ED109"/>
+		<root this="C7B15A17-BD46-4FD0-93F0971E4E442FE1">
+			<legion_mg_badge_label this="2A93A6BE-422F-4BD8-B28D804C90F8F391"/>
 		</root>
 	</hierarchy>
 	<components>
-		<legion_mg_badge_label this="271D362A-050C-4D49-B5FFC9CBCF6ED109" id="legion_mg_badge_label" priority="120" tooltipslocalised="true"
-			uniqueguid="271D362A-050C-4D49-B5FFC9CBCF6ED109" currentstate="C67E8D8F-7129-487C-B767F02FAC6A3F99" defaultstate="C67E8D8F-7129-487C-B767F02FAC6A3F99">
+		<legion_mg_badge_label this="2A93A6BE-422F-4BD8-B28D804C90F8F391" id="legion_mg_badge_label" priority="120" tooltipslocalised="true"
+			uniqueguid="2A93A6BE-422F-4BD8-B28D804C90F8F391" currentstate="768C96B5-1A98-4C2D-BBD48FE726EFA988" defaultstate="768C96B5-1A98-4C2D-BBD48FE726EFA988">
 			<states>
-				<newstate this="C67E8D8F-7129-487C-B767F02FAC6A3F99" name="NewState" uniqueguid="C67E8D8F-7129-487C-B767F02FAC6A3F99" width="320" height="24" interactive="false">
+				<newstate this="768C96B5-1A98-4C2D-BBD48FE726EFA988" name="NewState" uniqueguid="768C96B5-1A98-4C2D-BBD48FE726EFA988" width="320" height="24" interactive="false">
 					<component_text
 						text=""
 						textvalign="Center"
 						texthalign="Left"
-					textxoffset="4.00,4.00"
+					textxoffset="2.00,2.00"
 						texthbehaviour="Never split"
 						font_m_size="14"
-						font_m_colour="#F4D9A3FF"
+						font_m_colour="#F4EBD6FF"
 						font_m_leading="3"
 						fontcat_name="body_14"/>
 				</newstate>
 			</states>
 		</legion_mg_badge_label>
-		<root this="831C2E2B-C184-4CD1-BF520CCD2533F44C" id="root" uniqueguid="831C2E2B-C184-4CD1-BF520CCD2533F44C" tooltipslocalised="true"
-			currentstate="74340AB5-FD73-460B-AAE113E964A66639" defaultstate="74340AB5-FD73-460B-AAE113E964A66639">
+		<root this="C7B15A17-BD46-4FD0-93F0971E4E442FE1" id="root" uniqueguid="C7B15A17-BD46-4FD0-93F0971E4E442FE1" tooltipslocalised="true"
+			currentstate="41495D70-A72A-44C9-B4ADA652EDFCE8E6" defaultstate="41495D70-A72A-44C9-B4ADA652EDFCE8E6">
 			<states>
-				<newstate this="74340AB5-FD73-460B-AAE113E964A66639" name="NewState" uniqueguid="74340AB5-FD73-460B-AAE113E964A66639"
+				<newstate this="41495D70-A72A-44C9-B4ADA652EDFCE8E6" name="NewState" uniqueguid="41495D70-A72A-44C9-B4ADA652EDFCE8E6"
 					width="1600" height="900" interactive="false"/>
 			</states>
 		</root>

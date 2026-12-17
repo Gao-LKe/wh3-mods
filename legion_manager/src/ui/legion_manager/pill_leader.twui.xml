@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<layout version="142" comment="" precache_condition="">
+	<hierarchy>
+		<root this="8C666D66-964B-466D-8891458FFD4EFC99">
+			<legion_mg_pill_leader this="CBE4DD65-416B-41A3-AC9B6E968D3249DB"/>
+		</root>
+	</hierarchy>
+	<components>
+		<legion_mg_pill_leader this="CBE4DD65-416B-41A3-AC9B6E968D3249DB" id="legion_mg_pill_leader" priority="120" tooltipslocalised="true"
+			uniqueguid="CBE4DD65-416B-41A3-AC9B6E968D3249DB" currentstate="2DE7D431-6CD8-4084-928DA1ABB74D0870" defaultstate="2DE7D431-6CD8-4084-928DA1ABB74D0870">
+			<componentimages>
+				<component_image this="1CB29D29-FFDA-4529-82B1F24F079D917E" uniqueguid="1CB29D29-FFDA-4529-82B1F24F079D917E" imagepath="ui/skins/default/legion_manager_pill_leader.png"/>
+			</componentimages>
+			<states>
+				<active this="2DE7D431-6CD8-4084-928DA1ABB74D0870" name="active" uniqueguid="2DE7D431-6CD8-4084-928DA1ABB74D0870" width="40" height="18" interactive="false">
+					<imagemetrics>
+						<image this="609BB52C-E19D-4649-B8764D834A8F1C55" uniqueguid="609BB52C-E19D-4649-B8764D834A8F1C55" componentimage="1CB29D29-FFDA-4529-82B1F24F079D917E" width="40" height="18" colour="#FFFFFFFF" dockpoint="Center" canresizeheight="true" canresizewidth="true" tile="false" margin="3.00,5.00,3.00,5.00"/>
+					</imagemetrics>
+					<component_text
+						text=""
+						textvalign="Center"
+						texthalign="Center"
+					textxoffset="3.00,3.00"
+						texthbehaviour="Never split"
+						font_m_size="11"
+						font_m_colour="#F2D388FF"
+						font_m_leading="3"
+						fontcat_name="body_12"/>
+				</active>
+			</states>
+		</legion_mg_pill_leader>
+		<root this="8C666D66-964B-466D-8891458FFD4EFC99" id="root" uniqueguid="8C666D66-964B-466D-8891458FFD4EFC99" tooltipslocalised="true"
+			currentstate="CFB3B67D-6230-422C-B7F2CF0FC923F2E7" defaultstate="CFB3B67D-6230-422C-B7F2CF0FC923F2E7">
+			<states>
+				<newstate this="CFB3B67D-6230-422C-B7F2CF0FC923F2E7" name="NewState" uniqueguid="CFB3B67D-6230-422C-B7F2CF0FC923F2E7"
+					width="1600" height="900" interactive="false"/>
+			</states>
+		</root>
+	</components>
+</layout>

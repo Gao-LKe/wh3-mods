@@ -12,10 +12,24 @@ local state_ref = nil
 local orders_ref = nil
 local templates_ref = nil
 local snapshot = { faction_key = "", legions = {}, unassigned = {} }
+-- 兵牌展示配置与图片路径缓存（cache: mf_cqi -> { count = unit_count, paths = { path... } }）
+local UNIT_CARD = {
+  cache = {},
+  MAX = 20,
+  CELL_W = 26,
+  CELL_H = 54,
+  GAP = 3,
+  COLS = 10,
+  PAD_X = 6,
+  PAD_Y = 4,
+  TRAY_W = 299,
+  TRAY_H = 119,
+}
 
 local is_zh = true
 local panel_open = false
 local expanded_legions = {}
+local unassigned_expanded = true
 local current_page = 1
 local total_page_count = 1
 local status_text = ""
@@ -43,34 +57,72 @@ local lifecycle_bound = false
 
 local PREFIX = "legion_mg_"
 local TPL_DIR = "ui/legion_manager/"
-local TPL_PANEL = TPL_DIR .. "panel.twui.xml"
-local TPL_HEADER = TPL_DIR .. "header.twui.xml"
-local TPL_LABEL = TPL_DIR .. "label.twui.xml"
-local TPL_ROW = TPL_DIR .. "row.twui.xml"
-local TPL_SUBROW = TPL_DIR .. "subrow.twui.xml"
-local TPL_BUTTON = TPL_DIR .. "button.twui.xml"
-local TPL_ACCENT = TPL_DIR .. "accent.twui.xml"
-local TPL_INPUT = TPL_DIR .. "input.twui.xml"
-local TPL_ICON = TPL_DIR .. "icon.twui.xml"
-local TPL_PORTRAIT = TPL_DIR .. "portrait_frame.twui.xml"
-local TPL_BADGE = TPL_DIR .. "badge_label.twui.xml"
-local TPL_VALUE = TPL_DIR .. "value_label.twui.xml"
-local TPL_BAR_BG = TPL_DIR .. "bar_bg.twui.xml"
-local TPL_BAR_FILL_HP = TPL_DIR .. "bar_fill_hp.twui.xml"
-local TPL_BAR_FILL_AP = TPL_DIR .. "bar_fill_ap.twui.xml"
-local TPL_BAR_LABEL = TPL_DIR .. "bar_label.twui.xml"
+local TPL = {
+  PANEL = TPL_DIR .. "panel.twui.xml",
+  SMOKE_TOP = TPL_DIR .. "smoke_top.twui.xml",
+  HEADER = TPL_DIR .. "header.twui.xml",
+  FOOTER = TPL_DIR .. "footer.twui.xml",
+  LABEL = TPL_DIR .. "label.twui.xml",
+  ROW = TPL_DIR .. "row.twui.xml",
+  SUBROW = TPL_DIR .. "subrow.twui.xml",
+  SUBROW_COMMANDER = TPL_DIR .. "subrow_commander.twui.xml",
+  BUTTON = TPL_DIR .. "button.twui.xml",
+  ICON_BUTTON = TPL_DIR .. "icon_button.twui.xml",
+  HEADER_ICON_BTN = TPL_DIR .. "header_icon_btn.twui.xml",
+  CLOSE_ICON_BTN = TPL_DIR .. "close_icon_btn.twui.xml",
+  ACCENT = TPL_DIR .. "accent.twui.xml",
+  INPUT = TPL_DIR .. "input.twui.xml",
+  ICON = TPL_DIR .. "icon.twui.xml",
+  PORTRAIT = TPL_DIR .. "portrait_frame.twui.xml",
+  PORTRAIT_GOLD = TPL_DIR .. "portrait_frame_gold.twui.xml",
+  PILL_STANCE = TPL_DIR .. "pill_stance.twui.xml",
+  PILL_CMD = TPL_DIR .. "pill_cmd.twui.xml",
+  PILL_LEADER = TPL_DIR .. "pill_leader.twui.xml",
+  BADGE = TPL_DIR .. "badge_label.twui.xml",
+  VALUE = TPL_DIR .. "value_label.twui.xml",
+  MUTED = TPL_DIR .. "muted_label.twui.xml",
+  BAR_BG = TPL_DIR .. "bar_bg.twui.xml",
+  BAR_FILL_HP = TPL_DIR .. "bar_fill_hp.twui.xml",
+  BAR_FILL_AP = TPL_DIR .. "bar_fill_ap.twui.xml",
+  BAR_LABEL = TPL_DIR .. "bar_label.twui.xml",
+  VLINE = TPL_DIR .. "vline.twui.xml",
+}
 local ENTRY_TEMPLATE = "ui/templates/round_hud_button_toggle.twui.xml"
 local ENTRY_ICON = "ui/skins/default/legion_manager_wheel.png"
 
-local ICON_BANNER = "ui/skins/default/legion_manager_wheel.png"
-local ICON_ARMY = "ui/skins/default/icon_army.png"
-local ICON_FORCES = "ui/skins/default/icon_forces.png"
-local ICON_INCOME = "ui/skins/default/icon_income.png"
-local ICON_MOVESPEED = "ui/skins/default/icon_movespeed.png"
-local ICON_PROVINCES = "ui/skins/default/icon_provinces.png"
-local ICON_LEADER_STAR = "ui/skins/default/icon_reputation_star_gold.png"
-local ICON_LOCATE = "ui/skins/default/icon_pin.png"
-local ICON_DROPDOWN = "ui/skins/default/legion_manager_dropdown.png"
+local ICON = {
+  BANNER = "ui/skins/default/legion_manager_wheel.png",
+  BANNER_LINE = "ui/skins/default/legion_manager_banner_line.png",
+  BANNER_BOX = "ui/skins/default/legion_manager_banner_box.png",
+  ARMY = "ui/skins/default/icon_army.png",
+  FORCES = "ui/skins/default/icon_forces.png",
+  INCOME = "ui/skins/default/legion_manager_coin.png",
+  MOVESPEED = "ui/skins/default/icon_movespeed.png",
+  PROVINCES = "ui/skins/default/legion_manager_pin.png",
+  LEADER_STAR = "ui/skins/default/legion_manager_leader_star.png",
+  LOCATE = "ui/skins/default/legion_manager_locate.png",
+  DROPDOWN = "ui/skins/default/legion_manager_dropdown.png",
+  MORE = "ui/skins/default/legion_manager_more.png",
+  FORCE_OPS = "ui/skins/default/legion_manager_force_ops.png",
+  COMMAND = "ui/skins/default/legion_manager_command.png",
+  RENAME = "ui/skins/default/legion_manager_rename.png",
+  DELETE = "ui/skins/default/legion_manager_delete.png",
+  NEW_LEGION = "ui/skins/default/legion_manager_new_legion.png",
+  REFRESH = "ui/skins/default/legion_manager_refresh.png",
+  CLOSE = "ui/skins/default/legion_manager_close.png",
+  HP = "ui/skins/default/legion_manager_hp.png",
+  AP = "ui/skins/default/legion_manager_ap.png",
+  SHIELD = "ui/skins/default/legion_manager_shield.png",
+  DIAMOND = "ui/skins/default/legion_manager_diamond.png",
+  DOT_RED = "ui/skins/default/legion_manager_dot_red.png",
+  DOT_GREEN = "ui/skins/default/legion_manager_dot_green.png",
+  CHEVRON_DOWN = "ui/skins/default/legion_manager_chevron_down.png",
+  CHEVRON_RIGHT = "ui/skins/default/legion_manager_chevron_right.png",
+  UNIT_TRAY = "ui/skins/default/legion_manager_unit_tray.png",
+  TREE_LINE = "ui/skins/default/legion_manager_tree_line.png",
+  BAR_HP_FULL = "ui/skins/default/legion_manager_bar_hp_fill.png",
+  BAR_HP_MID = "ui/skins/default/legion_manager_bar_hp_mid.png",
+}
 
 local ID_ENTRY = PREFIX .. "entry"
 local ID_NEW_BTN = PREFIX .. "new_btn"
@@ -92,11 +144,18 @@ local ID_DIALOG_CANCEL = PREFIX .. "dialog_cancel"
 
 local MENU_PAGE_SIZE = 8
 
-local ITEM_H_LEGION = 60
-local ITEM_H_MEMBER = 116
-local ITEM_H_UNASSIGNED = 82
+local ITEM_H_LEGION = 54
+local ITEM_H_MEMBER = 132
+local ITEM_H_UNASSIGNED = ITEM_H_MEMBER
 local ITEM_H_SECTION = 28
-local ITEM_H_DIVIDER = 12
+local ITEM_H_DIVIDER = 8
+local CARD_H_MEMBER = 126
+-- 统一军队卡片按钮槽位模板：2 定位，4 更多操作，5 军队管理（1/3 旧动作槽已移入军队管理菜单）
+local CARD_ROW_BUTTON_TEMPLATES = {
+  [2] = TPL.ICON_BUTTON,
+  [4] = TPL.ICON_BUTTON,
+  [5] = TPL.ICON_BUTTON,
+}
 
 local STR = {
   zh = {
@@ -112,17 +171,22 @@ local STR = {
     close_tip = "关闭军团管理面板",
     section_legions = "军团列表 (%d)",
     section_unassigned = "散列军队 (%d)",
+    section_legions_title = "军团列表",
+    section_unassigned_title = "散列军队",
+    header_summary = "共 %d 支军队 · 总维护 %s",
     lbl_forces = "%d 支军队",
     lbl_units = "%d 队",
     lbl_units_ratio = "%d/20",
-    lbl_units_cap = "%d/%d 队",
+    lbl_units_cap = "%d/%d队",
     lbl_hp = "HP：%d%%",
     lbl_hp_short = "HP",
     lbl_ap_short = "行动力",
     lbl_move = "行动力 %d%%",
     lbl_leader_tag = " [主帅]",
+    lbl_leader_badge = "主帅",
     lbl_strength = "战力",
     lbl_upkeep = "维护",
+    lbl_upkeep_word = "维护费",
     lbl_upkeep_fmt = "维护费 %d",
     btn_directive = "指令 ▾",
     btn_rename = "改名",
@@ -171,10 +235,11 @@ local STR = {
     dir_none = "待命",
     dir_follow = "跟随主帅",
     dir_garrison = "驻守",
-    dir_garrison_province = "驻守：%s",
+    dir_garrison_province = "驻守行省：%s",
     dir_conquer = "攻占",
-    dir_conquer_province = "攻占：%s",
+    dir_conquer_province = "攻占行省：%s",
     dir_attack = "攻击敌军",
+    dir_attack_fmt = "攻击敌军：%s",
     stance_default = "默认",
     stance_march = "强行军",
     stance_camp = "扎营",
@@ -191,6 +256,8 @@ local STR = {
     fmt_member_row = "%s  |  %s %d  |  %s %d  |  %s %d  |  AP %d%%  |  %s  |  %s",
     fmt_force_row = "%s  |  %s %d  |  %s %d  |  %s %d  |  AP %d%%  |  %s  |  %s",
     tip_expand = "展开/收起军团成员",
+    tip_expand_unassigned = "展开/收起散列军队",
+    tip_select_force = "打开该军队底部详情面板",
     tip_directive_legion = "选择军团指令",
     tip_directive_force = "选择军队指令",
     tip_rename = "重命名军团",
@@ -199,7 +266,10 @@ local STR = {
     tip_setleader = "将该成员设为军团主帅",
     tip_remove = "将该军队移出军团",
     tip_member_more = "更多操作",
+    tip_force_more = "更多操作",
+    tip_force_ops = "军队管理",
     menu_member_more_title = "更多操作",
+    menu_force_ops_title = "军队管理",
     menu_more_empty = "暂无可用操作",
     menu_recruit_units = "招募部队",
     tip_recruit_units = "打开原版招募部队界面",
@@ -211,6 +281,18 @@ local STR = {
     tip_template_recruit = "选择已保存的军队模板并补齐招募",
     menu_template_delete = "删除模板",
     tip_template_delete = "删除已保存的军队模板",
+    menu_template_bind = "绑定",
+    tip_template_bind = "将该模板绑定到当前军队",
+    menu_template_unbind = "解绑",
+    tip_template_unbind = "解除当前军队的模板绑定",
+    menu_template_bound_tag = "（已绑定）",
+    menu_template_replenish = "模板补员",
+    tip_template_replenish = "使用当前军队已绑定的模板补齐招募",
+    menu_disband = "裁撤",
+    tip_disband = "整军裁撤该军队（移除领主与全部兵牌）",
+    dialog_disband_title = "裁撤军队",
+    dialog_disband_message = "裁撤「%s」（%d 队）？不可撤销，将移除领主与全部兵牌。",
+    dialog_disband_ok = "裁撤",
     dialog_save_template_title = "保存军队模板",
     menu_template_pick_title = "选择军队模板",
     menu_template_delete_title = "删除军队模板",
@@ -222,6 +304,11 @@ local STR = {
     status_template_no_units = "当前军队除领主/英雄外没有普通兵种，无法保存模板",
     status_template_deleted = "已删除模板「%s」",
     status_template_save_failed = "保存模板失败",
+    status_template_bound = "已绑定模板「%s」",
+    status_template_unbound = "已解除模板绑定",
+    status_template_not_bound = "当前军队尚未绑定模板，请先选择模板绑定",
+    status_disbanded = "已裁撤军队「%s」",
+    status_disbanded_legion = "已裁撤军队「%s」（军团「%s」）",
     tip_join = "将散列军队加入指定军团",
     tip_idle_legion = "清除作战目标，团内副队默认跟随主帅",
     tip_idle_force = "清除该军队的个人指令",
@@ -244,7 +331,7 @@ local STR = {
     status_follow = "已设为跟随主帅",
     status_idle = "已清空指令",
     status_stopped = "已停止当前指令队列。",
-    status_garrison_order = "已下达驻守：%s",
+    status_garrison_order = "已下达驻守行省：%s",
     status_conquer_order = "已下达攻占行省：%s",
     status_rally_order = "已下达集结攻击敌军：%s",
     status_attack_order = "已下达攻击敌军：%s",
@@ -267,6 +354,10 @@ local STR = {
     err_not_player = "只能指挥己方军队",
     err_no_leader = "军团暂无可用主帅",
     err_no_ap = "行动力不足",
+    err_no_engine = "游戏引擎尚未就绪",
+    err_disband_battle = "战斗进行中，无法裁撤",
+    err_not_player_turn = "当前不是你的回合，无法裁撤",
+    err_disband_failed = "裁撤失败",
     orders_cancelled = "指令队列已取消",
     orders_waiting_allies = "等待军团大部分军队集结到位后再进攻",
     orders_garrison_avoid = "敌军实力明显占优，军团暂缓出击并继续驻守",
@@ -296,17 +387,22 @@ local STR = {
     close_tip = "Close Legion Manager panel",
     section_legions = "Legions (%d)",
     section_unassigned = "Unassigned Forces (%d)",
+    section_legions_title = "Legions",
+    section_unassigned_title = "Unassigned Forces",
+    header_summary = "%d Armies · Upkeep %s",
     lbl_forces = "%d Armies",
     lbl_units = "%d Units",
     lbl_units_ratio = "%d/20",
-    lbl_units_cap = "%d/%d units",
+    lbl_units_cap = "%d/%d",
     lbl_hp = "HP: %d%%",
     lbl_hp_short = "HP",
     lbl_ap_short = "Move",
     lbl_move = "Move %d%%",
     lbl_leader_tag = " [Leader]",
+    lbl_leader_badge = "Leader",
     lbl_strength = "Str",
     lbl_upkeep = "Upk",
+    lbl_upkeep_word = "Upkeep",
     lbl_upkeep_fmt = "Upkeep %d",
     btn_directive = "Order ▾",
     btn_rename = "Rename",
@@ -355,10 +451,11 @@ local STR = {
     dir_none = "Idle",
     dir_follow = "Follow Leader",
     dir_garrison = "Garrison",
-    dir_garrison_province = "Garrison: %s",
+    dir_garrison_province = "Garrison Province: %s",
     dir_conquer = "Conquer",
-    dir_conquer_province = "Conquer: %s",
+    dir_conquer_province = "Conquer Province: %s",
     dir_attack = "Attack Army",
+    dir_attack_fmt = "Attack Army: %s",
     stance_default = "Default",
     stance_march = "Forced March",
     stance_camp = "Camp",
@@ -375,6 +472,8 @@ local STR = {
     fmt_member_row = "%s  |  %s %d  |  %s %d  |  %s %d  |  AP %d%%  |  %s  |  %s",
     fmt_force_row = "%s  |  %s %d  |  %s %d  |  %s %d  |  AP %d%%  |  %s  |  %s",
     tip_expand = "Expand/collapse legion members",
+    tip_expand_unassigned = "Expand/collapse unassigned forces",
+    tip_select_force = "Select army and open its bottom details panel",
     tip_directive_legion = "Choose a legion order",
     tip_directive_force = "Choose a force order",
     tip_rename = "Rename this legion",
@@ -382,7 +481,13 @@ local STR = {
     tip_locate = "Move the camera to this force",
     tip_setleader = "Make this member the legion leader",
     tip_remove = "Remove this force from the legion",
+    tip_member_more = "More actions",
+    tip_force_more = "More actions",
+    tip_force_ops = "Force management",
     tip_join = "Add this unassigned force to a legion",
+    menu_more_empty = "No actions available",
+    menu_member_more_title = "More Actions",
+    menu_force_ops_title = "Force Management",
     menu_recruit_units = "Recruit Units",
     tip_recruit_units = "Open the vanilla unit recruitment screen",
     menu_recruit_elite = "Elite Recruitment",
@@ -393,6 +498,18 @@ local STR = {
     tip_template_recruit = "Choose a saved army template and recruit missing units",
     menu_template_delete = "Delete Template",
     tip_template_delete = "Delete a saved army template",
+    menu_template_bind = "Bind",
+    tip_template_bind = "Bind this template to the current army",
+    menu_template_unbind = "Unbind",
+    tip_template_unbind = "Unbind the current army's template",
+    menu_template_bound_tag = " (Bound)",
+    menu_template_replenish = "Replenish from Template",
+    tip_template_replenish = "Recruit missing units using the army's bound template",
+    menu_disband = "Disband",
+    tip_disband = "Disband this force entirely (removes the lord and all units)",
+    dialog_disband_title = "Disband Force",
+    dialog_disband_message = "Disband '%s' (%d units)? This cannot be undone.",
+    dialog_disband_ok = "Disband",
     dialog_save_template_title = "Save Army Template",
     menu_template_pick_title = "Choose Army Template",
     menu_template_delete_title = "Delete Army Template",
@@ -404,6 +521,11 @@ local STR = {
     status_template_no_units = "This army has no regular units (only Lord/Heroes) to save",
     status_template_deleted = "Deleted template '%s'",
     status_template_save_failed = "Failed to save template",
+    status_template_bound = "Bound template '%s'",
+    status_template_unbound = "Template unbound",
+    status_template_not_bound = "No template is bound to this army — choose a template to bind first",
+    status_disbanded = "Disbanded force '%s'",
+    status_disbanded_legion = "Disbanded force '%s' (legion '%s')",
     tip_idle_legion = "Clear combat target; escorts follow the leader by default",
     tip_idle_force = "Clear this force's personal order",
     tip_follow = "Keep following the legion leader",
@@ -425,7 +547,7 @@ local STR = {
     status_follow = "Set to follow leader",
     status_idle = "Order cleared",
     status_stopped = "Stopped the current order queue.",
-    status_garrison_order = "Garrison ordered: %s",
+    status_garrison_order = "Garrison province ordered: %s",
     status_conquer_order = "Conquer province ordered: %s",
     status_rally_order = "Rally & attack army ordered: %s",
     status_attack_order = "Attack army ordered: %s",
@@ -448,6 +570,10 @@ local STR = {
     err_not_player = "Only your own forces can be ordered",
     err_no_leader = "The legion has no available leader",
     err_no_ap = "Not enough action points",
+    err_no_engine = "Game engine is not ready",
+    err_disband_battle = "Cannot disband during battle",
+    err_not_player_turn = "Not your turn — cannot disband",
+    err_disband_failed = "Failed to disband the force",
     orders_cancelled = "Order queue cancelled",
     orders_waiting_allies = "Waiting for most of the legion to gather before attacking",
     orders_garrison_avoid = "Enemy is too strong; holding garrison and avoiding battle",
@@ -890,6 +1016,122 @@ local function stance_text(stance_key)
   return stance_key
 end
 
+-- 本地化字符串：空值或直接返回原 key 视为未命中
+local function localised_strict(key)
+  if type(key) ~= "string" or key == "" then
+    return nil
+  end
+  local s = localised(key)
+  if type(s) ~= "string" or s == "" or s == key then
+    return nil
+  end
+  return s
+end
+
+-- 在快照（军团成员与散列军队）中按 mf_cqi 查找军队名
+local function snapshot_force_name(mf_cqi)
+  local target = tonumber(mf_cqi)
+  if target == nil or type(snapshot) ~= "table" then
+    return nil
+  end
+  local legions = type(snapshot.legions) == "table" and snapshot.legions or {}
+  for i = 1, #legions do
+    local members = type(legions[i]) == "table" and legions[i].members or nil
+    if type(members) == "table" then
+      for j = 1, #members do
+        local m = members[j]
+        if type(m) == "table" and tonumber(m.mf_cqi) == target then
+          local name = tostring(m.leader_name or "")
+          if name ~= "" then
+            return name
+          end
+          return nil
+        end
+      end
+    end
+  end
+  local unassigned = type(snapshot.unassigned) == "table" and snapshot.unassigned or {}
+  for i = 1, #unassigned do
+    local f = unassigned[i]
+    if type(f) == "table" and tonumber(f.mf_cqi) == target then
+      local name = tostring(f.leader_name or "")
+      if name ~= "" then
+        return name
+      end
+      return nil
+    end
+  end
+  return nil
+end
+
+-- 通过引擎按 mf_cqi 查找领主 forename/surname 并本地化拼接
+local function engine_force_name(mf_cqi)
+  local cm = env.cm
+  if cm == nil or type(cm.get_military_force_by_cqi) ~= "function" then
+    return nil
+  end
+  local id = tonumber(mf_cqi) or mf_cqi
+  local ok_f, force = pcall(function()
+    return cm:get_military_force_by_cqi(id)
+  end)
+  if not ok_f or force == nil then
+    return nil
+  end
+  local ok_g, gen = pcall(function()
+    return force:general_character()
+  end)
+  if not ok_g or gen == nil then
+    return nil
+  end
+  local ok_fore, fore_key = pcall(function()
+    return gen:get_forename()
+  end)
+  local ok_sur, sur_key = pcall(function()
+    return gen:get_surname()
+  end)
+  local fore = ok_fore and localised_strict(fore_key) or nil
+  local sur = ok_sur and localised_strict(sur_key) or nil
+  if fore ~= nil and sur ~= nil then
+    return fore .. " " .. sur
+  end
+  if fore ~= nil then
+    return fore
+  end
+  if sur ~= nil then
+    return sur
+  end
+  return nil
+end
+
+local function attack_target_name(d)
+  if type(d) ~= "table" then
+    return nil
+  end
+  local tid = d.target_id
+  if tid == nil or tid == "" then
+    return nil
+  end
+  if d.target_kind == "region" then
+    local id_text = tostring(tid)
+    local prefixes = { "region_onscreen_", "regions_onscreen_", "province_onscreen_" }
+    for i = 1, #prefixes do
+      local name = localised_strict(prefixes[i] .. id_text)
+      if name ~= nil then
+        return name
+      end
+    end
+    return id_text
+  end
+  local name = snapshot_force_name(tid)
+  if name == nil or name == "" then
+    name = engine_force_name(tid)
+  end
+  if type(name) == "string" and name ~= "" then
+    return name
+  end
+  return nil
+end
+
 local function directive_text(d)
   local mode = type(d) == "table" and d.mode or "none"
   if mode == "follow" then
@@ -897,24 +1139,30 @@ local function directive_text(d)
   elseif mode == "garrison" then
     local pk = d.province_key
     if type(pk) == "string" and pk ~= "" then
-      local prov = localised("provinces_onscreen_" .. pk)
-      if prov ~= nil then
-        return T("dir_garrison_province", prov)
+      local loc_key = "provinces_onscreen_" .. pk
+      local prov = localised(loc_key)
+      if prov == nil or prov == "" or prov == loc_key then
+        prov = pk
       end
-      return T("dir_garrison_province", pk)
+      return T("dir_garrison_province", prov)
     end
     return T("dir_garrison")
   elseif mode == "conquer" then
     local pk = d.province_key
     if type(pk) == "string" and pk ~= "" then
-      local prov = localised("provinces_onscreen_" .. pk)
-      if prov ~= nil then
-        return T("dir_conquer_province", prov)
+      local loc_key = "provinces_onscreen_" .. pk
+      local prov = localised(loc_key)
+      if prov == nil or prov == "" or prov == loc_key then
+        prov = pk
       end
-      return T("dir_conquer_province", pk)
+      return T("dir_conquer_province", prov)
     end
     return T("dir_conquer")
   elseif mode == "attack" then
+    local target_name = attack_target_name(d)
+    if type(target_name) == "string" and target_name ~= "" then
+      return T("dir_attack_fmt", target_name)
+    end
     return T("dir_attack")
   end
   return T("dir_none")
@@ -998,6 +1246,132 @@ local function set_image(uic, path)
   end)
 end
 
+-- 查询一支军队的兵牌图片路径列表（最多 20 张；优先 CCO IconPath，回退 ui/units/icons/<unit_key>.png）
+local function resolve_unit_icon_paths(force)
+  local mf_cqi = tonumber(force ~= nil and force.mf_cqi or nil)
+  if mf_cqi == nil then
+    return {}
+  end
+  local cm_ref = env.cm
+  if cm_ref == nil or type(cm_ref.get_military_force_by_cqi) ~= "function" then
+    return {}
+  end
+  local count = tonumber(force.unit_count) or 0
+  local cached = UNIT_CARD.cache[mf_cqi]
+  if cached ~= nil and cached.count == count then
+    return cached.paths
+  end
+  local paths = {}
+  local ok_f, mf = pcall(function()
+    return cm_ref:get_military_force_by_cqi(mf_cqi)
+  end)
+  if ok_f and mf ~= nil then
+    local ok_u, unit_list = pcall(function()
+      return mf:unit_list()
+    end)
+    if ok_u and unit_list ~= nil then
+      local ok_n, num = pcall(function()
+        return unit_list:num_items()
+      end)
+      num = tonumber(ok_n and num or 0) or 0
+      for i = 0, num - 1 do
+        local unit = nil
+        local ok_i, u1 = pcall(function()
+          return unit_list:item_at(i)
+        end)
+        if ok_i and u1 ~= nil then
+          unit = u1
+        else
+          local ok_j, u2 = pcall(function()
+            return unit_list:item(i)
+          end)
+          if ok_j then
+            unit = u2
+          end
+        end
+        if unit ~= nil then
+          local key = nil
+          local ok_k, k = pcall(function()
+            return unit:unit_key()
+          end)
+          if ok_k and type(k) == "string" and k ~= "" then
+            key = k
+          end
+          local ucqi = nil
+          local ok_c1, c1 = pcall(function()
+            return unit:command_queue_index()
+          end)
+          if ok_c1 and c1 ~= nil then
+            ucqi = c1
+          else
+            local ok_c2, c2 = pcall(function()
+              return unit:cqi()
+            end)
+            if ok_c2 and c2 ~= nil then
+              ucqi = c2
+            end
+          end
+          local path = nil
+          if ucqi ~= nil and env.cco ~= nil then
+            local ok_ctx, ctx = pcall(function()
+              return env.cco("CcoCampaignUnit", tostring(ucqi))
+            end)
+            if ok_ctx and ctx ~= nil then
+              local ok_p, p = pcall(function()
+                return ctx:Call("UnitRecordContext.IconPath")
+              end)
+              if ok_p and type(p) == "string" and p ~= "" then
+                path = p
+              end
+              if path == nil then
+                local ok_p2, p2 = pcall(function()
+                  return ctx:Call("IconPath")
+                end)
+                if ok_p2 and type(p2) == "string" and p2 ~= "" then
+                  path = p2
+                end
+              end
+            end
+          end
+          if path == nil and key ~= nil then
+            local common = env.common
+            if common ~= nil and type(common.get_context_value) == "function" then
+              local ok_v, v = pcall(common.get_context_value, "CcoMainUnitRecord", key, "IconPath")
+              if ok_v and type(v) == "string" and v ~= "" then
+                path = v
+              end
+            end
+          end
+          if path == nil and key ~= nil and env.cco ~= nil then
+            local ok_rec, rec = pcall(function()
+              return env.cco("CcoMainUnitRecord", key)
+            end)
+            if ok_rec and rec ~= nil then
+              local ok_p, p = pcall(function()
+                return rec:Call("IconPath")
+              end)
+              if ok_p and type(p) == "string" and p ~= "" then
+                path = p
+              end
+            end
+          end
+          if path == nil and key ~= nil then
+            path = "ui/units/icons/" .. key .. ".png"
+          end
+          if path ~= nil then
+            paths[#paths + 1] = path
+            if #paths >= UNIT_CARD.MAX then
+              break
+            end
+          end
+        end
+      end
+    end
+  end
+  UNIT_CARD.cache[mf_cqi] = { count = count, paths = paths }
+  return paths
+end
+
 local function estimate_text_px(text, font_size)
   if type(text) ~= "string" or text == "" then
     return 0
@@ -1035,53 +1409,132 @@ local function specs_width(specs, gap)
   return total
 end
 
-local function layout_buttons(slot, specs, right_x, y, h, clicks)
+local function layout_buttons(slot, specs, right_x, y, h, clicks, top_right_x, top_right_y)
   if slot == nil then
     return 0
   end
   local gap = 6
-  local total_w = specs_width(specs, gap)
-  local cur_x = right_x - total_w
+  local total_w = 0
+  local normal_count = 0
   for i = 1, #specs do
     local spec = specs[i]
-    local b = slot.buttons[i]
+    if spec.top_right ~= true then
+      if normal_count > 0 then
+        total_w = total_w + gap
+      end
+      total_w = total_w + (spec.w or 60)
+      normal_count = normal_count + 1
+    end
+  end
+  local cur_x = right_x - total_w
+  local used = {}
+  for i = 1, #specs do
+    local spec = specs[i]
+    local si = spec.slot_index or i
+    used[si] = true
+    local b = slot.buttons[si]
+    local bi = slot.button_icons and slot.button_icons[si] or nil
     local bw = spec.w or 60
     if valid(b) then
-      place(b, cur_x, y, bw, h)
+      local bx, by = cur_x, y
+      if spec.top_right == true then
+        bx = top_right_x or (right_x - bw)
+        by = top_right_y or y
+      end
+      place(b, bx, by, bw, h)
       set_text(b, spec.text or "")
       set_tooltip(b, spec.tip or spec.text or "")
       set_btn_disabled(b, spec.disabled == true)
       set_visible(b, true)
-      local bi = slot.button_icons and slot.button_icons[i] or nil
       if valid(bi) then
         if type(spec.icon) == "string" and spec.icon ~= "" then
           local iw = spec.icon_w or 18
           local ih = spec.icon_h or 18
-          place(bi, cur_x + math.floor((bw - iw) / 2), y + math.floor((h - ih) / 2), iw, ih)
+          place(bi, bx + math.floor((bw - iw) / 2), by + math.floor((h - ih) / 2), iw, ih)
           set_image(bi, spec.icon)
           set_visible(bi, true)
         else
           set_visible(bi, false)
         end
       end
-      local bid = slot.button_ids[i]
+      local bid = slot.button_ids[si]
       if bid ~= nil and spec.action ~= nil then
         clicks[bid] = spec.action
-        button_rects[bid] = { x = cur_x, y = y, w = bw, h = h }
+        button_rects[bid] = { x = bx, y = by, w = bw, h = h }
       end
+      if spec.top_right ~= true then
+        cur_x = cur_x + bw + gap
+      end
+    elseif spec.top_right ~= true then
+      cur_x = cur_x + bw + gap
     end
-    cur_x = cur_x + bw + gap
   end
-  for i = #specs + 1, slot.button_count do
-    set_visible(slot.buttons[i], false)
-    if slot.button_icons and slot.button_icons[i] then
-      set_visible(slot.button_icons[i], false)
+  for j = 1, slot.button_count do
+    if not used[j] then
+      if slot.buttons[j] ~= nil then
+        set_visible(slot.buttons[j], false)
+      end
+      if slot.button_icons and slot.button_icons[j] ~= nil then
+        set_visible(slot.button_icons[j], false)
+      end
     end
   end
   return total_w
 end
 
 -- ---------------- 面板控件池 ----------------
+
+local function fmt_thousands(n)
+  local v = math.floor(tonumber(n) or 0)
+  local neg = v < 0
+  local s = tostring(neg and -v or v)
+  local out = s
+  while true do
+    local next_s, k = out:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
+    out = next_s
+    if k == 0 then
+      break
+    end
+  end
+  return neg and ("-" .. out) or out
+end
+
+local function split_leader_title(name)
+  if type(name) ~= "string" or name == "" then
+    return nil, ""
+  end
+  local t, n = name:match("^『(.-)』%s*(.+)$")
+  if t ~= nil and n ~= nil and t ~= "" and n ~= "" then
+    return t, n
+  end
+  t, n = name:match("^「(.-)」%s*(.+)$")
+  if t ~= nil and n ~= nil and t ~= "" and n ~= "" then
+    return t, n
+  end
+  return nil, name
+end
+
+local function compute_snapshot_totals()
+  local legions = (type(snapshot) == "table" and type(snapshot.legions) == "table") and snapshot.legions or {}
+  local unassigned = (type(snapshot) == "table" and type(snapshot.unassigned) == "table") and snapshot.unassigned or {}
+  local total_forces = 0
+  local total_upkeep = 0
+  for i = 1, #legions do
+    local lg = legions[i]
+    if type(lg) == "table" then
+      total_forces = total_forces + (tonumber(lg.force_count) or (type(lg.members) == "table" and #lg.members or 0))
+      total_upkeep = total_upkeep + (tonumber(lg.total_upkeep) or 0)
+    end
+  end
+  for i = 1, #unassigned do
+    local f = unassigned[i]
+    if type(f) == "table" then
+      total_forces = total_forces + 1
+      total_upkeep = total_upkeep + (tonumber(f.upkeep) or 0)
+    end
+  end
+  return total_forces, total_upkeep
+end
 
 local function make_row_child(pool_prefix, index, suffix, template, priority)
   local c = make(panel, pool_prefix .. "_row_" .. index .. "_" .. suffix, template)
@@ -1090,67 +1543,86 @@ local function make_row_child(pool_prefix, index, suffix, template, priority)
   return c
 end
 
-local function ensure_row_slot(pool, prefix, row_template, max_buttons, index)
+local function ensure_row_slot(pool, prefix, row_template, max_buttons, index, button_templates)
   if widgets == nil or not valid(panel) then
     return nil
   end
   local slot = pool[index]
   if slot == nil then
-    slot = { buttons = {}, button_ids = {}, button_icons = {}, button_count = max_buttons, decor = {} }
+    slot = { buttons = {}, button_ids = {}, button_icons = {}, button_count = max_buttons, decor = {}, unit_icons = {}, prefix = prefix, index = index }
     slot.row = make(panel, prefix .. "_row_" .. index, row_template)
     slot.row_id = read_method(slot.row, "Id", "")
     bump_priority(slot.row, 121)
     if prefix == "legion" then
-      slot.arrow = make_row_child(prefix, index, "arrow", TPL_BADGE, 122)
-      slot.banner = make_row_child(prefix, index, "banner", TPL_ICON, 122)
-      slot.title = make_row_child(prefix, index, "title", TPL_BADGE, 122)
-      slot.status = make_row_child(prefix, index, "status", TPL_VALUE, 122)
-      slot.ic_army = make_row_child(prefix, index, "ic_army", TPL_ICON, 122)
-      slot.lbl_army = make_row_child(prefix, index, "lbl_army", TPL_VALUE, 122)
-      slot.ic_units = make_row_child(prefix, index, "ic_units", TPL_ICON, 122)
-      slot.lbl_units = make_row_child(prefix, index, "lbl_units", TPL_VALUE, 122)
-      slot.ic_upkeep = make_row_child(prefix, index, "ic_upkeep", TPL_ICON, 122)
-      slot.lbl_upkeep = make_row_child(prefix, index, "lbl_upkeep", TPL_VALUE, 122)
+      slot.arrow = make_row_child(prefix, index, "arrow", TPL.ICON, 122)
+      slot.banner_box = make_row_child(prefix, index, "banner_box", TPL.ICON, 122)
+      slot.banner = make_row_child(prefix, index, "banner", TPL.ICON, 123)
+      slot.title = make_row_child(prefix, index, "title", TPL.BADGE, 122)
+      slot.stance_pill = make_row_child(prefix, index, "stance_pill", TPL.PILL_STANCE, 122)
+      slot.status = make_row_child(prefix, index, "status", TPL.PILL_CMD, 122)
+      slot.ic_army = make_row_child(prefix, index, "ic_army", TPL.ICON, 122)
+      slot.lbl_army = make_row_child(prefix, index, "lbl_army", TPL.VALUE, 122)
+      slot.ic_units = make_row_child(prefix, index, "ic_units", TPL.ICON, 122)
+      slot.lbl_units = make_row_child(prefix, index, "lbl_units", TPL.VALUE, 122)
+      slot.ic_upkeep = make_row_child(prefix, index, "ic_upkeep", TPL.ICON, 122)
+      slot.lbl_upkeep = make_row_child(prefix, index, "lbl_upkeep", TPL.VALUE, 122)
       slot.decor = {
-        slot.arrow, slot.banner, slot.title, slot.status,
+        slot.arrow, slot.banner_box, slot.banner, slot.title, slot.stance_pill, slot.status,
         slot.ic_army, slot.lbl_army, slot.ic_units, slot.lbl_units, slot.ic_upkeep, slot.lbl_upkeep,
       }
     else
-      slot.pframe = make_row_child(prefix, index, "pframe", TPL_PORTRAIT, 122)
-      slot.portrait = make(slot.pframe, prefix .. "_row_" .. index .. "_portrait", TPL_ICON)
+      slot.tree_line = make_row_child(prefix, index, "tree_line", TPL.ICON, 121)
+      slot.leader_bg = make_row_child(prefix, index, "leader_bg", TPL.SUBROW_COMMANDER, 121)
+      slot.pframe = make_row_child(prefix, index, "pframe", TPL.PORTRAIT, 122)
+      slot.portrait = make(slot.pframe, prefix .. "_row_" .. index .. "_portrait", TPL.ICON)
       bump_priority(slot.portrait, 123)
       set_visible(slot.portrait, false)
-      slot.star = make_row_child(prefix, index, "star", TPL_ICON, 125)
-      slot.title = make_row_child(prefix, index, "title", TPL_BADGE, 122)
-      slot.ic_prov = make_row_child(prefix, index, "ic_prov", TPL_ICON, 122)
-      slot.lbl_prov = make_row_child(prefix, index, "lbl_prov", TPL_VALUE, 122)
-      slot.status = make_row_child(prefix, index, "status", TPL_VALUE, 122)
-      slot.ic_units = make_row_child(prefix, index, "ic_units", TPL_ICON, 122)
-      slot.lbl_units = make_row_child(prefix, index, "lbl_units", TPL_VALUE, 122)
-      slot.ic_upkeep = make_row_child(prefix, index, "ic_upkeep", TPL_ICON, 122)
-      slot.lbl_upkeep = make_row_child(prefix, index, "lbl_upkeep", TPL_VALUE, 122)
-      slot.lbl_hp = make_row_child(prefix, index, "lbl_hp", TPL_VALUE, 122)
-      slot.ic_move = make_row_child(prefix, index, "ic_move", TPL_ICON, 122)
-      slot.lbl_move = make_row_child(prefix, index, "lbl_move", TPL_VALUE, 122)
-      slot.bar_hp_bg = make_row_child(prefix, index, "bar_hp_bg", TPL_BAR_BG, 122)
-      slot.bar_hp_fill = make_row_child(prefix, index, "bar_hp_fill", TPL_BAR_FILL_HP, 123)
-      slot.bar_hp_text = make_row_child(prefix, index, "bar_hp_text", TPL_BAR_LABEL, 124)
-      slot.bar_ap_bg = make_row_child(prefix, index, "bar_ap_bg", TPL_BAR_BG, 122)
-      slot.bar_ap_fill = make_row_child(prefix, index, "bar_ap_fill", TPL_BAR_FILL_AP, 123)
-      slot.bar_ap_text = make_row_child(prefix, index, "bar_ap_text", TPL_BAR_LABEL, 124)
+      slot.pframe_gold = make_row_child(prefix, index, "pframe_gold", TPL.PORTRAIT_GOLD, 124)
+      slot.portrait_btn = make_row_child(prefix, index, "portrait_btn", TPL.ICON_BUTTON, 124)
+      slot.portrait_btn_id = read_method(slot.portrait_btn, "Id", "")
+      slot.star = make_row_child(prefix, index, "star", TPL.ICON, 125)
+      slot.subtitle = make_row_child(prefix, index, "subtitle", TPL.MUTED, 122)
+      slot.title = make_row_child(prefix, index, "title", TPL.BADGE, 122)
+      slot.leader_badge = make_row_child(prefix, index, "leader_badge", TPL.PILL_LEADER, 122)
+      slot.ic_prov = make_row_child(prefix, index, "ic_prov", TPL.ICON, 122)
+      slot.lbl_prov = make_row_child(prefix, index, "lbl_prov", TPL.MUTED, 122)
+      slot.status = make_row_child(prefix, index, "status", TPL.VALUE, 122)
+      slot.ic_units = make_row_child(prefix, index, "ic_units", TPL.ICON, 122)
+      slot.lbl_units = make_row_child(prefix, index, "lbl_units", TPL.VALUE, 122)
+      slot.ic_upkeep = make_row_child(prefix, index, "ic_upkeep", TPL.ICON, 122)
+      slot.lbl_upkeep_tag = make_row_child(prefix, index, "lbl_upkeep_tag", TPL.MUTED, 122)
+      slot.lbl_upkeep = make_row_child(prefix, index, "lbl_upkeep", TPL.BAR_LABEL, 122)
+      slot.ic_hp = make_row_child(prefix, index, "ic_hp", TPL.ICON, 122)
+      slot.lbl_hp = make_row_child(prefix, index, "lbl_hp", TPL.VALUE, 122)
+      slot.ic_move = make_row_child(prefix, index, "ic_move", TPL.ICON, 122)
+      slot.lbl_move = make_row_child(prefix, index, "lbl_move", TPL.VALUE, 122)
+      slot.bar_hp_bg = make_row_child(prefix, index, "bar_hp_bg", TPL.BAR_BG, 122)
+      slot.bar_hp_fill = make_row_child(prefix, index, "bar_hp_fill", TPL.BAR_FILL_HP, 123)
+      slot.bar_hp_text = make_row_child(prefix, index, "bar_hp_text", TPL.BAR_LABEL, 124)
+      slot.bar_ap_bg = make_row_child(prefix, index, "bar_ap_bg", TPL.BAR_BG, 122)
+      slot.bar_ap_fill = make_row_child(prefix, index, "bar_ap_fill", TPL.BAR_FILL_AP, 123)
+      slot.bar_ap_text = make_row_child(prefix, index, "bar_ap_text", TPL.BAR_LABEL, 124)
+      slot.unit_tray = make_row_child(prefix, index, "unit_tray", TPL.ICON, 122)
+      slot.vline_1 = make_row_child(prefix, index, "vline_1", TPL.VLINE, 122)
+      slot.vline_left = make_row_child(prefix, index, "vline_l", TPL.VLINE, 122)
+      slot.vline_right = make_row_child(prefix, index, "vline_r", TPL.VLINE, 122)
       slot.decor = {
-        slot.pframe, slot.portrait, slot.star, slot.title,
+        slot.tree_line, slot.leader_bg, slot.pframe, slot.portrait, slot.pframe_gold, slot.portrait_btn, slot.star,
+        slot.subtitle, slot.title, slot.leader_badge,
         slot.ic_prov, slot.lbl_prov, slot.status,
-        slot.ic_units, slot.lbl_units, slot.ic_upkeep, slot.lbl_upkeep, slot.lbl_hp, slot.ic_move, slot.lbl_move,
+        slot.ic_units, slot.lbl_units, slot.ic_upkeep, slot.lbl_upkeep_tag, slot.lbl_upkeep,
+        slot.ic_hp, slot.lbl_hp, slot.ic_move, slot.lbl_move,
         slot.bar_hp_bg, slot.bar_hp_fill, slot.bar_hp_text, slot.bar_ap_bg, slot.bar_ap_fill, slot.bar_ap_text,
+        slot.unit_tray, slot.vline_1, slot.vline_left, slot.vline_right,
       }
     end
     for j = 1, max_buttons do
-      local b = make(panel, prefix .. "_row_" .. index .. "_btn_" .. j, TPL_BUTTON)
+      local btn_tpl = (type(button_templates) == "table" and button_templates[j]) or TPL.BUTTON
+      local b = make(panel, prefix .. "_row_" .. index .. "_btn_" .. j, btn_tpl)
       slot.buttons[j] = b
       slot.button_ids[j] = read_method(b, "Id", "")
       bump_priority(b, 123)
-      local bi = make(panel, prefix .. "_row_" .. index .. "_btn_ic_" .. j, TPL_ICON)
+      local bi = make(panel, prefix .. "_row_" .. index .. "_btn_ic_" .. j, TPL.ICON)
       slot.button_icons[j] = bi
       bump_priority(bi, 124)
       set_visible(bi, false)
@@ -1164,13 +1636,26 @@ local function ensure_section(index)
   if widgets == nil or not valid(panel) then
     return nil
   end
-  local comp = widgets.sections[index]
-  if comp == nil then
-    comp = make(panel, "section_" .. index, TPL_LABEL)
-    bump_priority(comp, 121)
-    widgets.sections[index] = comp
+  local sec = widgets.sections[index]
+  if sec == nil then
+    local toggle_btn = make(panel, "section_" .. index .. "_toggle", TPL.ICON_BUTTON)
+    sec = {
+      diamond = make(panel, "section_" .. index .. "_diamond", TPL.ICON),
+      label = make(panel, "section_" .. index, TPL.LABEL),
+      count_pill = make(panel, "section_" .. index .. "_count", TPL.PILL_STANCE),
+      line = make(panel, "section_" .. index .. "_line", TPL.ACCENT),
+      toggle_btn = toggle_btn,
+      toggle_id = read_method(toggle_btn, "Id", ""),
+    }
+    bump_priority(sec.diamond, 121)
+    bump_priority(sec.label, 121)
+    bump_priority(sec.count_pill, 121)
+    bump_priority(sec.line, 121)
+    bump_priority(sec.toggle_btn, 122)
+    set_visible(sec.toggle_btn, false)
+    widgets.sections[index] = sec
   end
-  return comp
+  return sec
 end
 
 local function ensure_divider(index)
@@ -1179,7 +1664,7 @@ local function ensure_divider(index)
   end
   local comp = widgets.dividers[index]
   if comp == nil then
-    comp = make(panel, "divider_" .. index, TPL_ACCENT)
+    comp = make(panel, "divider_" .. index, TPL.ACCENT)
     bump_priority(comp, 121)
     widgets.dividers[index] = comp
   end
@@ -1205,10 +1690,23 @@ local function hide_panel_slots()
           set_visible(slot.button_icons[j], false)
         end
       end
+      if type(slot.unit_icons) == "table" then
+        for _, uc in pairs(slot.unit_icons) do
+          set_visible(uc, false)
+        end
+      end
     end
   end
-  for _, c in pairs(widgets.sections) do
-    set_visible(c, false)
+  for _, sec in pairs(widgets.sections) do
+    if type(sec) == "table" then
+      set_visible(sec.diamond, false)
+      set_visible(sec.label, false)
+      set_visible(sec.count_pill, false)
+      set_visible(sec.line, false)
+      set_visible(sec.toggle_btn, false)
+    else
+      set_visible(sec, false)
+    end
   end
   for _, c in pairs(widgets.dividers) do
     set_visible(c, false)
@@ -1216,7 +1714,7 @@ local function hide_panel_slots()
 end
 
 local function create_panel(h)
-  local p = make(h, "panel", TPL_PANEL)
+  local p = make(h, "panel", TPL.PANEL)
   if not valid(p) then
     return
   end
@@ -1228,31 +1726,52 @@ local function create_panel(h)
     sections = {},
     dividers = {},
   }
-  widgets.title = make(panel, "title", TPL_HEADER)
-  widgets.new_btn = make(panel, "new_btn", TPL_BUTTON)
-  widgets.stop_btn = make(panel, "stop_btn", TPL_BUTTON)
-  widgets.refresh_btn = make(panel, "refresh_btn", TPL_BUTTON)
-  widgets.close_btn = make(panel, "close_btn", TPL_BUTTON)
-  widgets.prev_btn = make(panel, "prev_btn", TPL_BUTTON)
-  widgets.next_btn = make(panel, "next_btn", TPL_BUTTON)
-  widgets.page_label = make(panel, "page_label", TPL_LABEL)
-  widgets.status_label = make(panel, "status_label", TPL_LABEL)
+  widgets.header_smoke = make(panel, "header_smoke", TPL.SMOKE_TOP)
+  widgets.header_bg = make(panel, "header_bg", TPL.HEADER)
+  widgets.header_banner = make(panel, "header_banner", TPL.ICON)
+  widgets.title = make(panel, "title", TPL.BADGE)
+  widgets.header_sep = make(panel, "header_sep", TPL.VLINE)
+  widgets.header_summary = make(panel, "header_summary", TPL.MUTED)
+  widgets.new_btn = make(panel, "new_btn", TPL.HEADER_ICON_BTN)
+  widgets.new_btn_icon = make(panel, "new_btn_icon", TPL.ICON)
+  widgets.stop_btn = make(panel, "stop_btn", TPL.BUTTON)
+  widgets.refresh_btn = make(panel, "refresh_btn", TPL.HEADER_ICON_BTN)
+  widgets.refresh_btn_icon = make(panel, "refresh_btn_icon", TPL.ICON)
+  widgets.close_btn = make(panel, "close_btn", TPL.CLOSE_ICON_BTN)
+  widgets.close_btn_icon = make(panel, "close_btn_icon", TPL.ICON)
+  widgets.footer_bg = make(panel, "footer_bg", TPL.FOOTER)
+  widgets.prev_btn = make(panel, "prev_btn", TPL.BUTTON)
+  widgets.next_btn = make(panel, "next_btn", TPL.BUTTON)
+  widgets.page_label = make(panel, "page_label", TPL.PILL_STANCE)
+  widgets.status_dot = make(panel, "status_dot", TPL.ICON)
+  widgets.status_label = make(panel, "status_label", TPL.MUTED)
   pcall(function()
     panel:PropagatePriority(120)
   end)
-  bump_priority(widgets.title, 121)
-  bump_priority(widgets.new_btn, 121)
-  bump_priority(widgets.stop_btn, 121)
-  bump_priority(widgets.refresh_btn, 121)
-  bump_priority(widgets.close_btn, 121)
-  bump_priority(widgets.prev_btn, 121)
-  bump_priority(widgets.next_btn, 121)
-  bump_priority(widgets.page_label, 121)
-  bump_priority(widgets.status_label, 121)
+  bump_priority(widgets.header_smoke, 121)
+  bump_priority(widgets.header_bg, 121)
+  bump_priority(widgets.header_banner, 122)
+  bump_priority(widgets.title, 122)
+  bump_priority(widgets.header_sep, 122)
+  bump_priority(widgets.header_summary, 122)
+  bump_priority(widgets.new_btn, 122)
+  bump_priority(widgets.new_btn_icon, 123)
+  bump_priority(widgets.stop_btn, 122)
+  bump_priority(widgets.refresh_btn, 122)
+  bump_priority(widgets.refresh_btn_icon, 123)
+  bump_priority(widgets.close_btn, 122)
+  bump_priority(widgets.close_btn_icon, 123)
+  bump_priority(widgets.footer_bg, 121)
+  bump_priority(widgets.prev_btn, 122)
+  bump_priority(widgets.next_btn, 122)
+  bump_priority(widgets.page_label, 122)
+  bump_priority(widgets.status_dot, 122)
+  bump_priority(widgets.status_label, 122)
   set_visible(widgets.prev_btn, false)
   set_visible(widgets.next_btn, false)
   set_visible(widgets.stop_btn, false)
   set_visible(widgets.page_label, false)
+  set_visible(widgets.status_dot, false)
   set_visible(widgets.status_label, false)
   set_visible(panel, false)
 end
@@ -1260,18 +1779,18 @@ end
 -- ---------------- 菜单控件池 ----------------
 
 local function create_menu(h)
-  local mp = make(h, "menu_panel", TPL_PANEL)
+  local mp = make(h, "menu_panel", TPL.PANEL)
   if not valid(mp) then
     return
   end
   menu_panel = mp
   menu_widgets = { items = {}, count = 0 }
-  menu_widgets.title = make(menu_panel, "menu_title", TPL_HEADER)
-  menu_widgets.close_btn = make(menu_panel, "menu_close", TPL_BUTTON)
+  menu_widgets.title = make(menu_panel, "menu_title", TPL.HEADER)
+  menu_widgets.close_btn = make(menu_panel, "menu_close", TPL.BUTTON)
   menu_widgets.close_id = read_method(menu_widgets.close_btn, "Id", ID_MENU_CLOSE)
-  menu_widgets.prev_btn = make(menu_panel, "menu_prev", TPL_BUTTON)
-  menu_widgets.next_btn = make(menu_panel, "menu_next", TPL_BUTTON)
-  menu_widgets.page_label = make(menu_panel, "menu_page", TPL_LABEL)
+  menu_widgets.prev_btn = make(menu_panel, "menu_prev", TPL.BUTTON)
+  menu_widgets.next_btn = make(menu_panel, "menu_next", TPL.BUTTON)
+  menu_widgets.page_label = make(menu_panel, "menu_page", TPL.LABEL)
   pcall(function()
     menu_panel:PropagatePriority(145)
   end)
@@ -1292,7 +1811,7 @@ local function ensure_menu_item(index)
   end
   local item = menu_widgets.items[index]
   if item == nil then
-    local comp = make(menu_panel, "menu_item_" .. index, TPL_BUTTON)
+    local comp = make(menu_panel, "menu_item_" .. index, TPL.BUTTON)
     if not valid(comp) then
       return nil
     end
@@ -1311,7 +1830,8 @@ local function ensure_menu_item(index)
   return item
 end
 
-local function ensure_menu_delete(index)
+-- 菜单项右侧附加按钮池：key 为 "del" 时 id 保持 menu_del_<n> 兼容旧测试
+local function ensure_menu_right(index, key)
   if menu_widgets == nil or not valid(menu_panel) then
     return nil, nil
   end
@@ -1319,38 +1839,51 @@ local function ensure_menu_delete(index)
   if item == nil then
     return nil, nil
   end
-  if item.del_comp == nil then
-    local comp = make(menu_panel, "menu_del_" .. index, TPL_BUTTON)
+  if item.right == nil then
+    item.right = {}
+  end
+  local entry = item.right[key]
+  if entry == nil then
+    local comp = make(menu_panel, "menu_" .. key .. "_" .. index, TPL.BUTTON)
     if not valid(comp) then
       return nil, nil
     end
-    item.del_comp = comp
-    item.del_id = read_method(comp, "Id", PREFIX .. "menu_del_" .. index)
+    entry = {
+      comp = comp,
+      id = read_method(comp, "Id", PREFIX .. "menu_" .. key .. "_" .. index),
+    }
+    item.right[key] = entry
+    pcall(function()
+      menu_panel:PropagatePriority(145)
+    end)
     bump_priority(comp, 146)
   end
-  return item.del_comp, item.del_id
+  return entry.comp, entry.id
 end
 
 -- ---------------- 输入弹窗控件池 ----------------
 
 local function create_dialog(h)
-  local dp = make(h, "dialog_panel", TPL_PANEL)
+  local dp = make(h, "dialog_panel", TPL.PANEL)
   if not valid(dp) then
     return
   end
   dialog_panel = dp
   dialog_widgets = {}
-  dialog_widgets.title = make(dialog_panel, "dialog_title", TPL_HEADER)
-  dialog_widgets.input = make(dialog_panel, "dialog_input", TPL_INPUT)
-  dialog_widgets.ok = make(dialog_panel, "dialog_ok", TPL_BUTTON)
-  dialog_widgets.cancel = make(dialog_panel, "dialog_cancel", TPL_BUTTON)
+  dialog_widgets.title = make(dialog_panel, "dialog_title", TPL.HEADER)
+  dialog_widgets.input = make(dialog_panel, "dialog_input", TPL.INPUT)
+  dialog_widgets.msg = make(dialog_panel, "dialog_msg", TPL.LABEL)
+  dialog_widgets.ok = make(dialog_panel, "dialog_ok", TPL.BUTTON)
+  dialog_widgets.cancel = make(dialog_panel, "dialog_cancel", TPL.BUTTON)
   pcall(function()
     dialog_panel:PropagatePriority(155)
   end)
   bump_priority(dialog_widgets.title, 156)
   bump_priority(dialog_widgets.input, 156)
+  bump_priority(dialog_widgets.msg, 156)
   bump_priority(dialog_widgets.ok, 156)
   bump_priority(dialog_widgets.cancel, 156)
+  set_visible(dialog_widgets.msg, false)
   set_visible(dialog_panel, false)
 end
 
@@ -1369,7 +1902,12 @@ local function build_panel_items()
   local legions = (type(snapshot) == "table" and type(snapshot.legions) == "table") and snapshot.legions or {}
   local unassigned = (type(snapshot) == "table" and type(snapshot.unassigned) == "table") and snapshot.unassigned or {}
 
-  items[#items + 1] = { kind = "section", text = T("section_legions", #legions), height = ITEM_H_SECTION }
+  items[#items + 1] = {
+    kind = "section",
+    text = T("section_legions_title"),
+    count = #legions,
+    height = ITEM_H_SECTION,
+  }
   for i = 1, #legions do
     local legion = legions[i]
     if type(legion) == "table" then
@@ -1389,6 +1927,7 @@ local function build_panel_items()
               legion = legion,
               force = member,
               is_leader = (member.mf_cqi == legion.leader_mf_cqi),
+              is_last_member = (j == #legion.members),
               height = ITEM_H_MEMBER,
             }
           end
@@ -1397,11 +1936,20 @@ local function build_panel_items()
     end
   end
   items[#items + 1] = { kind = "divider", height = ITEM_H_DIVIDER }
-  items[#items + 1] = { kind = "section", text = T("section_unassigned", #unassigned), height = ITEM_H_SECTION }
-  for i = 1, #unassigned do
-    local force = unassigned[i]
-    if type(force) == "table" then
-      items[#items + 1] = { kind = "unassigned", force = force, height = ITEM_H_UNASSIGNED }
+  items[#items + 1] = {
+    kind = "section",
+    text = T("section_unassigned_title"),
+    count = #unassigned,
+    collapsible = true,
+    expanded = unassigned_expanded == true,
+    height = ITEM_H_SECTION,
+  }
+  if unassigned_expanded == true then
+    for i = 1, #unassigned do
+      local force = unassigned[i]
+      if type(force) == "table" then
+        items[#items + 1] = { kind = "unassigned", force = force, height = ITEM_H_UNASSIGNED }
+      end
     end
   end
   return items
@@ -1430,8 +1978,11 @@ local function render_panel()
     return
   end
   local rx, ry, rw, rh = get_root_geometry()
-  local panel_w = 860
-  local panel_h = math.floor(math.min(680, math.max(360, rh - 160)))
+  local panel_w = 1000
+  local top_margin = 52
+  local bottom_reserve = 260
+  local avail_h = rh - top_margin - bottom_reserve
+  local panel_h = math.floor(math.min(760, math.max(400, avail_h)))
   local panel_x = rx + math.floor((rw - panel_w) * 0.56)
   local min_x = rx + 12
   local max_x = rx + rw - panel_w - 12
@@ -1444,9 +1995,20 @@ local function render_panel()
   if panel_x > max_x then
     panel_x = max_x
   end
-  local panel_y = ry + math.floor((rh - panel_h) / 2)
-  if panel_y < ry + 12 then
-    panel_y = ry + 12
+  local panel_y = ry + top_margin
+  if avail_h > panel_h then
+    local extra = math.floor((avail_h - panel_h) * 0.25)
+    if extra > 40 then
+      extra = 40
+    end
+    panel_y = panel_y + extra
+  end
+  local max_y = ry + rh - bottom_reserve - panel_h
+  if max_y < ry + top_margin then
+    max_y = ry + top_margin
+  end
+  if panel_y > max_y then
+    panel_y = max_y
   end
   place(panel, panel_x, panel_y, panel_w, panel_h)
   set_visible(panel, true)
@@ -1454,36 +2016,59 @@ local function render_panel()
   panel_clicks = {}
   button_rects = {}
 
-  -- 顶栏
-  local title_x = panel_x + 14
+  -- 1. 通栏顶栏（50px 高，底衬原版顶部流动烟雾动画 + 半透明暗金底与渐隐金线）
+  local top_bar_h = 50
+  if valid(widgets.header_smoke) then
+    place(widgets.header_smoke, panel_x + 2, panel_y + 2, panel_w - 4, 180)
+    set_visible(widgets.header_smoke, true)
+  end
+  place(widgets.header_bg, panel_x + 1, panel_y + 1, panel_w - 2, top_bar_h)
+  set_text(widgets.header_bg, "")
+  set_visible(widgets.header_bg, true)
+
   local top_y = panel_y + 10
-  local top_h = 34
-  local close_w = 34
-  local close_x = panel_x + panel_w - 12 - close_w
+  local top_h = 30
+  local close_w = 30
+  local close_x = panel_x + panel_w - 18 - close_w
   place(widgets.close_btn, close_x, top_y, close_w, top_h)
-  set_text(widgets.close_btn, T("close_btn"))
+  set_text(widgets.close_btn, "")
   set_tooltip(widgets.close_btn, T("close_tip"))
   set_btn_disabled(widgets.close_btn, false)
   set_visible(widgets.close_btn, true)
+  if valid(widgets.close_btn_icon) then
+    place(widgets.close_btn_icon, close_x + 8, top_y + 8, 14, 14)
+    set_image(widgets.close_btn_icon, ICON.CLOSE)
+    set_visible(widgets.close_btn_icon, true)
+  end
 
-  local refresh_w = 64
-  local refresh_x = close_x - 6 - refresh_w
+  local refresh_w = 30
+  local refresh_x = close_x - 8 - refresh_w
   place(widgets.refresh_btn, refresh_x, top_y, refresh_w, top_h)
-  set_text(widgets.refresh_btn, T("refresh_btn"))
+  set_text(widgets.refresh_btn, "")
   set_tooltip(widgets.refresh_btn, T("refresh_tip"))
   set_btn_disabled(widgets.refresh_btn, false)
   set_visible(widgets.refresh_btn, true)
+  if valid(widgets.refresh_btn_icon) then
+    place(widgets.refresh_btn_icon, refresh_x + 7, top_y + 7, 16, 16)
+    set_image(widgets.refresh_btn_icon, ICON.REFRESH)
+    set_visible(widgets.refresh_btn_icon, true)
+  end
 
-  local new_w = 116
-  local new_x = refresh_x - 6 - new_w
+  local new_w = 30
+  local new_x = refresh_x - 8 - new_w
   place(widgets.new_btn, new_x, top_y, new_w, top_h)
-  set_text(widgets.new_btn, T("new_btn"))
+  set_text(widgets.new_btn, "")
   set_tooltip(widgets.new_btn, T("new_tip"))
   set_btn_disabled(widgets.new_btn, false)
   set_visible(widgets.new_btn, true)
+  if valid(widgets.new_btn_icon) then
+    place(widgets.new_btn_icon, new_x + 7, top_y + 7, 16, 16)
+    set_image(widgets.new_btn_icon, ICON.NEW_LEGION)
+    set_visible(widgets.new_btn_icon, true)
+  end
 
   local stop_w = 64
-  local stop_x = new_x - 6 - stop_w
+  local stop_x = new_x - 8 - stop_w
   local busy = orders_busy()
   place(widgets.stop_btn, stop_x, top_y, stop_w, top_h)
   set_text(widgets.stop_btn, T("stop_btn"))
@@ -1491,21 +2076,40 @@ local function render_panel()
   set_btn_disabled(widgets.stop_btn, not busy)
   set_visible(widgets.stop_btn, busy)
 
-  local title_w = stop_x - 6 - title_x
-  if title_w < 100 then
-    title_w = 100
+  if valid(widgets.header_banner) then
+    place(widgets.header_banner, panel_x + 20, panel_y + 16, 18, 18)
+    set_image(widgets.header_banner, ICON.BANNER_LINE)
+    set_visible(widgets.header_banner, true)
   end
-  place(widgets.title, title_x, top_y, title_w, top_h)
-  set_text(widgets.title, T("title"))
+  local title_str = T("title")
+  local title_x = panel_x + 44
+  local title_w = math.max(80, estimate_text_px(title_str, 16) + 12)
+  place(widgets.title, title_x, panel_y + 12, title_w, 26)
+  set_text(widgets.title, title_str)
   set_visible(widgets.title, true)
 
-  -- 列表区（扁平化虚拟表 + 分页）
-  local top_bar_h = 52
+  local total_forces, total_upkeep = compute_snapshot_totals()
+  local sep_x = title_x + title_w + 8
+  if valid(widgets.header_sep) then
+    place(widgets.header_sep, sep_x, panel_y + 16, 2, 18)
+    set_visible(widgets.header_sep, true)
+  end
+  if valid(widgets.header_summary) then
+    local sum_x = sep_x + 12
+    local sum_max_right = (busy and stop_x or new_x) - 12
+    local sum_w = math.max(120, sum_max_right - sum_x)
+    place(widgets.header_summary, sum_x, panel_y + 15, sum_w, 20)
+    set_text(widgets.header_summary, T("header_summary", total_forces, fmt_thousands(total_upkeep)))
+    set_visible(widgets.header_summary, true)
+  end
+
+  -- 2. 列表区（扁平化虚拟表 + 分页）
+  local list_top_pad = 12
   local bottom_bar_h = 44
-  local list_x = panel_x + 12
-  local list_y = panel_y + top_bar_h
-  local list_w = panel_w - 24
-  local list_h = panel_h - top_bar_h - bottom_bar_h
+  local list_x = panel_x + 20
+  local list_y = panel_y + top_bar_h + list_top_pad
+  local list_w = panel_w - 40
+  local list_h = panel_h - top_bar_h - list_top_pad - bottom_bar_h - 6
   if list_h < 60 then
     list_h = 60
   end
@@ -1527,201 +2131,279 @@ local function render_panel()
   hide_panel_slots()
   local y = list_y
   local leg_i, mem_i, una_i, sec_i, div_i = 0, 0, 0, 0, 0
-  local content_right = list_x + list_w - 10
+  local content_right = list_x + list_w - 12
 
-  local function render_force_card(slot, force, card_x, card_y, card_w, card_h, is_leader, specs, hide_status)
+  -- 统一四列军队卡片（军团成员与散列军队共用同一套列对齐基准）：
+  --   列 1 身份区（头像 + 称号/名字 + 主帅胶囊 + 地区/兵力）；
+  --   列 2 状态区（8px 细进度条 + 右置数值 + 维护费）；
+  --   列 3 暗凹兵牌托盘（2×10 真实兵牌，无星星装饰）；
+  --   列 4 紧凑垂直三按钮（上准星定位 / 中齿轮管理 / 下三点更多）；
+  --   点击卡片空白处不做操作、不跳转。
+  local col_v1_x = list_x + 258
+  local col_metric_x = list_x + 272
+  local col_v2_x = list_x + 498
+  local col_tray_x = list_x + 550
+  local col_v3_x = list_x + 900
+  local col_ops_x = list_x + 916
+
+  local function render_member_card(slot, force, card_x, card_y, card_w, card_h, opts)
+    opts = type(opts) == "table" and opts or {}
+    local is_unassigned = opts.is_unassigned == true
+    local is_leader = opts.is_leader == true and not is_unassigned
+    local legion = opts.legion
+    local leader_name = tostring(force.leader_name or opts.force_name or "")
+    local char_cqi = tonumber(force.char_cqi) or 0
+
     place(slot.row, card_x, card_y, card_w, card_h)
     set_text(slot.row, "")
+    set_tooltip(slot.row, "")
     set_visible(slot.row, true)
 
-    -- 左侧 68x68 金边头像框（clipchildren=true）；Portholes 原图固定 300x164，等比 117x64 居中裁切只露高清大头、零变形
-    local pf_x = card_x + 8
-    local pf_y = card_y + 5
-    place(slot.pframe, pf_x, pf_y, 68, 68)
+    -- 树形从属线（仅军团成员显示）
+    if not is_unassigned and valid(slot.tree_line) then
+      local th = opts.is_last_member and (card_h + 3) or ITEM_H_MEMBER
+      place(slot.tree_line, list_x + 6, card_y - 3, 2, th)
+      set_image(slot.tree_line, ICON.TREE_LINE)
+      set_visible(slot.tree_line, true)
+    else
+      set_visible(slot.tree_line, false)
+    end
+
+    -- 主帅暖金微光底板（静态叠加，不响应点击）
+    if is_leader and valid(slot.leader_bg) then
+      place(slot.leader_bg, card_x, card_y, card_w, card_h)
+      set_visible(slot.leader_bg, true)
+    else
+      set_visible(slot.leader_bg, false)
+    end
+
+    -- 列 1：左侧 54×62 头像框（居中裁切 300×164 Portholes）；主帅叠加亮金边框与左上角星徽
+    local pf_w, pf_h = 54, 62
+    local pf_x = card_x + 14
+    local pf_y = card_y + math.floor((card_h - pf_h) / 2)
+    place(slot.pframe, pf_x, pf_y, pf_w, pf_h)
     set_visible(slot.pframe, true)
     local has_portrait = (type(force.portrait_path) == "string" and force.portrait_path ~= "")
-    local ppath = has_portrait and force.portrait_path or ICON_ARMY
+    local ppath = has_portrait and force.portrait_path or ICON.ARMY
     if has_portrait then
-      place(slot.portrait, pf_x - 24, pf_y + 2, 117, 64)
+      place(slot.portrait, pf_x - 28, pf_y + 1, 110, 60)
     else
-      place(slot.portrait, pf_x + 12, pf_y + 12, 44, 44)
+      place(slot.portrait, pf_x + 9, pf_y + 13, 36, 36)
     end
     set_image(slot.portrait, ppath)
     set_visible(slot.portrait, true)
     if is_leader then
-      place(slot.star, card_x + 2, card_y + 1, 22, 22)
-      set_image(slot.star, ICON_LEADER_STAR)
+      if valid(slot.pframe_gold) then
+        place(slot.pframe_gold, pf_x, pf_y, pf_w, pf_h)
+        set_visible(slot.pframe_gold, true)
+      end
+      place(slot.star, pf_x + 2, pf_y + 2, 16, 16)
+      set_image(slot.star, ICON.LEADER_STAR)
       bump_priority(slot.star, 125)
       set_visible(slot.star, true)
     else
+      set_visible(slot.pframe_gold, false)
       set_visible(slot.star, false)
     end
-
-    -- 中间双行信息区
-    local info_x = card_x + 88
-    local top_row_y = card_y + 13
-    local bot_row_y = card_y + 45
-    local leader_text = tostring(force.leader_name or "")
-    if is_leader then
-      leader_text = leader_text .. T("lbl_leader_tag")
+    if valid(slot.portrait_btn) then
+      place(slot.portrait_btn, pf_x, pf_y, pf_w, pf_h)
+      set_text(slot.portrait_btn, "")
+      set_tooltip(slot.portrait_btn, T("tip_select_force"))
+      set_btn_disabled(slot.portrait_btn, char_cqi <= 0)
+      set_visible(slot.portrait_btn, true)
+      if slot.portrait_btn_id ~= nil and slot.portrait_btn_id ~= "" and char_cqi > 0 then
+        panel_clicks[slot.portrait_btn_id] = {
+          type = "select_force",
+          char_cqi = char_cqi,
+          force = force,
+        }
+      end
     end
-    place(slot.title, info_x, top_row_y, 210, 22)
-    set_text(slot.title, leader_text)
-    set_visible(slot.title, true)
 
-    place(slot.ic_prov, info_x + 214, top_row_y + 3, 16, 16)
-    set_image(slot.ic_prov, ICON_PROVINCES)
+    -- 列 1 文本：可选称号行 + 主名（主帅附「主帅」胶囊）+ 水滴定位针 行省 · xx/20队
+    local info_x = pf_x + pf_w + 12
+    local info_right = col_v1_x - 8
+    local info_w = math.max(96, info_right - info_x)
+    local title_part, name_part = split_leader_title(leader_name)
+    local has_sub = (title_part ~= nil and title_part ~= "")
+    local badge_w = is_leader and 38 or 0
+    local badge_gap = is_leader and 6 or 0
+
+    local name_y = has_sub and (card_y + 44) or (card_y + 38)
+    if has_sub and valid(slot.subtitle) then
+      place(slot.subtitle, info_x, card_y + 26, info_w, 16)
+      set_text(slot.subtitle, title_part)
+      set_visible(slot.subtitle, true)
+    else
+      set_visible(slot.subtitle, false)
+    end
+
+    local max_name_w = math.max(48, info_w - badge_w - badge_gap)
+    local name_est = math.min(max_name_w, math.max(36, estimate_text_px(name_part, 15) + 8))
+    place(slot.title, info_x, name_y, is_leader and name_est or max_name_w, 22)
+    set_text(slot.title, name_part)
+    set_visible(slot.title, true)
+    if is_leader and valid(slot.leader_badge) then
+      place(slot.leader_badge, info_x + name_est + badge_gap, name_y + 2, badge_w, 18)
+      set_text(slot.leader_badge, T("lbl_leader_badge"))
+      set_visible(slot.leader_badge, true)
+    else
+      set_visible(slot.leader_badge, false)
+    end
+
+    local meta_y = has_sub and (card_y + 70) or (card_y + 66)
+    place(slot.ic_prov, info_x, meta_y + 2, 13, 13)
+    set_image(slot.ic_prov, ICON.PROVINCES)
     set_visible(slot.ic_prov, true)
-    place(slot.lbl_prov, info_x + 234, top_row_y + 1, 130, 20)
-    set_text(slot.lbl_prov, force_province_text(force))
+    local prov_str = force_province_text(force)
+    local unit_str = T("lbl_units_cap", fmt_int(force.unit_count), fmt_int(force.unit_capacity))
+    local unit_w = math.max(48, estimate_text_px("· " .. unit_str, 12) + 8)
+    local prov_w = math.max(40, info_w - 16 - unit_w)
+    local prov_est = math.min(prov_w, math.max(28, estimate_text_px(prov_str, 12) + 6))
+    place(slot.lbl_prov, info_x + 16, meta_y, prov_est, 18)
+    set_text(slot.lbl_prov, prov_str)
     set_visible(slot.lbl_prov, true)
-
-    place(slot.status, info_x + 368, top_row_y + 1, 110, 20)
-    if hide_status then
-      set_visible(slot.status, false)
-    else
-      set_text(slot.status, "[" .. directive_text(force.effective_directive) .. "]")
-      set_visible(slot.status, true)
-    end
-
-    -- 下行：兵牌 13/20 + 金币维护费 + HP 100%（原行动力位置）+ 行动力 100%（HP 右侧）
-    place(slot.ic_units, info_x, bot_row_y + 1, 16, 16)
-    set_image(slot.ic_units, ICON_FORCES)
-    set_visible(slot.ic_units, true)
-    place(slot.lbl_units, info_x + 20, bot_row_y, 110, 20)
-    set_text(slot.lbl_units, T("lbl_units_cap", fmt_int(force.unit_count), fmt_int(force.unit_capacity)))
-    set_visible(slot.lbl_units, true)
-
-    place(slot.ic_upkeep, info_x + 96, bot_row_y + 1, 16, 16)
-    set_image(slot.ic_upkeep, ICON_INCOME)
-    set_visible(slot.ic_upkeep, true)
-    place(slot.lbl_upkeep, info_x + 116, bot_row_y, 84, 20)
-    set_text(slot.lbl_upkeep, tostring(fmt_int(force.upkeep)))
-    set_visible(slot.lbl_upkeep, true)
-
-    place(slot.lbl_hp, info_x + 206, bot_row_y, 84, 20)
-    set_text(slot.lbl_hp, T("lbl_hp", fmt_int(force.hp_percent)))
-    set_visible(slot.lbl_hp, true)
-
-    place(slot.ic_move, info_x + 296, bot_row_y + 1, 16, 16)
-    set_image(slot.ic_move, ICON_MOVESPEED)
-    set_visible(slot.ic_move, true)
-    place(slot.lbl_move, info_x + 316, bot_row_y, 130, 20)
-    set_text(slot.lbl_move, T("lbl_move", fmt_int(force.ap_percent)))
-    set_visible(slot.lbl_move, true)
-
-    layout_buttons(slot, specs, content_right, card_y + math.floor((card_h - 28) / 2), 28, panel_clicks)
-  end
-
-  local function render_member_card(slot, force, card_x, card_y, card_w, card_h, is_leader, legion)
-    place(slot.row, card_x, card_y, card_w, card_h)
-    set_text(slot.row, "")
-    set_visible(slot.row, true)
-
-    -- 头像框
-    local pf_x = card_x + 8
-    local pf_y = card_y + 22
-    place(slot.pframe, pf_x, pf_y, 68, 68)
-    set_visible(slot.pframe, true)
-    local has_portrait = (type(force.portrait_path) == "string" and force.portrait_path ~= "")
-    local ppath = has_portrait and force.portrait_path or ICON_ARMY
-    if has_portrait then
-      place(slot.portrait, pf_x - 24, pf_y + 2, 117, 64)
-    else
-      place(slot.portrait, pf_x + 12, pf_y + 12, 44, 44)
-    end
-    set_image(slot.portrait, ppath)
-    set_visible(slot.portrait, true)
-    if is_leader then
-      place(slot.star, card_x + 2, card_y + 18, 22, 22)
-      set_image(slot.star, ICON_LEADER_STAR)
-      bump_priority(slot.star, 125)
-      set_visible(slot.star, true)
-    else
-      set_visible(slot.star, false)
-    end
-
-    local info_x = card_x + 88
-    local col3_x = card_x + 246
-    local col4_x = card_x + 440
-
-    -- 名称 / 人员
-    local leader_text = tostring(force.leader_name or "")
-    if is_leader then
-      leader_text = leader_text .. T("lbl_leader_tag")
-    end
-    place(slot.title, info_x, card_y + 24, 150, 22)
-    set_text(slot.title, leader_text)
-    set_visible(slot.title, true)
-    place(slot.lbl_units, info_x, card_y + 66, 150, 20)
-    set_text(slot.lbl_units, T("lbl_units_cap", fmt_int(force.unit_count), fmt_int(force.unit_capacity)))
+    place(slot.lbl_units, info_x + 16 + prov_est + 2, meta_y, unit_w, 18)
+    set_text(slot.lbl_units, "· " .. unit_str)
     set_visible(slot.lbl_units, true)
     set_visible(slot.ic_units, false)
 
-    -- HP / 行动力 横向柱 + 维护费文本
-    local bar_x = col3_x + 54
-    local bar_w = 126
-    local bar_h = 18
-    local function place_metric_bar(bg, fill, txt, x, y, pct)
+    -- 渐隐竖线 1
+    place(slot.vline_1, col_v1_x, card_y + 10, 2, card_h - 20)
+    set_visible(slot.vline_1, true)
+
+    -- 列 2：状态区（8px 细进度条 + 左置图标 + 右置百分比；下行维护费）
+    local bar_x = col_metric_x + 22
+    local bar_w = 144
+    local bar_h = 8
+    local pct_x = bar_x + bar_w + 6
+    local pct_w = 38
+    local function place_slim_bar(bg, fill, txt, row_y, pct, fill_img)
       local p = tonumber(pct) or 0
       if p < 0 then p = 0 end
       if p > 100 then p = 100 end
-      place(bg, x, y, bar_w, bar_h)
+      local by = row_y + 5
+      place(bg, bar_x, by, bar_w, bar_h)
       set_visible(bg, true)
       local fw = math.floor((bar_w - 2) * p / 100)
       if p > 0 and fw < 1 then fw = 1 end
       if fw < 0 then fw = 0 end
-      place(fill, x + 1, y + 1, fw, bar_h - 2)
+      place(fill, bar_x + 1, by + 1, fw, bar_h - 2)
+      if type(fill_img) == "string" and fill_img ~= "" then
+        set_image(fill, fill_img)
+      end
       set_visible(fill, fw > 0)
-      place(txt, x, y, bar_w, bar_h)
+      place(txt, pct_x, row_y, pct_w, 18)
       set_text(txt, fmt_int(p) .. "%")
       set_visible(txt, true)
     end
 
-    place(slot.lbl_hp, col3_x, card_y + 11, 52, 18)
-    set_text(slot.lbl_hp, T("lbl_hp_short"))
-    set_visible(slot.lbl_hp, true)
-    place_metric_bar(slot.bar_hp_bg, slot.bar_hp_fill, slot.bar_hp_text, bar_x, card_y + 11, force.hp_percent)
+    -- HP 行
+    local hp_y = card_y + 24
+    local hp_val = tonumber(force.hp_percent) or 0
+    place(slot.ic_hp, col_metric_x, hp_y + 2, 14, 14)
+    set_image(slot.ic_hp, ICON.HP)
+    set_visible(slot.ic_hp, true)
+    set_visible(slot.lbl_hp, false)
+    place_slim_bar(slot.bar_hp_bg, slot.bar_hp_fill, slot.bar_hp_text, hp_y, hp_val,
+      hp_val < 80 and ICON.BAR_HP_MID or ICON.BAR_HP_FULL)
 
-    place(slot.lbl_move, col3_x, card_y + 39, 52, 18)
-    set_text(slot.lbl_move, T("lbl_ap_short"))
-    set_visible(slot.lbl_move, true)
-    place_metric_bar(slot.bar_ap_bg, slot.bar_ap_fill, slot.bar_ap_text, bar_x, card_y + 39, force.ap_percent)
+    -- 行动力行
+    local ap_y = card_y + 54
+    place(slot.ic_move, col_metric_x, ap_y + 2, 14, 14)
+    set_image(slot.ic_move, ICON.AP)
+    set_visible(slot.ic_move, true)
+    set_visible(slot.lbl_move, false)
+    place_slim_bar(slot.bar_ap_bg, slot.bar_ap_fill, slot.bar_ap_text, ap_y, force.ap_percent)
 
-    place(slot.ic_upkeep, col3_x, card_y + 70, 16, 16)
-    set_image(slot.ic_upkeep, ICON_INCOME)
+    -- 维护费行
+    local upk_y = card_y + 84
+    place(slot.ic_upkeep, col_metric_x, upk_y + 2, 14, 14)
+    set_image(slot.ic_upkeep, ICON.INCOME)
     set_visible(slot.ic_upkeep, true)
-    place(slot.lbl_upkeep, col3_x + 20, card_y + 69, 170, 18)
-    set_text(slot.lbl_upkeep, T("lbl_upkeep_fmt", fmt_int(force.upkeep)))
+    if valid(slot.lbl_upkeep_tag) then
+      place(slot.lbl_upkeep_tag, col_metric_x + 22, upk_y, 76, 18)
+      set_text(slot.lbl_upkeep_tag, T("lbl_upkeep_word"))
+      set_visible(slot.lbl_upkeep_tag, true)
+    end
+    place(slot.lbl_upkeep, col_metric_x + 100, upk_y, 110, 18)
+    set_text(slot.lbl_upkeep, fmt_thousands(force.upkeep))
     set_visible(slot.lbl_upkeep, true)
-    set_visible(slot.ic_move, false)
 
-    -- 当前指令（与 HP 行对齐）/ 所在位置（与维护费行对齐）
-    place(slot.status, col4_x, card_y + 11, 180, 18)
-    set_text(slot.status, "[" .. directive_text(force.effective_directive) .. "]")
-    set_visible(slot.status, true)
-    place(slot.lbl_prov, col4_x, card_y + 69, 200, 18)
-    set_text(slot.lbl_prov, force_province_text(force))
-    set_visible(slot.lbl_prov, true)
-    set_visible(slot.ic_prov, false)
+    -- 成员卡/散列卡均不显示指令状态（仅在军团行显示）
+    set_text(slot.status, "")
+    set_visible(slot.status, false)
 
-    -- 右侧 2x2 按钮：设帅 | 查看位置 / 移出 | 指令(下拉图标)
-    local gap = 6
-    local btn_w = 60
-    local btn_h = 26
-    local grid_w = btn_w * 2 + gap
-    local grid_left = content_right - grid_w
-    local top_y = card_y + 26
-    local bot_y = card_y + 58
+    -- 渐隐竖线 2
+    place(slot.vline_left, col_v2_x, card_y + 10, 2, card_h - 20)
+    set_visible(slot.vline_left, true)
 
-    local function place_member_button(idx, bx, by, spec)
+    -- 列 3：暗凹兵牌托盘底槽（299×119）+ 2×10 真实游戏兵牌（26×54，间距 3，无星星符号）
+    local tray_x = col_tray_x
+    local tray_y = card_y + math.floor((card_h - UNIT_CARD.TRAY_H) / 2)
+    if valid(slot.unit_tray) then
+      place(slot.unit_tray, tray_x, tray_y, UNIT_CARD.TRAY_W, UNIT_CARD.TRAY_H)
+      set_image(slot.unit_tray, ICON.UNIT_TRAY)
+      set_visible(slot.unit_tray, true)
+    end
+    local unit_area_x = tray_x + UNIT_CARD.PAD_X
+    local unit_area_y = tray_y + UNIT_CARD.PAD_Y
+    local unit_paths = resolve_unit_icon_paths(force)
+    local unit_icons = slot.unit_icons
+    if type(unit_icons) ~= "table" then
+      unit_icons = {}
+      slot.unit_icons = unit_icons
+    end
+    local shown_units = 0
+    for i = 1, #unit_paths do
+      if i > UNIT_CARD.MAX then
+        break
+      end
+      local col = (i - 1) % UNIT_CARD.COLS
+      local row = math.floor((i - 1) / UNIT_CARD.COLS)
+      local ux = unit_area_x + col * (UNIT_CARD.CELL_W + UNIT_CARD.GAP)
+      local uy = unit_area_y + row * (UNIT_CARD.CELL_H + UNIT_CARD.GAP)
+      local comp = unit_icons[i]
+      if comp == nil then
+        local prefix = slot.prefix or "member"
+        local index = slot.index or 0
+        comp = make(panel, prefix .. "_row_" .. index .. "_uc_" .. i, TPL.ICON)
+        bump_priority(comp, 123)
+        set_visible(comp, false)
+        unit_icons[i] = comp
+      end
+      if valid(comp) then
+        place(comp, ux, uy, UNIT_CARD.CELL_W, UNIT_CARD.CELL_H)
+        set_image(comp, unit_paths[i])
+        set_visible(comp, true)
+      end
+      shown_units = i
+    end
+    for i = shown_units + 1, #unit_icons do
+      if valid(unit_icons[i]) then
+        set_visible(unit_icons[i], false)
+      end
+    end
+
+    -- 渐隐竖线 3
+    place(slot.vline_right, col_v3_x, card_y + 10, 2, card_h - 20)
+    set_visible(slot.vline_right, true)
+
+    -- 列 4：紧凑右侧垂直三按钮（上：准星定位 btn_2 / 中：齿轮军队管理 btn_5 / 下：三点更多 btn_4）
+    local act_w, act_h = 28, 28
+    local act_gap = 7
+    local act_y0 = card_y + math.floor((card_h - (act_h * 3 + act_gap * 2)) / 2)
+
+    local function place_card_button(idx, bx, by, spec)
       local b = slot.buttons[idx]
       local bi = slot.button_icons and slot.button_icons[idx] or nil
       if not valid(b) then
         return
       end
+      local bw = spec.w or act_w
+      local bh = spec.h or act_h
       local is_visible = spec.visible ~= false
-      place(b, bx, by, btn_w, btn_h)
+      place(b, bx, by, bw, bh)
       set_text(b, spec.text or "")
       set_tooltip(b, spec.tip or spec.text or "")
       set_btn_disabled(b, false)
@@ -1730,7 +2412,7 @@ local function render_panel()
         if is_visible and type(spec.icon) == "string" and spec.icon ~= "" then
           local iw = spec.icon_w or 16
           local ih = spec.icon_h or 16
-          place(bi, bx + math.floor((btn_w - iw) / 2), by + math.floor((btn_h - ih) / 2), iw, ih)
+          place(bi, bx + math.floor((bw - iw) / 2), by + math.floor((bh - ih) / 2), iw, ih)
           set_image(bi, spec.icon)
           set_visible(bi, true)
         else
@@ -1740,45 +2422,73 @@ local function render_panel()
       local bid = slot.button_ids[idx]
       if is_visible and bid ~= nil and spec.action ~= nil then
         panel_clicks[bid] = spec.action
-        button_rects[bid] = { x = bx, y = by, w = btn_w, h = btn_h }
+        button_rects[bid] = { x = bx, y = by, w = bw, h = bh }
       end
     end
 
-    place_member_button(1, grid_left, top_y, {
-      visible = not is_leader,
-      text = is_leader and "" or T("btn_setleader"),
-      tip = T("tip_setleader"),
-      action = { type = "set_leader", legion_id = legion.id, mf_cqi = force.mf_cqi },
-    })
-    place_member_button(2, grid_left + btn_w + gap, top_y, {
+    -- 槽位 1/3 旧动作占位固定隐藏
+    place_card_button(1, card_x, card_y, { visible = false, text = "", tip = "", w = 1, h = 1 })
+    place_card_button(3, card_x, card_y, { visible = false, text = "", tip = "", w = 1, h = 1 })
+
+    -- 槽位 2（上）：准星定位
+    place_card_button(2, col_ops_x, act_y0, {
+      w = act_w,
+      h = act_h,
       text = "",
       tip = T("tip_locate"),
-      icon = ICON_LOCATE,
+      icon = ICON.LOCATE,
+      icon_w = 16,
+      icon_h = 16,
       action = { type = "locate", force = force },
     })
-    place_member_button(3, grid_left, bot_y, {
-      text = T("btn_remove"),
-      tip = T("tip_remove"),
-      action = { type = "remove_member", legion_id = legion.id, mf_cqi = force.mf_cqi },
+
+    -- 槽位 5（中）：齿轮军队管理
+    local ops_bid = slot.button_ids[5]
+    local ops_action = {
+      type = "open_force_ops",
+      mf_cqi = force.mf_cqi,
+      char_cqi = char_cqi,
+      force_name = force.leader_name,
+      button_id = ops_bid,
+      is_leader = is_leader,
+      is_unassigned = is_unassigned,
+    }
+    if not is_unassigned and legion ~= nil then
+      ops_action.legion_id = legion.id
+    end
+    place_card_button(5, col_ops_x, act_y0 + act_h + act_gap, {
+      w = act_w,
+      h = act_h,
+      text = "",
+      tip = T("tip_force_ops"),
+      icon = ICON.FORCE_OPS,
+      icon_w = 16,
+      icon_h = 16,
+      action = ops_action,
     })
+
+    -- 槽位 4（下）：三点更多操作
     local more_bid = slot.button_ids[4]
-    place_member_button(4, grid_left + btn_w + gap, bot_y, {
+    local more_action = {
+      type = "open_member_more",
+      mf_cqi = force.mf_cqi,
+      char_cqi = char_cqi,
+      force_name = force.leader_name,
+      button_id = more_bid,
+    }
+    if not is_unassigned and legion ~= nil then
+      more_action.legion_id = legion.id
+    end
+    place_card_button(4, col_ops_x, act_y0 + (act_h + act_gap) * 2, {
+      w = act_w,
+      h = act_h,
       text = "",
       tip = T("tip_member_more"),
-      icon = ICON_DROPDOWN,
-      icon_w = 18,
-      icon_h = 18,
-      action = {
-        type = "open_member_more",
-        legion_id = legion.id,
-        mf_cqi = force.mf_cqi,
-        char_cqi = tonumber(force.char_cqi) or 0,
-        button_id = more_bid,
-      },
+      icon = ICON.MORE,
+      icon_w = 16,
+      icon_h = 16,
+      action = more_action,
     })
-    if more_bid ~= nil then
-      button_rects[more_bid] = { x = grid_left + btn_w + gap, y = bot_y, w = btn_w, h = btn_h }
-    end
   end
 
   for ii = 1, #page_items do
@@ -1786,29 +2496,66 @@ local function render_panel()
     local ok_item, err_item = xpcall(function()
     if it.kind == "section" then
       sec_i = sec_i + 1
-      local lbl = ensure_section(sec_i)
-      if valid(lbl) then
-        place(lbl, list_x, y + 2, list_w, 24)
-        set_text(lbl, it.text or "")
-        set_visible(lbl, true)
+      local sec = ensure_section(sec_i)
+      if type(sec) == "table" and valid(sec.label) then
+        local sec_text = tostring(it.text or "")
+        local lbl_w = math.max(60, estimate_text_px(sec_text, 14) + 12)
+        local is_collapsible = it.collapsible == true
+        if valid(sec.diamond) then
+          if is_collapsible then
+            place(sec.diamond, list_x, y + 8, 12, 12)
+            set_image(sec.diamond, it.expanded and ICON.CHEVRON_DOWN or ICON.CHEVRON_RIGHT)
+          else
+            place(sec.diamond, list_x, y + 10, 8, 8)
+            set_image(sec.diamond, ICON.DIAMOND)
+          end
+          set_visible(sec.diamond, true)
+        end
+        local lbl_x = is_collapsible and (list_x + 18) or (list_x + 14)
+        place(sec.label, lbl_x, y + 3, lbl_w, 22)
+        set_text(sec.label, sec_text)
+        set_visible(sec.label, true)
+        -- 隐藏分组计数胶囊（军团数量与散列计数均不单独成框，保持简洁无遮挡）
+        set_visible(sec.count_pill, false)
+        if is_collapsible and valid(sec.toggle_btn) then
+          local tog_w = lbl_x + lbl_w - list_x + 8
+          place(sec.toggle_btn, list_x - 2, y + 2, tog_w, 24)
+          set_text(sec.toggle_btn, "")
+          set_tooltip(sec.toggle_btn, T("tip_expand_unassigned"))
+          set_btn_disabled(sec.toggle_btn, false)
+          set_visible(sec.toggle_btn, true)
+          if sec.toggle_id ~= nil and sec.toggle_id ~= "" then
+            panel_clicks[sec.toggle_id] = { type = "toggle_unassigned" }
+          end
+        else
+          set_visible(sec.toggle_btn, false)
+        end
+        local line_x = lbl_x + lbl_w + 10
+        local line_w = list_x + list_w - line_x
+        if valid(sec.line) and line_w > 12 then
+          place(sec.line, line_x, y + 13, line_w, 2)
+          set_visible(sec.line, true)
+        end
       end
     elseif it.kind == "divider" then
+      -- 分组之间使用留白间距，横线已融入下一分组标题右侧
       div_i = div_i + 1
-      local acc = ensure_divider(div_i)
-      if valid(acc) then
-        place(acc, list_x, y + 5, list_w, 2)
-        set_visible(acc, true)
-      end
     elseif it.kind == "legion" then
       leg_i = leg_i + 1
       local legion = it.legion
-      local slot = ensure_row_slot(widgets.legion_rows, "legion", TPL_ROW, 4, leg_i)
+      local slot = ensure_row_slot(widgets.legion_rows, "legion", TPL.ROW, 3, leg_i, {
+        [1] = TPL.ICON_BUTTON,
+        [2] = TPL.ICON_BUTTON,
+        [3] = TPL.ICON_BUTTON,
+      })
       if slot ~= nil and valid(slot.row) then
-        local arrow = it.expanded and "▼" or "▶"
         local specs = {
           {
-            w = 84,
-            text = T("btn_directive"),
+            w = 28,
+            text = "",
+            icon = ICON.COMMAND,
+            icon_w = 16,
+            icon_h = 16,
             tip = T("tip_directive_legion"),
             action = {
               type = "open_directive_legion",
@@ -1817,20 +2564,26 @@ local function render_panel()
             },
           },
           {
-            w = 56,
-            text = T("btn_rename"),
+            w = 28,
+            text = "",
+            icon = ICON.RENAME,
+            icon_w = 15,
+            icon_h = 15,
             tip = T("tip_rename"),
             action = { type = "open_rename", legion_id = legion.id, name = legion.name },
           },
           {
-            w = 56,
-            text = T("btn_delete"),
+            w = 28,
+            text = "",
+            icon = ICON.DELETE,
+            icon_w = 15,
+            icon_h = 15,
             tip = T("tip_delete"),
             action = { type = "delete_legion", legion_id = legion.id, name = legion.name },
           },
         }
-        local card_y = y + 2
-        local card_h = 54
+        local card_y = y + 3
+        local card_h = 48
         place(slot.row, list_x, card_y, list_w, card_h)
         set_text(slot.row, "")
         set_tooltip(slot.row, T("tip_expand"))
@@ -1839,59 +2592,82 @@ local function render_panel()
           panel_clicks[slot.row_id] = { type = "toggle_expand", legion_id = legion.id }
         end
 
-        place(slot.arrow, list_x + 10, card_y + 15, 20, 24)
-        set_text(slot.arrow, arrow)
+        -- 左段：折叠折角 + 暗框战旗 + 军团名 + 姿态小胶囊 + 指令胶囊
+        place(slot.arrow, list_x + 14, card_y + 17, 14, 14)
+        set_image(slot.arrow, it.expanded and ICON.CHEVRON_DOWN or ICON.CHEVRON_RIGHT)
         set_visible(slot.arrow, true)
 
-        place(slot.banner, list_x + 32, card_y + 10, 34, 34)
-        set_image(slot.banner, ICON_BANNER)
+        if valid(slot.banner_box) then
+          place(slot.banner_box, list_x + 36, card_y + 9, 30, 30)
+          set_image(slot.banner_box, ICON.BANNER_BOX)
+          set_visible(slot.banner_box, true)
+        end
+        place(slot.banner, list_x + 43, card_y + 16, 16, 16)
+        set_image(slot.banner, ICON.BANNER_LINE)
         set_visible(slot.banner, true)
 
-        local info_x = list_x + 76
+        local info_x = list_x + 78
         local legion_name = tostring(legion.name or "")
         local leader_stance = legion.leader_stance
         if (type(leader_stance) ~= "string" or leader_stance == "")
           and type(legion.leader) == "table" then
           leader_stance = legion.leader.stance
         end
-        local title_text = legion_name .. "[" .. stance_text(leader_stance) .. "]"
-        local name_w = math.max(36, estimate_text_px(title_text, 14) + 10)
-        place(slot.title, info_x, card_y + 6, name_w, 22)
-        set_text(slot.title, title_text)
+        local stance_str = stance_text(leader_stance)
+        local name_w = math.min(180, math.max(30, estimate_text_px(legion_name, 15) + 8))
+        place(slot.title, info_x, card_y + 13, name_w, 22)
+        set_text(slot.title, legion_name)
         set_visible(slot.title, true)
 
-        place(slot.status, info_x + 140, card_y + 7, 200, 20)
+        local stance_x = info_x + name_w + 6
+        local stance_w = math.max(38, estimate_text_px(stance_str, 11) + 14)
+        if valid(slot.stance_pill) then
+          place(slot.stance_pill, stance_x, card_y + 14, stance_w, 20)
+          set_text(slot.stance_pill, stance_str)
+          set_visible(slot.stance_pill, true)
+        end
+
+        -- 中段汇总基准 X（与多军团严格对齐，与右侧操作按钮留足缓冲）
+        local summary_x = list_x + 540
         local legion_directive = legion.directive
         local legion_mode = type(legion_directive) == "table" and legion_directive.mode or "none"
         local status_cmd = directive_text(legion_directive)
         if legion_mode == "none" and (tonumber(legion.force_count) or 0) >= 2 then
           status_cmd = T("dir_follow")
         end
+        local status_x = stance_x + stance_w + 8
+        local status_max_w = math.max(64, summary_x - 14 - status_x)
+        local status_w = math.min(status_max_w, math.max(58, estimate_text_px(status_cmd, 12) + 22))
+        place(slot.status, status_x, card_y + 13, status_w, 22)
         set_text(slot.status, status_cmd)
         set_visible(slot.status, true)
 
-        place(slot.ic_army, info_x, card_y + 31, 16, 16)
-        set_image(slot.ic_army, ICON_ARMY)
+        -- 中段：横向排开 军队数 / 总兵队 / 总维护费
+        place(slot.ic_army, summary_x, card_y + 20, 8, 8)
+        set_image(slot.ic_army, ICON.DOT_RED)
         set_visible(slot.ic_army, true)
-        place(slot.lbl_army, info_x + 20, card_y + 30, 92, 20)
+        place(slot.lbl_army, summary_x + 14, card_y + 14, 78, 20)
         set_text(slot.lbl_army, T("lbl_forces", fmt_int(legion.force_count)))
         set_visible(slot.lbl_army, true)
 
-        place(slot.ic_units, info_x + 120, card_y + 31, 16, 16)
-        set_image(slot.ic_units, ICON_FORCES)
+        local sum_units_x = summary_x + 98
+        place(slot.ic_units, sum_units_x, card_y + 17, 14, 14)
+        set_image(slot.ic_units, ICON.SHIELD)
         set_visible(slot.ic_units, true)
-        place(slot.lbl_units, info_x + 140, card_y + 30, 92, 20)
+        place(slot.lbl_units, sum_units_x + 18, card_y + 14, 64, 20)
         set_text(slot.lbl_units, T("lbl_units", fmt_int(legion.total_unit_count)))
         set_visible(slot.lbl_units, true)
 
-        place(slot.ic_upkeep, info_x + 240, card_y + 31, 16, 16)
-        set_image(slot.ic_upkeep, ICON_INCOME)
+        local sum_upk_x = sum_units_x + 88
+        place(slot.ic_upkeep, sum_upk_x, card_y + 17, 14, 14)
+        set_image(slot.ic_upkeep, ICON.INCOME)
         set_visible(slot.ic_upkeep, true)
-        place(slot.lbl_upkeep, info_x + 260, card_y + 30, 100, 20)
-        set_text(slot.lbl_upkeep, tostring(fmt_int(legion.total_upkeep)))
+        place(slot.lbl_upkeep, sum_upk_x + 18, card_y + 14, 72, 20)
+        set_text(slot.lbl_upkeep, fmt_thousands(legion.total_upkeep))
         set_visible(slot.lbl_upkeep, true)
 
-        layout_buttons(slot, specs, content_right, card_y + 13, 28, panel_clicks)
+        -- 右段：3 个 28×28 幽灵图标按钮
+        layout_buttons(slot, specs, content_right, card_y + 10, 28, panel_clicks)
       else
         log("legion slot invalid! idx=" .. tostring(leg_i) .. " row_valid=" .. tostring(slot ~= nil and valid(slot.row)))
       end
@@ -1900,36 +2676,23 @@ local function render_panel()
       local legion = it.legion
       local force = it.force
       local is_leader = it.is_leader == true
-      local slot = ensure_row_slot(widgets.member_rows, "member", TPL_SUBROW, 4, mem_i)
+      local slot = ensure_row_slot(widgets.member_rows, "member", TPL.SUBROW, 5, mem_i, CARD_ROW_BUTTON_TEMPLATES)
       if slot ~= nil and valid(slot.row) then
-        render_member_card(slot, force, list_x + 22, y + 2, list_w - 22, 112, is_leader, legion)
+        render_member_card(slot, force, list_x + 16, y + 3, list_w - 16, CARD_H_MEMBER, {
+          is_leader = is_leader,
+          is_last_member = it.is_last_member == true,
+          legion = legion,
+        })
       end
     elseif it.kind == "unassigned" then
       una_i = una_i + 1
       local force = it.force
-      local slot = ensure_row_slot(widgets.unassigned_rows, "unassigned", TPL_ROW, 4, una_i)
+      local slot = ensure_row_slot(widgets.unassigned_rows, "unassigned", TPL.SUBROW, 5, una_i, CARD_ROW_BUTTON_TEMPLATES)
       if slot ~= nil and valid(slot.row) then
-        local specs = {
-          {
-            w = 108,
-            text = T("btn_join"),
-            tip = T("tip_join"),
-            action = {
-              type = "open_join",
-              mf_cqi = force.mf_cqi,
-              force_name = force.leader_name,
-              button_id = slot.button_ids[1],
-            },
-          },
-          {
-            w = 32,
-            text = "",
-            icon = ICON_LOCATE,
-            tip = T("tip_locate"),
-            action = { type = "locate", force = force },
-          },
-        }
-        render_force_card(slot, force, list_x, y + 2, list_w, 78, false, specs, true)
+        render_member_card(slot, force, list_x, y + 3, list_w, CARD_H_MEMBER, {
+          is_unassigned = true,
+          force_name = force.leader_name,
+        })
       else
         log("unassigned slot invalid! idx=" .. tostring(una_i) .. " row_valid=" .. tostring(slot ~= nil and valid(slot.row)))
       end
@@ -1946,29 +2709,43 @@ local function render_panel()
     y = y + it.height
   end
 
-  -- 底栏：分页 + 状态提示
-  local bottom_y = panel_y + panel_h - 42
-  local prev_x = panel_x + 14
-  place(widgets.prev_btn, prev_x, bottom_y + 4, 32, 28)
+  -- 3. 底部栏（42px 暗底 + 顶部细金线）：左分页 + 右绿点状态提示
+  local footer_h = 42
+  local footer_y = panel_y + panel_h - footer_h - 1
+  if valid(widgets.footer_bg) then
+    place(widgets.footer_bg, panel_x + 1, footer_y, panel_w - 2, footer_h)
+    set_visible(widgets.footer_bg, true)
+  end
+
+  local prev_x = panel_x + 20
+  local btn_y = footer_y + 8
+  place(widgets.prev_btn, prev_x, btn_y, 26, 26)
   set_text(widgets.prev_btn, T("prev_btn"))
   set_tooltip(widgets.prev_btn, T("tip_prev"))
   set_btn_disabled(widgets.prev_btn, current_page <= 1)
   set_visible(widgets.prev_btn, true)
 
-  place(widgets.page_label, prev_x + 38, bottom_y + 4, 84, 28)
+  place(widgets.page_label, prev_x + 32, btn_y + 2, 64, 22)
   set_text(widgets.page_label, string.format(T("page_fmt"), current_page, total_page_count))
   set_visible(widgets.page_label, true)
 
-  local next_x = prev_x + 38 + 84 + 6
-  place(widgets.next_btn, next_x, bottom_y + 4, 32, 28)
+  local next_x = prev_x + 32 + 64 + 6
+  place(widgets.next_btn, next_x, btn_y, 26, 26)
   set_text(widgets.next_btn, T("next_btn"))
   set_tooltip(widgets.next_btn, T("tip_next"))
   set_btn_disabled(widgets.next_btn, current_page >= total_page_count)
   set_visible(widgets.next_btn, true)
 
-  local status_x = next_x + 32 + 12
-  local status_w = panel_x + panel_w - 14 - status_x
-  place(widgets.status_label, status_x, bottom_y + 4, status_w, 28)
+  local dot_x = next_x + 26 + 18
+  local has_status = type(status_text) == "string" and status_text ~= ""
+  if valid(widgets.status_dot) then
+    place(widgets.status_dot, dot_x, footer_y + 17, 8, 8)
+    set_image(widgets.status_dot, ICON.DOT_GREEN)
+    set_visible(widgets.status_dot, has_status)
+  end
+  local status_x = dot_x + 14
+  local status_w = panel_x + panel_w - 20 - status_x
+  place(widgets.status_label, status_x, footer_y + 11, status_w, 20)
   set_text(widgets.status_label, status_text or "")
   set_visible(widgets.status_label, true)
 end
@@ -2087,9 +2864,45 @@ render_menu = function()
       local item = ensure_menu_item(slot)
       if item ~= nil and valid(item.comp) then
         local iy = my + header_h + (slot - 1) * (item_h + item_gap)
-        local has_del = type(it.on_delete) == "function"
-        local del_w = 46
-        local main_w = has_del and (menu_w - 16 - del_w - 4) or (menu_w - 16)
+        -- 右侧按钮支持多枚：item.right_buttons = {{id, text, tip, on_click, width, disabled}, ...}；
+        -- 旧 item.on_delete 仍兼容，映射为 id="del" 的删除按钮（保持 legion_mg_menu_del_<n>）。
+        local right_list = {}
+        if type(it.right_buttons) == "table" and #it.right_buttons > 0 then
+          for k = 1, #it.right_buttons do
+            local rb = it.right_buttons[k]
+            if type(rb) == "table" then
+              local rkey = (type(rb.id) == "string" and rb.id ~= "") and rb.id or ("rb" .. tostring(k))
+              right_list[#right_list + 1] = {
+                key = rkey,
+                text = rb.text or "",
+                tip = rb.tip or rb.text or "",
+                on_click = rb.on_click,
+                disabled = rb.disabled == true,
+                width = tonumber(rb.width) or 46,
+              }
+            end
+          end
+        elseif type(it.on_delete) == "function" then
+          right_list[1] = {
+            key = "del",
+            text = T("btn_delete"),
+            tip = it.delete_tip or T("tip_template_delete"),
+            on_click = it.on_delete,
+            disabled = false,
+            width = 46,
+          }
+        end
+        local right_w = 0
+        for k = 1, #right_list do
+          right_w = right_w + right_list[k].width
+          if k > 1 then
+            right_w = right_w + 4
+          end
+        end
+        local main_w = menu_w - 16
+        if #right_list > 0 then
+          main_w = menu_w - 16 - right_w - 4
+        end
         place(item.comp, mx + 8, iy, main_w, item_h)
         set_text(item.comp, it.text or "")
         set_tooltip(item.comp, it.tip or it.text or "")
@@ -2099,20 +2912,30 @@ render_menu = function()
         if not disabled and type(it.on_click) == "function" then
           menu_clicks[item.id] = { enabled = true, on_click = it.on_click }
         end
-        if has_del then
-          local del_comp, del_id = ensure_menu_delete(slot)
-          if del_comp ~= nil and valid(del_comp) then
-            place(del_comp, mx + 8 + main_w + 4, iy, del_w, item_h)
-            set_text(del_comp, T("btn_delete"))
-            set_tooltip(del_comp, it.delete_tip or T("tip_template_delete"))
-            set_btn_disabled(del_comp, false)
-            set_visible(del_comp, true)
-            if del_id ~= nil then
-              menu_clicks[del_id] = { enabled = true, on_click = it.on_delete }
+        local used_right = {}
+        local rb_x = mx + 8 + main_w + 4
+        for k = 1, #right_list do
+          local rb = right_list[k]
+          used_right[rb.key] = true
+          local rcomp, rid = ensure_menu_right(slot, rb.key)
+          if rcomp ~= nil and valid(rcomp) then
+            place(rcomp, rb_x, iy, rb.width, item_h)
+            set_text(rcomp, rb.text)
+            set_tooltip(rcomp, rb.tip)
+            set_btn_disabled(rcomp, rb.disabled == true)
+            set_visible(rcomp, true)
+            if not rb.disabled and rid ~= nil and type(rb.on_click) == "function" then
+              menu_clicks[rid] = { enabled = true, on_click = rb.on_click }
             end
           end
-        elseif item.del_comp ~= nil then
-          set_visible(item.del_comp, false)
+          rb_x = rb_x + rb.width + 4
+        end
+        if type(item.right) == "table" then
+          for rkey, entry in pairs(item.right) do
+            if not used_right[rkey] and entry.comp ~= nil then
+              set_visible(entry.comp, false)
+            end
+          end
         end
       end
     end
@@ -2122,8 +2945,12 @@ render_menu = function()
       local item = menu_widgets.items[i]
       if item ~= nil then
         set_visible(item.comp, false)
-        if item.del_comp ~= nil then
-          set_visible(item.del_comp, false)
+        if type(item.right) == "table" then
+          for _, entry in pairs(item.right) do
+            if entry.comp ~= nil then
+              set_visible(entry.comp, false)
+            end
+          end
         end
       end
     end
@@ -2165,7 +2992,8 @@ render_dialog = function()
     return
   end
   local rx, ry, rw, rh = get_root_geometry()
-  local dw, dh = 420, 148
+  local hide_input = dialog_state.hide_input == true
+  local dw, dh = 420, (hide_input and 118 or 148)
   local dx = rx + math.floor((rw - dw) / 2)
   local dy = ry + math.floor((rh - dh) / 2) - 30
   if dx < rx + 12 then
@@ -2181,23 +3009,40 @@ render_dialog = function()
   set_text(dialog_widgets.title, dialog_state.title or "")
   set_visible(dialog_widgets.title, true)
 
-  place(dialog_widgets.input, dx + 16, dy + 44, dw - 32, 32)
-  if dialog_state.needs_init then
-    set_input_text(dialog_widgets.input, dialog_state.initial_text or "")
-    dialog_state.needs_init = false
+  if hide_input then
+    -- 二次确认弹窗：隐藏输入框，显示确认说明文本
+    set_visible(dialog_widgets.input, false)
+    if valid(dialog_widgets.msg) then
+      place(dialog_widgets.msg, dx + 16, dy + 44, dw - 32, 34)
+      set_text(dialog_widgets.msg, dialog_state.message or "")
+      set_visible(dialog_widgets.msg, true)
+    end
+  else
+    if valid(dialog_widgets.msg) then
+      set_visible(dialog_widgets.msg, false)
+    end
+    place(dialog_widgets.input, dx + 16, dy + 44, dw - 32, 32)
+    if dialog_state.needs_init then
+      set_input_text(dialog_widgets.input, dialog_state.initial_text or "")
+      dialog_state.needs_init = false
+    end
+    pcall(function()
+      dialog_widgets.input:SetInteractive(true)
+    end)
+    set_visible(dialog_widgets.input, true)
   end
-  pcall(function()
-    dialog_widgets.input:SetInteractive(true)
-  end)
-  set_visible(dialog_widgets.input, true)
 
   local bw, bh = 96, 30
   local by = dy + dh - 12 - bh
   local cancel_x = dx + dw - 16 - bw
   local ok_x = cancel_x - 8 - bw
+  local ok_text = T("input_ok")
+  if type(dialog_state.ok_text) == "string" and dialog_state.ok_text ~= "" then
+    ok_text = dialog_state.ok_text
+  end
   place(dialog_widgets.ok, ok_x, by, bw, bh)
-  set_text(dialog_widgets.ok, T("input_ok"))
-  set_tooltip(dialog_widgets.ok, T("input_ok"))
+  set_text(dialog_widgets.ok, ok_text)
+  set_tooltip(dialog_widgets.ok, ok_text)
   set_btn_disabled(dialog_widgets.ok, false)
   set_visible(dialog_widgets.ok, true)
   place(dialog_widgets.cancel, cancel_x, by, bw, bh)
@@ -2427,7 +3272,7 @@ end
 
 -- ---------------- 军队模板辅助 ----------------
 
-local function get_member_army(mf_cqi, char_cqi)
+local function get_force_army(mf_cqi, char_cqi)
   if templates_ref == nil or type(templates_ref.get_army_info) ~= "function" then
     return nil
   end
@@ -2457,7 +3302,7 @@ end
 
 local function open_save_template_dialog(mf_cqi, char_cqi)
   close_menu()
-  local army = get_member_army(mf_cqi, char_cqi)
+  local army = get_force_army(mf_cqi, char_cqi)
   if army == nil then
     status_text = T("menu_invalid_army")
     request_ui_refresh()
@@ -2470,6 +3315,59 @@ local function open_save_template_dialog(mf_cqi, char_cqi)
     title = T("dialog_save_template_title"),
     initial_text = default_template_name(army, is_zh),
     needs_init = true,
+  }
+  request_ui_refresh()
+end
+
+-- 在最新快照中查找军队（成员或散列），用于裁撤确认弹窗展示名称与兵牌数
+local function find_force_in_snapshot(mf_cqi)
+  local mf = tonumber(mf_cqi)
+  if mf == nil or type(snapshot) ~= "table" then
+    return nil
+  end
+  local legions = type(snapshot.legions) == "table" and snapshot.legions or {}
+  for i = 1, #legions do
+    local members = type(legions[i]) == "table" and legions[i].members or nil
+    if type(members) == "table" then
+      for j = 1, #members do
+        local m = members[j]
+        if type(m) == "table" and tonumber(m.mf_cqi) == mf then
+          return m
+        end
+      end
+    end
+  end
+  local unassigned = type(snapshot.unassigned) == "table" and snapshot.unassigned or {}
+  for i = 1, #unassigned do
+    local f = unassigned[i]
+    if type(f) == "table" and tonumber(f.mf_cqi) == mf then
+      return f
+    end
+  end
+  return nil
+end
+
+local function open_disband_confirm(mf_cqi, char_cqi, fallback_name)
+  close_menu()
+  local mf = tonumber(mf_cqi) or 0
+  local force = find_force_in_snapshot(mf)
+  local force_name = force ~= nil and tostring(force.leader_name or "") or ""
+  if force_name == "" then
+    force_name = tostring(fallback_name or "")
+  end
+  if force_name == "" then
+    force_name = "-"
+  end
+  local unit_count = force ~= nil and fmt_int(force.unit_count) or 0
+  dialog_state = {
+    mode = "confirm_disband",
+    mf_cqi = mf,
+    char_cqi = tonumber(char_cqi) or 0,
+    force_name = force_name,
+    title = T("dialog_disband_title"),
+    hide_input = true,
+    message = T("dialog_disband_message", force_name, unit_count),
+    ok_text = T("dialog_disband_ok"),
   }
   request_ui_refresh()
 end
@@ -2493,14 +3391,14 @@ local function confirm_dialog()
   if dialog_state == nil then
     return
   end
+  local mode = dialog_state.mode
   local text = ""
-  if dialog_widgets ~= nil and valid(dialog_widgets.input) then
+  if dialog_state.hide_input ~= true and dialog_widgets ~= nil and valid(dialog_widgets.input) then
     text = get_input_text(dialog_widgets.input)
   end
   if type(text) ~= "string" then
     text = ""
   end
-  local mode = dialog_state.mode
   if mode == "create" then
     local id = nil
     if state_ref ~= nil and type(state_ref.create_legion) == "function" then
@@ -2538,7 +3436,7 @@ local function confirm_dialog()
       status_text = T("status_template_name_empty")
       return
     end
-    local army = get_member_army(dialog_state.mf_cqi, dialog_state.char_cqi)
+    local army = get_force_army(dialog_state.mf_cqi, dialog_state.char_cqi)
     if army == nil then
       status_text = T("menu_invalid_army")
       dialog_state = nil
@@ -2567,6 +3465,61 @@ local function confirm_dialog()
       status_text = T("status_template_saved", tostring(saved.name or text), tonumber(saved.total) or 0)
     else
       status_text = T("status_template_save_failed")
+    end
+    dialog_state = nil
+  elseif mode == "confirm_disband" then
+    local mf = tonumber(dialog_state.mf_cqi) or 0
+    local char_cqi = tonumber(dialog_state.char_cqi) or 0
+    local force_name = tostring(dialog_state.force_name or "")
+    local call_ok = false
+    local result = false
+    local info = nil
+    if state_ref ~= nil and type(state_ref.disband_force) == "function" then
+      local ok_d, res_d, info_d = pcall(state_ref.disband_force, mf, char_cqi)
+      if ok_d then
+        result = res_d == true
+        info = info_d
+      else
+        log("disband_force error: " .. tostring(res_d))
+      end
+      call_ok = ok_d
+    end
+    if call_ok and result then
+      local info_tbl = type(info) == "table" and info or {}
+      if info_tbl.legion_id ~= nil then
+        cancel_legion_orders(info_tbl.legion_id)
+      end
+      if templates_ref ~= nil and type(templates_ref.cancel) == "function" then
+        pcall(templates_ref.cancel)
+      end
+      if state_ref ~= nil and type(state_ref.reconcile) == "function" then
+        local ok_r, _, snap = pcall(state_ref.reconcile)
+        if ok_r and type(snap) == "table" then
+          snapshot = snap
+        end
+      end
+      local legion_name = nil
+      if info_tbl.legion_id ~= nil and state_ref ~= nil and type(state_ref.get_legion) == "function" then
+        local ok_l, legion = pcall(state_ref.get_legion, info_tbl.legion_id)
+        if ok_l and type(legion) == "table" and type(legion.name) == "string" and legion.name ~= "" then
+          legion_name = legion.name
+        end
+      end
+      if legion_name ~= nil then
+        status_text = T("status_disbanded_legion", force_name, legion_name)
+      else
+        status_text = T("status_disbanded", force_name)
+      end
+    else
+      local err_key = info
+      local msg = nil
+      if type(err_key) == "string" and err_key ~= "" then
+        msg = order_message(err_key)
+      end
+      if msg == nil or msg == "" then
+        msg = T("err_disband_failed")
+      end
+      status_text = msg
     end
     dialog_state = nil
   end
@@ -3079,13 +4032,67 @@ local function open_vanilla_recruit_for(char_cqi, native_button_id)
   schedule_try(try_click, 0.1)
 end
 
--- 成员卡片「更多操作」下拉列：后续扩展按钮直接往 items 追加即可
+-- 通用：按指定模板为成员执行一次模板补员（关闭面板并调用 templates.apply_template）
+local function apply_template_for_member(mf_cqi, char_cqi, tpl)
+  local target_army = get_force_army(mf_cqi, char_cqi)
+  if target_army == nil then
+    status_text = T("menu_invalid_army")
+    return
+  end
+  close_panel()
+  if templates_ref ~= nil and type(templates_ref.apply_template) == "function" then
+    local ok_apply, err_apply = pcall(templates_ref.apply_template, {
+      army = target_army,
+      tpl = tpl,
+      char_cqi = tonumber(char_cqi) or 0,
+      is_zh = is_zh,
+      on_status = function(msg)
+        status_text = tostring(msg or "")
+        if panel_open then
+          request_ui_refresh()
+        end
+      end,
+    })
+    if not ok_apply then
+      log("apply_template failed: " .. tostring(err_apply))
+      status_text = "Error: " .. tostring(err_apply)
+    end
+  end
+end
+
+-- 读取当前军队已绑定且仍存在的模板
+local function get_bound_template(mf_cqi)
+  if state_ref == nil or type(state_ref.get_template_binding) ~= "function" then
+    return nil
+  end
+  if type(state_ref.get_template) ~= "function" then
+    return nil
+  end
+  local ok_b, binding = pcall(state_ref.get_template_binding, mf_cqi)
+  if not ok_b or type(binding) ~= "table" or binding.template_id == nil then
+    return nil
+  end
+  local ok_t, tpl = pcall(state_ref.get_template, binding.template_id)
+  if ok_t and type(tpl) == "table" then
+    return tpl
+  end
+  return nil
+end
+
+-- 模板列表菜单：每行主按钮应用模板，右侧「绑定/解绑」+「删除」（删除按钮 id 保持 legion_mg_menu_del_<n>）
 local function build_template_recruit_menu(button_id, mf_cqi, char_cqi)
   local items = {}
-  local army = get_member_army(mf_cqi, char_cqi)
+  local army = get_force_army(mf_cqi, char_cqi)
   if army == nil then
     items[1] = { text = T("menu_invalid_army"), disabled = true }
   else
+    local bound_tid = nil
+    if state_ref ~= nil and type(state_ref.get_template_binding) == "function" then
+      local ok_b, binding = pcall(state_ref.get_template_binding, mf_cqi)
+      if ok_b and type(binding) == "table" then
+        bound_tid = binding.template_id
+      end
+    end
     local list = {}
     if state_ref ~= nil and type(state_ref.list_templates) == "function" then
       local ok, res = pcall(state_ref.list_templates, army.culture)
@@ -3105,71 +4112,76 @@ local function build_template_recruit_menu(button_id, mf_cqi, char_cqi)
             tip = res_tip
           end
         end
+        local is_bound = bound_tid ~= nil and tpl.id == bound_tid
+        local row_text = string.format(T("menu_template_item_fmt"), tostring(tpl.name or ""), tonumber(tpl.total) or 0)
+        if is_bound then
+          row_text = row_text .. T("menu_template_bound_tag")
+        end
         items[#items + 1] = {
-          text = string.format(T("menu_template_item_fmt"), tostring(tpl.name or ""), tonumber(tpl.total) or 0),
+          text = row_text,
           tip = tip ~= "" and tip or nil,
-          delete_tip = T("tip_template_delete"),
-          on_delete = function()
-            local removed = false
-            if state_ref ~= nil and type(state_ref.remove_template) == "function" then
-              local ok, res = pcall(state_ref.remove_template, tpl.id)
-              removed = ok and res == true
-            end
-            if removed then
-              build_template_recruit_menu(button_id, mf_cqi, char_cqi)
-            end
-          end,
-          on_click = function()
-            local target_army = get_member_army(mf_cqi, char_cqi)
-            if target_army == nil then
-              status_text = T("menu_invalid_army")
-              return
-            end
-            close_panel()
-            if templates_ref ~= nil and type(templates_ref.apply_template) == "function" then
-              local ok_apply, err_apply = pcall(templates_ref.apply_template, {
-                army = target_army,
-                tpl = tpl,
-                char_cqi = tonumber(char_cqi) or 0,
-                is_zh = is_zh,
-                on_status = function(msg)
-                  status_text = tostring(msg or "")
-                  if panel_open then
-                    request_ui_refresh()
+          right_buttons = {
+            {
+              id = "bind",
+              width = 52,
+              text = is_bound and T("menu_template_unbind") or T("menu_template_bind"),
+              tip = is_bound and T("tip_template_unbind") or T("tip_template_bind"),
+              on_click = function()
+                local ok_state = false
+                if is_bound then
+                  if state_ref ~= nil and type(state_ref.unbind_template) == "function" then
+                    local ok_u, res_u = pcall(state_ref.unbind_template, mf_cqi)
+                    if ok_u and res_u == true then
+                      ok_state = true
+                      status_text = T("status_template_unbound")
+                    end
                   end
-                end,
-              })
-              if not ok_apply then
-                log("apply_template failed: " .. tostring(err_apply))
-                status_text = "Error: " .. tostring(err_apply)
-              end
-            end
+                else
+                  if state_ref ~= nil and type(state_ref.bind_template) == "function" then
+                    local ok_bind, res_bind = pcall(state_ref.bind_template, mf_cqi, tpl.id)
+                    if ok_bind and res_bind ~= nil then
+                      ok_state = true
+                      status_text = T("status_template_bound", tostring(tpl.name or ""))
+                    end
+                  end
+                end
+                if ok_state then
+                  build_template_recruit_menu(button_id, mf_cqi, char_cqi)
+                end
+              end,
+            },
+            {
+              id = "del",
+              width = 46,
+              text = T("btn_delete"),
+              tip = T("tip_template_delete"),
+              on_click = function()
+                local removed = false
+                if state_ref ~= nil and type(state_ref.remove_template) == "function" then
+                  local ok, res = pcall(state_ref.remove_template, tpl.id)
+                  removed = ok and res == true
+                end
+                if removed then
+                  build_template_recruit_menu(button_id, mf_cqi, char_cqi)
+                end
+              end,
+            },
+          },
+          on_click = function()
+            apply_template_for_member(mf_cqi, char_cqi, tpl)
           end,
         }
       end
     end
   end
-  open_menu(button_id, button_id, T("menu_template_pick_title"), items, 300, { up = true, align_right = true })
+  open_menu(button_id, button_id, T("menu_template_pick_title"), items, 380, { up = true, align_right = true })
 end
 
-local function build_member_more_menu(button_id, char_cqi, mf_cqi)
+-- 军队（军团成员与散列军队共用）「更多操作」：模板相关 3 项（保存模板 / 模板招募 / 模板补员）
+local function build_member_more_menu(button_id, char_cqi, mf_cqi, force_name)
   local target_cqi = tonumber(char_cqi) or 0
   local target_mf = tonumber(mf_cqi) or 0
   local items = {
-    {
-      text = T("menu_recruit_units"),
-      tip = T("tip_recruit_units"),
-      on_click = function()
-        open_vanilla_recruit_for(target_cqi, "button_recruitment")
-      end,
-    },
-    {
-      text = T("menu_recruit_elite"),
-      tip = T("tip_recruit_elite"),
-      on_click = function()
-        open_vanilla_recruit_for(target_cqi, "button_renown")
-      end,
-    },
     {
       text = T("menu_save_template"),
       tip = T("tip_save_template"),
@@ -3184,8 +4196,89 @@ local function build_member_more_menu(button_id, char_cqi, mf_cqi)
         build_template_recruit_menu(button_id, target_mf, target_cqi)
       end,
     },
+    {
+      text = T("menu_template_replenish"),
+      tip = T("tip_template_replenish"),
+      on_click = function()
+        local tpl = get_bound_template(target_mf)
+        if tpl == nil then
+          -- 未绑定或绑定模板已失效：提示并打开模板列表引导绑定
+          status_text = T("status_template_not_bound")
+          build_template_recruit_menu(button_id, target_mf, target_cqi)
+          return
+        end
+        apply_template_for_member(target_mf, target_cqi, tpl)
+      end,
+    },
   }
   open_menu(button_id, button_id, T("menu_member_more_title"), items, 150, { up = true, align_right = true })
+end
+
+-- 军队「军队管理」下拉：按状态显示 加入军团 / 设帅 / 移出 + 招募部队 / 精英招募 / 裁撤
+local function build_force_ops_menu(button_id, char_cqi, mf_cqi, force_name, legion_id, is_leader, is_unassigned)
+  local target_cqi = tonumber(char_cqi) or 0
+  local target_mf = tonumber(mf_cqi) or 0
+  local items = {}
+  if is_unassigned then
+    items[#items + 1] = {
+      text = T("menu_join_title"),
+      tip = T("tip_join"),
+      on_click = function()
+        build_join_menu(target_mf, force_name, button_id)
+      end,
+    }
+  elseif legion_id ~= nil then
+    if is_leader ~= true then
+      items[#items + 1] = {
+        text = T("btn_setleader"),
+        tip = T("tip_setleader"),
+        on_click = function()
+          cancel_legion_orders(legion_id)
+          if state_ref ~= nil and type(state_ref.set_leader) == "function" then
+            local ok, done = pcall(state_ref.set_leader, legion_id, target_mf)
+            if ok and done then
+              status_text = T("status_setleader")
+            end
+          end
+        end,
+      }
+    end
+    items[#items + 1] = {
+      text = T("btn_remove"),
+      tip = T("tip_remove"),
+      on_click = function()
+        cancel_legion_orders(legion_id)
+        if state_ref ~= nil and type(state_ref.remove_member) == "function" then
+          local ok, done = pcall(state_ref.remove_member, legion_id, target_mf)
+          if ok and done then
+            status_text = T("status_removed")
+          end
+        end
+      end,
+    }
+  end
+  items[#items + 1] = {
+    text = T("menu_recruit_units"),
+    tip = T("tip_recruit_units"),
+    on_click = function()
+      open_vanilla_recruit_for(target_cqi, "button_recruitment")
+    end,
+  }
+  items[#items + 1] = {
+    text = T("menu_recruit_elite"),
+    tip = T("tip_recruit_elite"),
+    on_click = function()
+      open_vanilla_recruit_for(target_cqi, "button_renown")
+    end,
+  }
+  items[#items + 1] = {
+    text = T("menu_disband"),
+    tip = T("tip_disband"),
+    on_click = function()
+      open_disband_confirm(target_mf, target_cqi, force_name)
+    end,
+  }
+  open_menu(button_id, button_id, T("menu_force_ops_title"), items, 150, { up = true, align_right = true })
 end
 
 local function handle_action(action)
@@ -3200,12 +4293,31 @@ local function handle_action(action)
     else
       expanded_legions[id] = true
     end
+  elseif t == "toggle_unassigned" then
+    unassigned_expanded = not unassigned_expanded
+  elseif t == "select_force" then
+    local char_cqi = tonumber(action.char_cqi) or 0
+    if char_cqi > 0 then
+      close_panel()
+      local common = env.common
+      if common ~= nil and type(common.call_context_command) == "function" then
+        pcall(function()
+          common.call_context_command("CcoCampaignCharacter", char_cqi, "Select(false)")
+        end)
+      end
+    end
   elseif t == "open_directive_legion" then
     build_directive_legion_menu(action.legion_id, action.button_id)
   elseif t == "open_join" then
     build_join_menu(action.mf_cqi, action.force_name, action.button_id)
   elseif t == "open_member_more" then
-    build_member_more_menu(action.button_id, action.char_cqi, action.mf_cqi)
+    build_member_more_menu(action.button_id, action.char_cqi, action.mf_cqi, action.force_name)
+  elseif t == "open_force_ops" then
+    build_force_ops_menu(action.button_id, action.char_cqi, action.mf_cqi, action.force_name,
+      action.legion_id, action.is_leader, action.is_unassigned)
+  elseif t == "open_force_more" then
+    -- 兼容旧 action：散列军队更多操作现与成员共用模板菜单
+    build_member_more_menu(action.button_id, action.char_cqi, action.mf_cqi, action.force_name)
   elseif t == "open_rename" then
     open_dialog("rename", action.legion_id, action.name)
   elseif t == "delete_legion" then
@@ -3245,6 +4357,8 @@ local function is_menu_trigger_action(action)
   return action.type == "open_directive_legion"
     or action.type == "open_join"
     or action.type == "open_member_more"
+    or action.type == "open_force_ops"
+    or action.type == "open_force_more"
 end
 
 local function handle_click(id)
@@ -3382,6 +4496,7 @@ local function reset_ui_components()
   current_page = 1
   total_page_count = 1
   panel_open = false
+  UNIT_CARD.cache = {}
 end
 
 local function bind_click_listener()
@@ -3521,6 +4636,7 @@ end
 
 function M.set_env(new_env)
   env = new_env or {}
+  UNIT_CARD.cache = {}
 end
 
 function M.init(state_module, orders_module, templates_module)

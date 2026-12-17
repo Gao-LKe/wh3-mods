@@ -34,7 +34,7 @@
 
 ## 2. 指令分类与执行
 1. **跟随主帅（单队持续态 `follow`）**：下发瞬间有 AP 立即向所属军团主帅移动，之后每回合玩家回合开始自动继续向主帅移动，直至改下其他指令或待命。
-2. **驻守行省（持久性指令 `garrison`）**：扫描该行省内所有已开战且可见（`is_visible_to_faction`）敌方野战军，挑离主帅最近者。发现敌军时先做**自动分估算**：
+2. **驻守行省（持久性指令 `garrison`）**：使用统一选敌器（`collect_province_targets`，kinds=`{"force","region"}`）在本省敌城与已开战可见敌军中按距主帅最近优先选择目标；最近为敌军且自动分大幅落后（`<` 敌军分 × `0.65`）时提示 `orders_garrison_avoid` 跳过迎击、继续常规驻守；最近为敌城则直接攻城；本省无目标时保持现有收拢/待命/回防省会逻辑。驻守指令永不清除、不跨省。
    - 每支普通兵种 = 阶位权重（1/2/3/4/5 阶 → `1.0/1.5/2.2/3.2/4.5`）×（1 + `0.06` × 兵种经验等级 `experience_level()`）；
    - 领主 = `2.0 + 0.15` × 领主等级 `rank()`；每名嵌入英雄 = `1.0 + 0.10` × 英雄等级；军团分 = 团内各军分之和；
    - 兵种阶位读 `CcoMainUnitRecord` 的 `Tier`（`common.get_context_value` 优先、`cco` 回退，按 `unit_key` 缓存），角色单位（`unit_class == "com"` 或 category 为 `character/hero`）不计入普通兵种。
@@ -48,8 +48,17 @@
    - 攻击步骤若仍被 400ms 探针判 `blocked`，回退到 `approach` 先让主帅靠近。
    - 攻击指令被引擎接受后任务收队结束，单次指令自动清除（`orders_attack_done`）；若仅移动/铺桩尚未成功攻击，指令保留并在下回合继续。
 4. **攻占行省（持久性指令 `conquer`）**：
-   - 每回合自动锁定目标行省内**离主帅最近**的已开战敌城，复用同一套「不可达先靠近 / 可达扇形铺开合击」作战任务（最终执行 `attack_region`）；
-   - 下回合自动续攻同省剩余最近敌城，**直到该行省内再无已开战敌城 → 自动清除指令转为原地待命**。
+   - 每回合对当前目标省（`directive.province_key`）用统一选敌器在本省敌城与可见敌军中按距主帅最近者（预检通过、跳过驻城军），复用同一套「不可达先靠近 / 可达扇形铺开合击」作战任务；
+   - 当前省既无交战敌城也无可见敌军时：若仍有不可见已开战敌军 → `orders_conquer_hold` 原地待命、不转省不清指令；否则视为已清省，从相邻省集合（`adj[current] ∪ adj[chain_provinces 各已完成锚点]`，排除已访问/已在链）按最近可见目标距离选下一敌省，更新 `province_key` + `chain_provinces` 并提示 `orders_conquer_next` 连续链式推进（单次规划上限 8 步，支持星型分叉）；
+   - 无可转攻相邻敌省时清除指令并提示 `orders_conquer_done`；`on_post_battle` 同样复用 `plan_conquer_task`（战后可立即转省/收尾）。
+
+## 4. 统一选敌与跨省攻占（2026-12-17）
+- 统一选择器：`collect_enemy_region_candidates` / `collect_enemy_force_candidates` / `collect_province_targets(province_key, ax, ay, kinds, opts)`：
+  - 距离只用 logical 坐标（`logical_position_x/y`，region 用 settlement logical 坐标）；缺失坐标按 `BIG_DISTANCE` 排最后；
+  - 确定性排序：`dist_sq` 升序 → 同距 force 先于 region → `sort_id` 字典序；
+  - force 候选过滤 `has_general`/非 armed_citizenry/同省、默认可见 `is_visible_to_faction`、跳过 `in_settlement()==true`；target 携带 `char_cqi`；构造后 `inspect_target` 预检失败跳过；
+  - 敌城候选不依赖 region 可见性（原版接口未核实），过滤 abandoned/玩家所有/非交战派系。
+- 空锚点修复：`get_player_provinces` / `get_nearby_enemy_forces` / `get_nearby_enemy_provinces` 在指定锚点但无法解析时返回空表（不再退化为全图列表）。
 
 ## 3. 目标范围约束（1 跳行省邻接 BFS）
 - `NEARBY_PROVINCE_HOPS = 1`：以军团主帅或单队当前所在行省为 0 跳（在海上则取最近地区所属行省），按 `region:adjacent_region_list()` 往外扩 1 个相邻行省。

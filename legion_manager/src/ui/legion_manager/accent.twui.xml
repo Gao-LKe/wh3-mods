@@ -1,28 +1,28 @@
 <?xml version="1.0"?>
 <layout version="142" comment="" precache_condition="">
 	<hierarchy>
-		<root this="38344F7C-85C6-405E-8A62774361929D8A">
-			<legion_mg_accent this="DBCF8ED8-74E6-4239-A61D87B07F1A133D"/>
+		<root this="EFD11544-C61A-4C46-8CC54BD181C1E866">
+			<legion_mg_accent this="20448B08-1223-46CB-9ED13A92903219DA"/>
 		</root>
 	</hierarchy>
 	<components>
-		<legion_mg_accent this="DBCF8ED8-74E6-4239-A61D87B07F1A133D" id="legion_mg_accent" priority="120" tooltipslocalised="true"
-			uniqueguid="DBCF8ED8-74E6-4239-A61D87B07F1A133D" currentstate="E5BBA07B-9B44-4194-B8CFA1FCD09BE98F" defaultstate="E5BBA07B-9B44-4194-B8CFA1FCD09BE98F">
+		<legion_mg_accent this="20448B08-1223-46CB-9ED13A92903219DA" id="legion_mg_accent" priority="120" tooltipslocalised="true"
+			uniqueguid="20448B08-1223-46CB-9ED13A92903219DA" currentstate="C572B938-8632-4A71-AEAF402D6863A468" defaultstate="C572B938-8632-4A71-AEAF402D6863A468">
 			<componentimages>
-				<component_image this="6CE63854-2E10-45C8-AE7F14C092FAEECA" uniqueguid="6CE63854-2E10-45C8-AE7F14C092FAEECA" imagepath="ui/skins/default/1x1_blank_white.png"/>
+				<component_image this="46DD7B56-EEA2-4AE0-B676D4A7E1F57687" uniqueguid="46DD7B56-EEA2-4AE0-B676D4A7E1F57687" imagepath="ui/skins/default/legion_manager_hdivider.png"/>
 			</componentimages>
 			<states>
-				<active this="E5BBA07B-9B44-4194-B8CFA1FCD09BE98F" name="active" uniqueguid="E5BBA07B-9B44-4194-B8CFA1FCD09BE98F" width="520" height="2" interactive="false">
+				<active this="C572B938-8632-4A71-AEAF402D6863A468" name="active" uniqueguid="C572B938-8632-4A71-AEAF402D6863A468" width="520" height="2" interactive="false">
 					<imagemetrics>
-						<image this="FC4D64C2-0C20-4EB5-B195A695DD504E79" uniqueguid="FC4D64C2-0C20-4EB5-B195A695DD504E79" componentimage="6CE63854-2E10-45C8-AE7F14C092FAEECA" width="520" height="2" colour="#9E7E43FF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+						<image this="38A6F93C-33D0-461C-8D852CDBB0634608" uniqueguid="38A6F93C-33D0-461C-8D852CDBB0634608" componentimage="46DD7B56-EEA2-4AE0-B676D4A7E1F57687" width="520" height="2" colour="#FFFFFFFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
 					</imagemetrics>
 				</active>
 			</states>
 		</legion_mg_accent>
-		<root this="38344F7C-85C6-405E-8A62774361929D8A" id="root" uniqueguid="38344F7C-85C6-405E-8A62774361929D8A" tooltipslocalised="true"
-			currentstate="896288A9-563A-47A2-9EC821879236F723" defaultstate="896288A9-563A-47A2-9EC821879236F723">
+		<root this="EFD11544-C61A-4C46-8CC54BD181C1E866" id="root" uniqueguid="EFD11544-C61A-4C46-8CC54BD181C1E866" tooltipslocalised="true"
+			currentstate="411EE1ED-C563-4A4E-8B5BF4CE93559F2C" defaultstate="411EE1ED-C563-4A4E-8B5BF4CE93559F2C">
 			<states>
-				<newstate this="896288A9-563A-47A2-9EC821879236F723" name="NewState" uniqueguid="896288A9-563A-47A2-9EC821879236F723"
+				<newstate this="411EE1ED-C563-4A4E-8B5BF4CE93559F2C" name="NewState" uniqueguid="411EE1ED-C563-4A4E-8B5BF4CE93559F2C"
 					width="1600" height="900" interactive="false"/>
 			</states>
 		</root>

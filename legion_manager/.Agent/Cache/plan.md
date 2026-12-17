@@ -1,18 +1,36 @@
-# 军团管理（Legion Manager）代码审查问题修复计划（2026-12-15 晚）
+# Implementation Plan: 军团管理 UI 暗金视觉改版（2026-12-17）
 
-## 1. 确认修复范围
-按审查结论执行「选项 2（Critical #1-#2 + Required #3-#6）+ #9（换帅清队列 & F 快捷键 HUD 守卫）+ #10（招募卡 `ctx_id -> unit_key` 静态缓存）」；暂不改动调试日志默认开关（#7）、军团行长名右推（#8）及死代码清理。
+## Overview
 
-## 2. 模块修改要点
-1. **指令引擎（`orders.lua` + `test_orders.lua`）**：
-   - **#4 `scripted_move_guard` 令牌化防竞态**：`scripted_move_guard[mf]` 存递增 `step.token`；`clear_scripted_guard(mf, token, 600)` 回调内仅在 `scripted_move_guard[mf] == token` 时清除，防止上一步 600ms 延迟回调误清下一步（150ms 后启动）的脚本移动守卫。
-   - **#5 常驻监听 O(1) 归属前置过滤**：`on_leader_finished_moving` 与 `on_leader_adopts_stance` 拿到 `mf_cqi` 后，在调用 `get_force_info` 之前优先查询 `state.get_legion_by_mf(mf_cqi)`（未入团或 AI 派系直接退出，零跨 C++ 查询），并补齐玩家派系校验。
-   - **#6 可达性姿态一致**：`can_char_reach_position` 使用角色当前 `info.stance`（为空时回退 `STANCE_DEFAULT`）替代硬编码 `DEFAULT`。
-2. **存储缓存（`state.lua` + `test_state.lua`）**：
-   - **#3 拆分重 CCO 缓存与实时数值字段**：`force_detail_cache[mf_cqi]` 仅缓存 `char_cqi / leader_name / portrait_path` 以及与 `cached_unit_count` 绑定的 `hp_percent`；`unit_count / unit_capacity / strength / upkeep / ap_percent` 每次实时读取；若 `unit_count` 变化自动重算 `hp_percent`。
-3. **模板招募与 UI 交互（`templates.lua` + `test_templates.lua` + `ui.lua` + `test_ui.lua`）**：
-   - **#1 模板招募前切换选中目标角色**：对目标角色 `char_cqi` 调用 `common.call_context_command("CcoCampaignCharacter", char_cqi, "Select(false)")`，轮询校验 `cuim:get_char_selected_cqi() == char_cqi`（无 `cuim` API 时放行兼容）后再打开招募面板与点击卡片。
-   - **#2 兼容 0 招募费与扣除在招队列**：扫描 `units_panel -> main_units_panel -> units` 容器统计总兵牌槽位数与排队中的招募卡（非现役 `LandUnit/AgentUnit` 节点读取 `CcoMainUnitRecord`），计算 `todo_queue` 时扣除排队数量；点击招募卡后以 `after_units_count > before_units_count or after_treasury < before_treasury` 判定入队成功。
-   - **#10 招募卡 `unit_key` 静态缓存**：`templates.lua` 新增 `unit_key_cache[ctx_id]`（`set_env` 时重置）。
-   - **#3 UI 面板打开实时同步**：`ui.lua` `toggle_panel()` 打开面板时调用 `state_ref.reconcile()` 获取实时快照。
-   - **#9 换帅清队列 & F 键 HUD 可见性守卫**：`ui.lua` `set_leader` 前调用 `cancel_legion_orders(action.legion_id)`；`ShortcutPressed` 在 `!panel_open` 时校验 `hud_campaign` 可见性（`VisibleFromRoot()` 优先，回退 `Visible()`），隐藏时不弹出面板。
+基于用户提供的暗金改版设计稿，对 `legion_manager` 面板进行全面视觉升级（保留 100% 既有功能与后端 `state` / `orders` / `templates` 接口不变），并严格落实用户确认的三项约束：
+1. **兵牌区**：保留战锤原版竖长兵牌完整比例（`26×54`，`3px` 间距，2 行 × 10 列），直接铺真实兵牌图，**不添加参考稿中的星星/菱形符号**；底部叠加预渲染暗凹空槽托盘贴图（20 格暗框空槽底纹）。
+2. **面板内图标**：保留大地图轮盘入口 `legion_manager_wheel.png` 原有古铜厚重风格；面板内所有操作与状态图标统一重绘为纤细暗金线性图标。
+3. **军队卡片交互**：点击军队卡片空白处**不做操作、不跳转**；仅右侧准星定位按钮触发镜头定位。
+
+## Architecture & Visual Spec
+
+### 1. 色彩与材质体系（暖黑暗金）
+- 主面板底色 `#13100C`，1px 细金边 `#4A3D28`，四角 `14×14` 2px 青铜 L 形角标 `#B59150`
+- 通栏顶栏 `50px` 纵渐变 `#251F16 -> #1B1610` + 底部渐隐金线；底栏 `42px` `#100D0A` + 顶部细金线
+- 军团折叠父条 `48px` 横渐变 `#282117 -> #1E1912` + 左侧 `3px` 亮金锚条 `#C89F52` + 26% 暗金边
+- 普通/散列军队卡片 `#1B1712` + 13% 克制暗金边 `#352D21`（悬停 `#221D16` + 44% 金边）
+- 主帅卡片叠加左暖金微光底板 + `#CEA85C` 细金边 + 亮金头像框 + 头像左上角小金星 + 名字旁「主帅」胶囊
+
+### 2. 布局坐标规范（`panel_w = 1000`，`list_x = panel_x + 20`，`list_w = 960`）
+- **通栏顶栏**：战旗图标 + `军团管理` + 竖隔线 + 全局汇总（`共 X 支军队 · 总维护 X,XXX`）；右侧 `30×30` 暗金微框按钮（停止[忙碌时] / 新建 / 刷新 / 关闭，关闭悬停暗红）。
+- **分组标题行（28px）**：金色 45° 小菱形 + 标题 + 计数暗金胶囊 + 右侧水平渐隐细金线。
+- **军团折叠父条（54px 槽 / 48px 卡）**：单行布局，左段（折角箭头 + 暗框战旗 + 军团名 + 姿态小胶囊 + 指令胶囊）、中段横向汇总（红点军队数 / 盾牌兵队数 / 金币维护费）、右段 3 个 `28×28` 幽灵图标按钮（令旗 / 铅笔 / 垃圾桶）。
+- **军队卡片（140px 槽 / 132px 卡）**：
+  - 军团成员左缩进 `16px`（`card_x = list_x + 16, card_w = 944`），左侧 `list_x + 6` 绘纵向从属树线；散列军队不缩进（`card_x = list_x, card_w = 960`）。
+  - 四列布局（从第 1 根渐隐竖线 `list_x + 258` 起，成员与散列卡片列坐标完全垂直对齐）：
+    1. **身份列（左侧至 `list_x + 252`）**：`54×62` 裁剪大头头像 + 称号/名字（含 `『称号』 名` 自动拆双行）+ 主帅徽章胶囊 + 下行「水滴定位针 + 行省 · XX/20队」。
+    2. **状态列（`list_x + 272` ~ `list_x + 482`）**：`8px` 深凹细进度条（左置心形/闪电小图标，右置右对齐百分比不压条）+ 下行左「金币 + 维护费」、右对齐数值。
+    3. **兵牌槽（`list_x + 514` ~ `list_x + 894`）**：居中放置 `299×119` 预渲染暗凹 2×10 空槽托盘贴图，按 `26×54`、`GAP=3` 精确贴合真实游戏兵牌。
+    4. **操作列（`list_x + 914` ~ `list_x + 948`）**：垂直居中 3 个 `28×28` 幽灵图标按钮（上 `btn_2` 准星定位、中 `btn_5` 齿轮军队管理、下 `btn_4` 三点更多操作）。
+- **浮层菜单与弹窗**：配色同步暖黑暗金体系，交互逻辑不变。
+
+## Task List
+
+- **T13**: 升级 `tools/gen_assets.py` 与 `tools/gen_twui.py`，生成全部新暗金背景/托盘/渐隐线/胶囊贴图、线性金色图标与全套 v142 `twui.xml` 模板（全部独立 UUID）。
+- **T14**: 重构 `src/script/legion_manager/ui.lua` 面板/军团行/四列军队卡片/底栏渲染并同步更新 `tools/test_ui.lua` 回归单测。
+- **T15**: 全量运行 4 套离线单测、禁用 API 扫描、`build_pack.ps1` 打包部署游戏 `data/` 并同步 `.Agent/` 文档。

@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<layout version="142" comment="" precache_condition="">
+	<hierarchy>
+		<root this="7A2303B9-9F6F-4FB3-9F132C4C56070CC9">
+			<legion_mg_pill_cmd this="8710249B-6639-4701-80503371C303FE73"/>
+		</root>
+	</hierarchy>
+	<components>
+		<legion_mg_pill_cmd this="8710249B-6639-4701-80503371C303FE73" id="legion_mg_pill_cmd" priority="120" tooltipslocalised="true"
+			uniqueguid="8710249B-6639-4701-80503371C303FE73" currentstate="4AC051E2-54C0-4CAD-B88BCEA3053724B2" defaultstate="4AC051E2-54C0-4CAD-B88BCEA3053724B2">
+			<componentimages>
+				<component_image this="4599FF50-5135-48D0-A2B7FF5D60AAE4C8" uniqueguid="4599FF50-5135-48D0-A2B7FF5D60AAE4C8" imagepath="ui/skins/default/legion_manager_pill_cmd.png"/>
+			</componentimages>
+			<states>
+				<active this="4AC051E2-54C0-4CAD-B88BCEA3053724B2" name="active" uniqueguid="4AC051E2-54C0-4CAD-B88BCEA3053724B2" width="96" height="22" interactive="false">
+					<imagemetrics>
+						<image this="F65E014D-82BF-4C05-8F0CA0C91FBB2C70" uniqueguid="F65E014D-82BF-4C05-8F0CA0C91FBB2C70" componentimage="4599FF50-5135-48D0-A2B7FF5D60AAE4C8" width="96" height="22" colour="#FFFFFFFF" dockpoint="Center" canresizeheight="true" canresizewidth="true" tile="false" margin="4.00,10.00,4.00,10.00"/>
+					</imagemetrics>
+					<component_text
+						text=""
+						textvalign="Center"
+						texthalign="Center"
+					textxoffset="8.00,8.00"
+						texthbehaviour="Never split"
+						font_m_size="12"
+						font_m_colour="#B8D49EFF"
+						font_m_leading="3"
+						fontcat_name="body_12"/>
+				</active>
+			</states>
+		</legion_mg_pill_cmd>
+		<root this="7A2303B9-9F6F-4FB3-9F132C4C56070CC9" id="root" uniqueguid="7A2303B9-9F6F-4FB3-9F132C4C56070CC9" tooltipslocalised="true"
+			currentstate="30A0FF47-6338-48D0-9BF462B7A426FD1A" defaultstate="30A0FF47-6338-48D0-9BF462B7A426FD1A">
+			<states>
+				<newstate this="30A0FF47-6338-48D0-9BF462B7A426FD1A" name="NewState" uniqueguid="30A0FF47-6338-48D0-9BF462B7A426FD1A"
+					width="1600" height="900" interactive="false"/>
+			</states>
+		</root>
+	</components>
+</layout>

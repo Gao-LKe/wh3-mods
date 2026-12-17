@@ -136,8 +136,16 @@ function World.get_region(self, key)
   function o:is_visible_to_faction(key) return w:region_visible(def, key) end
   function o:settlement()
     return {
-      logical_position_x = function() return def.x or 0 end,
-      logical_position_y = function() return def.y or 0 end,
+      logical_position_x = function()
+        if def.no_logical == true then return nil end
+        if def.logical_x ~= nil then return def.logical_x end
+        return def.x or 0
+      end,
+      logical_position_y = function()
+        if def.no_logical == true then return nil end
+        if def.logical_y ~= nil then return def.logical_y end
+        return def.y or 0
+      end,
       display_position_x = function() return def.x or 0 end,
       display_position_y = function() return def.y or 0 end,
       is_visible_to_faction = function(_, key) return w:region_visible(def, key) end,
@@ -210,10 +218,19 @@ function World.get_char(self, cqi_or_def)
   end
   function o:is_visible_to_faction(key) return w:char_visible(def, key) end
   function o:action_points_remaining_percent() return def.ap or 0 end
-  function o:logical_position_x() return def.x or 0 end
-  function o:logical_position_y() return def.y or 0 end
+  function o:logical_position_x()
+    if def.no_logical == true then return nil end
+    if def.logical_x ~= nil then return def.logical_x end
+    return def.x or 0
+  end
+  function o:logical_position_y()
+    if def.no_logical == true then return nil end
+    if def.logical_y ~= nil then return def.logical_y end
+    return def.y or 0
+  end
   function o:display_position_x() return def.x or 0 end
   function o:display_position_y() return def.y or 0 end
+  function o:in_settlement() return def.in_settlement == true end
   function o:get_forename() return def.forename or ("fore" .. tostring(def.cqi)) end
   function o:get_surname() return def.surname or ("sur" .. tostring(def.cqi)) end
   function o:is_wounded() return def.wounded == true end
@@ -575,7 +592,11 @@ local function add_enemy_force(w, opts)
   opts = opts or {}
   local ch = opts.char or w.char_defs[1900]
   if opts.visible ~= nil then ch.visible = opts.visible end
-  w:add_force({ cqi = opts.cqi or 900, faction = "enemy", general = ch, units = opts.units or { {}, {}, {}, {} }, strength = opts.strength })
+  if opts.x ~= nil then ch.x = opts.x end
+  if opts.y ~= nil then ch.y = opts.y end
+  if opts.region_key ~= nil then ch.region_key = opts.region_key end
+  if opts.in_settlement ~= nil then ch.in_settlement = opts.in_settlement end
+  w:add_force({ cqi = opts.cqi or 900, faction = opts.faction or "enemy", general = ch, units = opts.units or { {}, {}, {}, {} }, strength = opts.strength })
   return w.force_defs[opts.cqi or 900]
 end
 
@@ -793,6 +814,7 @@ end
 do
   -- 单点目标（回防省会）路径：不可直达时圆扩展取可达前沿点
   local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
   w:set_char_pos(1001, 60, 60)
   w.char_defs[1001].region_key = "r_away"
   w.reach_range_sq = 20 * 20
@@ -938,8 +960,9 @@ end
 section("3. order_garrison_legion")
 
 do
-  -- 省内无敌且全员已在主帅身边 -> standby
+  -- 省内无敌城且全员已在主帅身边 -> standby
   local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
   w:set_char_pos(2002, 11, 11)
   bind(w)
   local lid = make_legion(501, { 502 })
@@ -955,6 +978,7 @@ end
 do
   -- 主帅在省内但副队较远 -> 自动收拢副队
   local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
   w:set_char_pos(1001, 10, 10)
   w:set_char_pos(2002, 25, 25)
   bind(w)
@@ -970,6 +994,7 @@ end
 do
   -- 主帅在省外 -> 回防省会，副队围绕主帅新位置跟进
   local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
   w.reach_range_sq = 100 * 100
   w.char_defs[1001].region_key = "r_away"
   w.char_defs[1001].x, w.char_defs[1001].y = 60, 60
@@ -1010,6 +1035,7 @@ end
 do
   -- 隐匿敌军不透视不出击
   local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
   add_enemy_force(w, { visible = false })
   bind(w)
   local lid = make_legion(501, {})
@@ -1436,6 +1462,7 @@ end
 do
   -- 持久性指令：驻守行省每回合重新评估，敌军出现后自动迎击
   local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
   bind(w)
   local lid = make_legion(501, {})
   orders.order_garrison_legion(lid, "p_home")
@@ -1492,6 +1519,7 @@ end
 do
   -- 驻守发现远距敌军：先主帅靠近，下回合可达后攻击
   local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
   w:add_region("r_far", { province = "p_home", owner = "enemy", x = 60, y = 10 })
   w.char_defs[1900].region_key = "r_far"
   w.char_defs[1900].x, w.char_defs[1900].y = 60, 10
@@ -1965,6 +1993,464 @@ do
   end
   eq("stance reach uses active march stance", all_march, true)
   orders.cancel_queue()
+end
+
+-- =====================================================================
+-- 10. 统一选敌 / 驻守攻城 / 攻占跨省链式推进
+-- =====================================================================
+section("10. unified targeting, garrison city attack & conquer chaining")
+
+local function chain_world()
+  local w = create_world()
+  w:add_faction("player", { human = true })
+  w:add_faction("enemy", {})
+  w:set_at_war("player", "enemy")
+  w:add_region("r_p1", { province = "p1", owner = "player", capital = true, x = 10, y = 10, adjacent = { "r_p2_home", "r_p3_home" } })
+  w:add_region("r_p2_home", { province = "p2", owner = "player", capital = true, x = 30, y = 10, adjacent = { "r_p1" } })
+  w:add_region("r_p3_home", { province = "p3", owner = "player", capital = true, x = 60, y = 10, adjacent = { "r_p1" } })
+  w:add_char({ cqi = 1001, x = 10, y = 10, ap = 100, region_key = "r_p1", forename = "Leader" })
+  w:add_force({ cqi = 501, faction = "player", general = w.char_defs[1001], units = { {} } })
+  return w
+end
+
+do
+  -- 混合敌城与敌军：按距主帅 logical 距离由近到远选择（近敌军优先）
+  local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
+  w:add_region("r_e_far", { province = "p_home", owner = "enemy", x = 30, y = 10 })
+  add_enemy_force(w, { visible = true, x = 12, y = 10 })
+  w:set_char_pos(1001, 10, 10)
+  bind(w)
+  local lid = make_legion(501, {})
+  local ok, msg = orders.order_garrison_legion(lid, "p_home")
+  eq("mix nearest force ok", ok, true)
+  eq("mix nearest force msg", msg, "ok_garrison")
+  eq("mix nearest force attacks force", #w.attacks, 1)
+  eq("mix nearest force defender", w.attacks[1] and w.attacks[1].defender, "character_cqi:1900")
+  eq("mix nearest force no region attack", #w.region_attacks, 0)
+  orders.cancel_queue()
+end
+
+do
+  -- 混合敌城与敌军：近敌城优先
+  local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
+  w:add_region("r_e_near", { province = "p_home", owner = "enemy", x = 12, y = 10 })
+  add_enemy_force(w, { visible = true, x = 30, y = 10 })
+  w:set_char_pos(1001, 10, 10)
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_garrison_legion(lid, "p_home")
+  eq("mix nearest region attacks region", #w.region_attacks, 1)
+  eq("mix nearest region key", w.region_attacks[1] and w.region_attacks[1].region, "r_e_near")
+  eq("mix nearest region no force attack", #w.attacks, 0)
+  orders.cancel_queue()
+end
+
+do
+  -- 同距 tie-break：force 先于 region
+  local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
+  w:add_region("r_tie", { province = "p_home", owner = "enemy", x = 10, y = 20 })
+  add_enemy_force(w, { visible = true, x = 20, y = 10 })
+  w:set_char_pos(1001, 10, 10)
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_garrison_legion(lid, "p_home")
+  eq("tie force before region attacks force", #w.attacks, 1)
+  eq("tie force before region defender", w.attacks[1] and w.attacks[1].defender, "character_cqi:1900")
+  eq("tie force before region no region attack", #w.region_attacks, 0)
+  orders.cancel_queue()
+end
+
+do
+  -- 同距同 kind：按 sort_id 字典序升序（region key）
+  local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
+  w:add_region("r_b", { province = "p_home", owner = "enemy", x = 20, y = 20 })
+  w:add_region("r_a", { province = "p_home", owner = "enemy", x = 20, y = 20 })
+  w:set_char_pos(1001, 10, 10)
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_garrison_legion(lid, "p_home")
+  eq("tie region sort_id attacks", #w.region_attacks, 1)
+  eq("tie region sort_id key", w.region_attacks[1] and w.region_attacks[1].region, "r_a")
+  orders.cancel_queue()
+end
+
+do
+  -- 同距同 kind：force 按 tostring(mf_cqi) 字典序升序（"10" < "9"）
+  local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
+  w:add_char({ cqi = 1950, x = 10, y = 20, ap = 100, region_key = "r_enemy", forename = "E50" })
+  w:add_char({ cqi = 1951, x = 20, y = 10, ap = 100, region_key = "r_enemy", forename = "E51" })
+  w:add_force({ cqi = 10, faction = "enemy", general = w.char_defs[1951], units = { {}, {}, {}, {} } })
+  w:add_force({ cqi = 9, faction = "enemy", general = w.char_defs[1950], units = { {}, {}, {}, {} } })
+  w:set_char_pos(1001, 10, 10)
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_garrison_legion(lid, "p_home")
+  eq("tie force sort_id attacks", #w.attacks, 1)
+  eq("tie force sort_id defender", w.attacks[1] and w.attacks[1].defender, "character_cqi:1951")
+  orders.cancel_queue()
+end
+
+do
+  -- 缺失 logical 坐标按 BIG_DISTANCE 排最后（不回退 display 坐标，不把 nil 当 0）
+  local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
+  add_enemy_force(w, { visible = true, x = 11, y = 10 })
+  w.char_defs[1900].no_logical = true
+  w:add_region("r_valid", { province = "p_home", owner = "enemy", x = 30, y = 10 })
+  w:set_char_pos(1001, 10, 10)
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_garrison_legion(lid, "p_home")
+  eq("missing logical sorted last picks region", #w.region_attacks, 1)
+  eq("missing logical sorted last region key", w.region_attacks[1] and w.region_attacks[1].region, "r_valid")
+  eq("missing logical sorted last no force attack", #w.attacks, 0)
+  orders.cancel_queue()
+end
+
+do
+  -- 距离只用 logical 坐标：display 近 logical 远的目标不优先
+  local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
+  w:add_region("r_disp_near", { province = "p_home", owner = "enemy", x = 11, y = 10, logical_x = 50, logical_y = 10 })
+  w:add_region("r_log_near", { province = "p_home", owner = "enemy", x = 60, y = 60, logical_x = 15, logical_y = 10 })
+  w:set_char_pos(1001, 10, 10)
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_garrison_legion(lid, "p_home")
+  eq("logical coord preference attacks near logical", #w.region_attacks, 1)
+  eq("logical coord preference key", w.region_attacks[1] and w.region_attacks[1].region, "r_log_near")
+  orders.cancel_queue()
+end
+
+do
+  -- 驻城军跳过：in_settlement 的敌军不作为 force 候选，改由敌城 region 目标处理
+  local w = standard_world()
+  add_enemy_force(w, { visible = true, x = 12, y = 10, in_settlement = true })
+  w:set_char_pos(1001, 10, 10)
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_garrison_legion(lid, "p_home")
+  eq("settlement force skipped attacks city", #w.region_attacks, 1)
+  eq("settlement force skipped city key", w.region_attacks[1] and w.region_attacks[1].region, "r_enemy")
+  eq("settlement force skipped no force attack", #w.attacks, 0)
+  orders.cancel_queue()
+end
+
+do
+  -- 坏目标预检跳过：最近目标 inspect 失败时选择次近有效目标
+  local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
+  w:add_region("r_bad", { province = "p_home", owner = "enemy", x = 11, y = 10 })
+  w:add_region("r_good", { province = "p_home", owner = "enemy", x = 20, y = 10 })
+  local orig_get_region = w.cm.get_region
+  function w.cm:get_region(key)
+    if key == "r_bad" then
+      return nil
+    end
+    return orig_get_region(self, key)
+  end
+  w:set_char_pos(1001, 10, 10)
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_garrison_legion(lid, "p_home")
+  eq("bad target skipped attacks next", #w.region_attacks, 1)
+  eq("bad target skipped next key", w.region_attacks[1] and w.region_attacks[1].region, "r_good")
+  orders.cancel_queue()
+end
+
+do
+  -- 统一选择器产出的 force 目标携带 char_cqi：中途换帅被检测为 changed
+  local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
+  add_enemy_force(w, { visible = true, x = 15, y = 15 })
+  w:add_char({ cqi = 1901, x = 15, y = 15, ap = 100, region_key = "r_enemy", forename = "SwapLord" })
+  w:set_char_pos(1001, 10, 10)
+  w:set_char_pos(2002, 30, 30)
+  bind(w)
+  local lid = make_legion(501, { 502 })
+  orders.order_garrison_legion(lid, "p_home")
+  eq("char_cqi target staging escort moves", w.moves[1] and w.moves[1].cqi, 2002)
+  w.force_defs[900].general = w.char_defs[1901]
+  w:fire_halt(2002)
+  w:advance(200)
+  check("char_cqi target swap detected", contains_status(w, "orders_target_changed"))
+  eq("char_cqi target swap keeps garrison directive", state.get_legion(lid).directive.mode, "garrison")
+  orders.cancel_queue()
+end
+
+do
+  -- 驻守最近为敌城时直接攻城（即使同省有更远敌军）
+  local w = standard_world()
+  add_enemy_force(w, { visible = true, x = 30, y = 10 })
+  w:set_char_pos(1001, 10, 10)
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_garrison_legion(lid, "p_home")
+  eq("garrison nearest city attacks region", #w.region_attacks, 1)
+  eq("garrison nearest city region key", w.region_attacks[1] and w.region_attacks[1].region, "r_enemy")
+  eq("garrison nearest city no force attack", #w.attacks, 0)
+  eq("garrison nearest city directive kept", state.get_legion(lid).directive.mode, "garrison")
+  orders.cancel_queue()
+end
+
+do
+  -- 驻守弱于最近敌军时避战，不攻击（也不改打同省敌城）
+  local w = standard_world()
+  local enemy_units = {}
+  for i = 1, 4 do enemy_units[i] = make_unit(w, "e_t2", 2, 0) end
+  add_enemy_force(w, { visible = true, x = 12, y = 10, units = enemy_units })
+  w:set_char_pos(1001, 10, 10)
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_garrison_legion(lid, "p_home")
+  check("garrison avoid near force status", contains_status(w, "orders_garrison_avoid"))
+  eq("garrison avoid near force no attack", #w.attacks, 0)
+  eq("garrison avoid near force no region attack", #w.region_attacks, 0)
+  eq("garrison avoid near force directive kept", state.get_legion(lid).directive.mode, "garrison")
+  orders.cancel_queue()
+end
+
+do
+  -- 驻守不跨省且不清指令
+  local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
+  w:add_region("r_e_p2", { province = "p2", owner = "enemy", x = 30, y = 10 })
+  w.region_defs["r_home"].adjacent = { "r_enemy", "r_e_p2" }
+  w:set_char_pos(1001, 10, 10)
+  bind(w)
+  local lid = make_legion(501, {})
+  local ok, msg = orders.order_garrison_legion(lid, "p_home")
+  eq("garrison stay ok", ok, true)
+  eq("garrison stay msg", msg, "ok_garrison")
+  check("garrison stay standby", contains_status(w, "orders_standby"))
+  eq("garrison stay directive mode", state.get_legion(lid).directive.mode, "garrison")
+  eq("garrison stay directive province", state.get_legion(lid).directive.province_key, "p_home")
+  eq("garrison stay no attack", #w.region_attacks + #w.attacks, 0)
+  local actions = orders.on_player_turn_start()
+  eq("garrison stay next turn actions", actions, 0)
+  eq("garrison stay next directive mode", state.get_legion(lid).directive.mode, "garrison")
+  eq("garrison stay next no attack", #w.region_attacks + #w.attacks, 0)
+end
+
+do
+  -- 攻占最近为敌军时先打敌军再打城
+  local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
+  w:add_region("r_e_city", { province = "p_home", owner = "enemy", x = 30, y = 10 })
+  add_enemy_force(w, { visible = true, x = 12, y = 10 })
+  w:set_char_pos(1001, 10, 10)
+  bind(w)
+  local lid = make_legion(501, {})
+  local ok, msg = orders.order_conquer_legion(lid, "p_home")
+  eq("conquer nearest force ok", ok, true)
+  eq("conquer nearest force msg", msg, "ok_conquer")
+  eq("conquer nearest force attacks force", #w.attacks, 1)
+  eq("conquer nearest force defender", w.attacks[1] and w.attacks[1].defender, "character_cqi:1900")
+  eq("conquer nearest force no region attack", #w.region_attacks, 0)
+  eq("conquer nearest force directive mode", state.get_legion(lid).directive.mode, "conquer")
+  eq("conquer nearest force directive province", state.get_legion(lid).directive.province_key, "p_home")
+  orders.cancel_queue()
+end
+
+do
+  -- 攻占清省条件：仍有敌城时不结束
+  local w = standard_world()
+  w:set_char_pos(1001, 10, 10)
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_conquer_legion(lid, "p_home")
+  eq("conquer city remains attacks city", #w.region_attacks, 1)
+  eq("conquer city remains directive kept", state.get_legion(lid).directive.mode, "conquer")
+  eq("conquer city remains not done", contains_status(w, "orders_conquer_done"), false)
+  orders.cancel_queue()
+end
+
+do
+  -- 攻占清省条件：仍有可见敌军时不结束，下回合继续打
+  local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
+  add_enemy_force(w, { visible = true, x = 15, y = 15 })
+  w:set_char_pos(1001, 10, 10)
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_conquer_legion(lid, "p_home")
+  eq("conquer visible force attacks force", #w.attacks, 1)
+  eq("conquer visible force not done", contains_status(w, "orders_conquer_done"), false)
+  w:fire_halt(1001)
+  w:advance(200)
+  eq("conquer visible force kept after task", state.get_legion(lid).directive.mode, "conquer")
+  local actions = orders.on_player_turn_start()
+  eq("conquer visible force next turn actions", actions, 1)
+  eq("conquer visible force next turn attacks again", #w.attacks, 2)
+  eq("conquer visible force next turn not done", contains_status(w, "orders_conquer_done"), false)
+  orders.cancel_queue()
+end
+
+do
+  -- 仅剩不可见敌军：orders_conquer_hold 原地待命，不转省不清指令
+  local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
+  add_enemy_force(w, { visible = false, x = 15, y = 15 })
+  w:add_region("r_e_p2", { province = "p2", owner = "enemy", x = 30, y = 10 })
+  w.region_defs["r_home"].adjacent = { "r_enemy", "r_e_p2" }
+  w:set_char_pos(1001, 10, 10)
+  bind(w)
+  local lid = make_legion(501, {})
+  local ok, msg = orders.order_conquer_legion(lid, "p_home")
+  eq("conquer hold ok", ok, true)
+  eq("conquer hold msg", msg, "ok_conquer_hold")
+  check("conquer hold status", contains_status(w, "orders_conquer_hold"))
+  eq("conquer hold directive mode", state.get_legion(lid).directive.mode, "conquer")
+  eq("conquer hold directive province", state.get_legion(lid).directive.province_key, "p_home")
+  eq("conquer hold chain empty", #state.get_legion(lid).directive.chain_provinces, 0)
+  eq("conquer hold no move", #w.moves, 0)
+  eq("conquer hold no attack", #w.attacks + #w.region_attacks, 0)
+  eq("conquer hold not busy", orders.is_busy(), false)
+  orders.cancel_queue()
+end
+
+do
+  -- 仅剩不可见敌军且有副队待收拢：返回 follow 收拢且保持 hold
+  local w = standard_world()
+  w.region_defs["r_enemy"].owner = "player"
+  add_enemy_force(w, { visible = false, x = 15, y = 15 })
+  w:set_char_pos(1001, 10, 10)
+  w:set_char_pos(2002, 30, 30)
+  bind(w)
+  local lid = make_legion(501, { 502 })
+  local ok, msg = orders.order_conquer_legion(lid, "p_home")
+  eq("conquer hold regroup ok", ok, true)
+  eq("conquer hold regroup msg", msg, "ok_conquer_hold")
+  check("conquer hold regroup status", contains_status(w, "orders_conquer_hold"))
+  eq("conquer hold regroup moves escort", w.moves[1] and w.moves[1].cqi, 2002)
+  eq("conquer hold regroup directive province", state.get_legion(lid).directive.province_key, "p_home")
+  orders.cancel_queue()
+end
+
+do
+  -- 跨省链式推进：多相邻省选最近，更新 province_key + chain_provinces，orders_conquer_next
+  local w = chain_world()
+  w:add_region("r_e_p2", { province = "p2", owner = "enemy", x = 20, y = 10 })
+  w:add_region("r_e_p3", { province = "p3", owner = "enemy", x = 55, y = 10 })
+  bind(w)
+  local lid = make_legion(501, {})
+  local ok, msg = orders.order_conquer_legion(lid, "p1")
+  eq("chain next ok", ok, true)
+  eq("chain next msg", msg, "ok_conquer")
+  check("chain next status", contains_status(w, "orders_conquer_next"))
+  local d = state.get_legion(lid).directive
+  eq("chain next directive mode", d.mode, "conquer")
+  eq("chain next directive province", d.province_key, "p2")
+  eq("chain next chain len", #d.chain_provinces, 1)
+  eq("chain next chain[1]", d.chain_provinces[1], "p1")
+  eq("chain next attacks new province", #w.region_attacks, 1)
+  eq("chain next region key", w.region_attacks[1] and w.region_attacks[1].region, "r_e_p2")
+  orders.cancel_queue()
+end
+
+do
+  -- 下一省同距 tie-break：省名 key 升序
+  local w = chain_world()
+  w:add_region("r_e_p2", { province = "p2", owner = "enemy", x = 20, y = 10 })
+  w:add_region("r_e_p3", { province = "p3", owner = "enemy", x = 20, y = 10 })
+  bind(w)
+  local lid = make_legion(501, {})
+  orders.order_conquer_legion(lid, "p1")
+  local d = state.get_legion(lid).directive
+  eq("chain tie province key", d.province_key, "p2")
+  eq("chain tie attacks r_e_p2", w.region_attacks[1] and w.region_attacks[1].region, "r_e_p2")
+  orders.cancel_queue()
+end
+
+do
+  -- 星型分叉：当前 p2 已清，经 chain 锚点 p1 邻接继续找 p3
+  local w = chain_world()
+  w:add_region("r_e_p3", { province = "p3", owner = "enemy", x = 25, y = 30 })
+  bind(w)
+  local lid = make_legion(501, {})
+  state.set_legion_directive(lid, { mode = "conquer", province_key = "p2", chain_provinces = { "p1" } })
+  local actions = orders.on_player_turn_start()
+  eq("star branch actions", actions, 1)
+  check("star branch status next", contains_status(w, "orders_conquer_next"))
+  local d = state.get_legion(lid).directive
+  eq("star branch directive province", d.province_key, "p3")
+  eq("star branch chain len", #d.chain_provinces, 2)
+  eq("star branch chain[1]", d.chain_provinces[1], "p1")
+  eq("star branch chain[2]", d.chain_provinces[2], "p2")
+  eq("star branch attacks p3 target", w.region_attacks[1] and w.region_attacks[1].region, "r_e_p3")
+  orders.cancel_queue()
+end
+
+do
+  -- 全部清完：orders_conquer_done 并清除指令
+  local w = chain_world()
+  bind(w)
+  local lid = make_legion(501, {})
+  state.set_legion_directive(lid, { mode = "conquer", province_key = "p1", chain_provinces = {} })
+  local actions = orders.on_player_turn_start()
+  eq("conquer all done actions", actions, 0)
+  eq("conquer all done clears directive", state.get_legion(lid).directive.mode, "none")
+  check("conquer all done status", contains_status(w, "orders_conquer_done"))
+  eq("conquer all done no attacks", #w.attacks + #w.region_attacks, 0)
+end
+
+do
+  -- on_post_battle conquer：可转下一省，且不额外发 post_battle_follow
+  local w = chain_world()
+  w:add_region("r_e_p2", { province = "p2", owner = "enemy", x = 20, y = 10 })
+  bind(w)
+  local lid = make_legion(501, {})
+  state.set_legion_directive(lid, { mode = "conquer", province_key = "p1", chain_provinces = {} })
+  eq("post battle conquer next marker", state.set_post_battle_legion(lid), true)
+  local ok = orders.on_post_battle()
+  eq("post battle conquer next ok", ok, true)
+  check("post battle conquer next status", contains_status(w, "orders_conquer_next"))
+  eq("post battle conquer next no follow status", contains_status(w, "orders_post_battle_follow"), false)
+  local d = state.get_legion(lid).directive
+  eq("post battle conquer next directive province", d.province_key, "p2")
+  eq("post battle conquer next chain[1]", d.chain_provinces[1], "p1")
+  eq("post battle conquer next attacks", w.region_attacks[1] and w.region_attacks[1].region, "r_e_p2")
+  orders.cancel_queue()
+end
+
+do
+  -- on_post_battle conquer：无后续省时清除指令并提示 done，不发 post_battle_follow
+  local w = chain_world()
+  bind(w)
+  local lid = make_legion(501, {})
+  state.set_legion_directive(lid, { mode = "conquer", province_key = "p1", chain_provinces = {} })
+  eq("post battle conquer done marker", state.set_post_battle_legion(lid), true)
+  local ok = orders.on_post_battle()
+  eq("post battle conquer done ok", ok, true)
+  check("post battle conquer done status", contains_status(w, "orders_conquer_done"))
+  eq("post battle conquer done no follow status", contains_status(w, "orders_post_battle_follow"), false)
+  eq("post battle conquer done clears directive", state.get_legion(lid).directive.mode, "none")
+  eq("post battle conquer done not busy", orders.is_busy(), false)
+end
+
+do
+  -- 空锚点 UI 查询：锚点无法解析时返回空表而非全图目标
+  local w = chain_world()
+  bind(w)
+  eq("empty anchor player provinces", #orders.get_player_provinces(9999), 0)
+  eq("empty anchor enemy forces", #orders.get_nearby_enemy_forces(9999), 0)
+  eq("empty anchor enemy provinces", #orders.get_nearby_enemy_provinces(9999), 0)
+
+  local w2 = create_world()
+  w2:add_faction("player", { human = true })
+  w2:add_faction("enemy", {})
+  w2:set_at_war("player", "enemy")
+  w2:add_char({ cqi = 1001, x = 10, y = 10, ap = 100, forename = "NoRegion" })
+  w2:add_force({ cqi = 501, faction = "player", general = w2.char_defs[1001], units = { {} } })
+  bind(w2)
+  eq("no province anchor player provinces", #orders.get_player_provinces(501), 0)
+  eq("no province anchor enemy forces", #orders.get_nearby_enemy_forces(501), 0)
+  eq("no province anchor enemy provinces", #orders.get_nearby_enemy_provinces(501), 0)
 end
 
 print(string.format("orders tests: %d passed, %d failed", passed, failed))

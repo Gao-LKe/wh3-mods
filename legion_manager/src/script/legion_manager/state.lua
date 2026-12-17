@@ -37,14 +37,48 @@ local injected_force_provider = nil
 local last_snapshot = nil
 -- 军队重属性缓存（mf_cqi -> { leader_name, portrait_path, unit_count, unit_capacity, strength, upkeep, ap_percent, hp_percent, char_cqi }）
 local force_detail_cache = {}
+-- 已下达裁撤但引擎尚未同步移除的军队（mf_cqi -> { char_cqi, checks }）
+local pending_disband = {}
+local PENDING_DISBAND_MAX_CHECKS = 20
+local MAX_CHAIN_PROVINCES = 64
 
-local function new_directive(mode, province_key, target_kind, target_id, target_char_cqi)
+local function normalize_chain_provinces(chain, current_province_key)
+  local out = {}
+  if type(chain) ~= "table" then
+    return out
+  end
+  local seen = {}
+  for i = 1, #chain do
+    local pk = chain[i]
+    if type(pk) == "string" and pk ~= "" and pk ~= current_province_key and not seen[pk] then
+      seen[pk] = true
+      out[#out + 1] = pk
+      if #out >= MAX_CHAIN_PROVINCES then
+        break
+      end
+    end
+  end
+  return out
+end
+
+local function copy_string_array(arr)
+  local out = {}
+  if type(arr) == "table" then
+    for i = 1, #arr do
+      out[i] = arr[i]
+    end
+  end
+  return out
+end
+
+local function new_directive(mode, province_key, target_kind, target_id, target_char_cqi, chain_provinces)
   return {
     mode = mode or "none",
     province_key = province_key,
     target_kind = target_kind,
     target_id = target_id,
     target_char_cqi = target_char_cqi,
+    chain_provinces = copy_string_array(chain_provinces),
   }
 end
 
@@ -56,7 +90,8 @@ local function copy_directive(d)
   if type(d) ~= "table" then
     return empty_directive()
   end
-  return new_directive(d.mode or "none", d.province_key, d.target_kind, d.target_id, d.target_char_cqi)
+  return new_directive(d.mode or "none", d.province_key, d.target_kind, d.target_id, d.target_char_cqi,
+    normalize_chain_provinces(d.chain_provinces, d.province_key))
 end
 
 local function array_copy(arr)
@@ -79,6 +114,7 @@ local function new_empty_store(faction_key)
     post_battle_legion_id = nil,
     next_template_id = 1,
     templates = {},
+    template_bindings = {},
   }
 end
 
@@ -201,8 +237,11 @@ local function normalize_legion_directive(d)
   end
   if mode == "none" then
     return empty_directive()
-  elseif mode == "garrison" or mode == "conquer" then
-    return new_directive(mode, d.province_key, nil, nil, nil)
+  elseif mode == "garrison" then
+    return new_directive("garrison", d.province_key, nil, nil, nil)
+  elseif mode == "conquer" then
+    return new_directive("conquer", d.province_key, nil, nil, nil,
+      normalize_chain_provinces(d.chain_provinces, d.province_key))
   end
   return new_directive("attack", nil, d.target_kind, d.target_id, to_int(d.target_char_cqi))
 end
@@ -225,6 +264,7 @@ end
 function M.set_env(new_env)
   env = new_env or {}
   force_detail_cache = {}
+  pending_disband = {}
 end
 
 function M.set_on_change(cb)
@@ -253,6 +293,7 @@ function M.reset(faction_key)
   mf_to_legion = {}
   last_snapshot = nil
   force_detail_cache = {}
+  pending_disband = {}
   notify_change()
 end
 
@@ -287,6 +328,18 @@ function M.serialize()
       total = tpl.total,
     }
   end
+  local bindings_out = {}
+  local binding_keys = {}
+  for mf in pairs(store.template_bindings) do
+    binding_keys[#binding_keys + 1] = mf
+  end
+  table.sort(binding_keys)
+  for i = 1, #binding_keys do
+    local b = store.template_bindings[binding_keys[i]]
+    if b ~= nil then
+      bindings_out[#bindings_out + 1] = { mf_cqi = b.mf_cqi, template_id = b.template_id }
+    end
+  end
   local doc = {
     version = store.version,
     faction_key = store.faction_key,
@@ -296,6 +349,7 @@ function M.serialize()
     post_battle_legion_id = store.post_battle_legion_id,
     next_template_id = store.next_template_id,
     templates = templates_out,
+    template_bindings = bindings_out,
   }
   return json.encode(doc)
 end
@@ -492,9 +546,35 @@ function M.deserialize(json_str)
   end
   new_store.next_template_id = next_tpl_id
 
+  -- 军队模板绑定：仅保留有效军队且引用已存在模板的条目（按数组顺序首次出现优先）
+  if type(data.template_bindings) == "table" then
+    local entries = {}
+    for k, raw in pairs(data.template_bindings) do
+      if type(raw) == "table" then
+        entries[#entries + 1] = { key = to_int(k) or 0, raw = raw }
+      end
+    end
+    table.sort(entries, function(a, b)
+      return a.key < b.key
+    end)
+    local tpl_exists = {}
+    for i = 1, #new_store.templates do
+      tpl_exists[new_store.templates[i].id] = true
+    end
+    for _, e in ipairs(entries) do
+      local mf = to_int(e.raw.mf_cqi)
+      local tid = to_int(e.raw.template_id)
+      if mf ~= nil and mf > 0 and tid ~= nil and tid > 0
+        and new_store.template_bindings[mf] == nil and tpl_exists[tid] then
+        new_store.template_bindings[mf] = { mf_cqi = mf, template_id = tid }
+      end
+    end
+  end
+
   store = new_store
   mf_to_legion = index
   last_snapshot = nil
+  pending_disband = {}
   notify_change()
   return true
 end
@@ -842,6 +922,43 @@ local function fetch_forces_from_engine()
   return list, set_by_cqi
 end
 
+-- 过滤已裁撤但引擎尚未同步移除的军队；确认引擎已移除后清理标记，超过上限释放防止永久隐藏
+local function filter_pending_disband(list, set_by_cqi)
+  if next(pending_disband) == nil or type(list) ~= "table" then
+    return list, set_by_cqi
+  end
+  local present = {}
+  for i = 1, #list do
+    local item = list[i]
+    if type(item) == "table" and item.mf_cqi ~= nil then
+      present[item.mf_cqi] = true
+    end
+  end
+  for mf, info in pairs(pending_disband) do
+    if not present[mf] then
+      pending_disband[mf] = nil
+    else
+      info.checks = (info.checks or 0) + 1
+      if info.checks > PENDING_DISBAND_MAX_CHECKS then
+        pending_disband[mf] = nil
+      end
+    end
+  end
+  local filtered = {}
+  for i = 1, #list do
+    local item = list[i]
+    local mf = type(item) == "table" and item.mf_cqi or nil
+    if mf ~= nil and pending_disband[mf] ~= nil then
+      if type(set_by_cqi) == "table" then
+        set_by_cqi[mf] = nil
+      end
+    else
+      filtered[#filtered + 1] = item
+    end
+  end
+  return filtered, set_by_cqi
+end
+
 function M.get_player_active_forces()
   if type(injected_force_provider) == "function" then
     local ok, list, set_by_cqi = pcall(injected_force_provider)
@@ -854,11 +971,13 @@ function M.get_player_active_forces()
           end
         end
       end
+      list, set = filter_pending_disband(list, set)
       return list, set
     end
     return {}, {}
   end
-  return fetch_forces_from_engine()
+  local list, set = fetch_forces_from_engine()
+  return filter_pending_disband(list, set)
 end
 
 -- ---------------- 渲染快照 ----------------
@@ -1040,6 +1159,18 @@ function M.reconcile()
     end
   end
 
+  -- 清理已消灭军队或已失效模板的模板绑定
+  local tpl_exists = {}
+  for i = 1, #store.templates do
+    tpl_exists[store.templates[i].id] = true
+  end
+  for mf, b in pairs(store.template_bindings) do
+    if not alive[mf] or type(b) ~= "table" or not tpl_exists[b.template_id] then
+      store.template_bindings[mf] = nil
+      changed = true
+    end
+  end
+
   mf_to_legion = rebuild_index_from_legions()
   local snapshot = build_snapshot(forces_list)
   last_snapshot = snapshot
@@ -1079,6 +1210,130 @@ function M.get_legion_by_mf(mf_cqi)
     return nil
   end
   return mf_to_legion[mf]
+end
+
+-- ---------------- 裁撤军队（整军销毁：领主 + 全部兵牌） ----------------
+
+function M.disband_force(mf_cqi, char_cqi_hint)
+  local mf = to_int(mf_cqi)
+  if mf == nil or mf <= 0 then
+    return false, "err_bad_force"
+  end
+  local cm = env.cm
+  if cm == nil then
+    return false, "err_no_engine"
+  end
+  if type(cm.is_pending_battle_active) == "function" then
+    local ok_b, active = pcall(function()
+      return cm:is_pending_battle_active()
+    end)
+    if ok_b and active == true then
+      return false, "err_disband_battle"
+    end
+  end
+  if type(cm.is_processing_battle) == "function" then
+    local ok_b, processing = pcall(function()
+      return cm:is_processing_battle()
+    end)
+    if ok_b and processing == true then
+      return false, "err_disband_battle"
+    end
+  end
+  if type(cm.is_local_players_turn) == "function" then
+    local ok_t, is_turn = pcall(function()
+      return cm:is_local_players_turn(true)
+    end)
+    if ok_t and is_turn == false then
+      return false, "err_not_player_turn"
+    end
+  end
+
+  local forces_list = M.get_player_active_forces() or {}
+  local detail = nil
+  for i = 1, #forces_list do
+    local item = forces_list[i]
+    if type(item) == "table" and item.mf_cqi == mf then
+      detail = item
+      break
+    end
+  end
+  if detail == nil then
+    return false, "err_no_force"
+  end
+
+  -- 解析数字 CQI：优先引擎 force 的 general_character（kill_character 数字分支会销毁整支军队）
+  local kill_cqi = nil
+  local engine_force = nil
+  if type(cm.get_military_force_by_cqi) == "function" then
+    local ok_f, f = pcall(function()
+      return cm:get_military_force_by_cqi(mf)
+    end)
+    if ok_f then
+      engine_force = f
+    end
+  end
+  if engine_force ~= nil then
+    local gen = safe_call(engine_force, "general_character")
+    if gen ~= nil then
+      kill_cqi = to_int(safe_call(gen, "command_queue_index")) or to_int(safe_call(gen, "cqi"))
+    end
+    local faction = safe_call(engine_force, "faction")
+    if faction ~= nil and safe_call(faction, "is_human") == false then
+      return false, "err_not_player"
+    end
+  end
+  if kill_cqi == nil then
+    kill_cqi = to_int(detail.char_cqi) or to_int(char_cqi_hint)
+  end
+  if kill_cqi == nil or kill_cqi <= 0 then
+    return false, "err_no_character"
+  end
+
+  local killed = false
+  if type(cm.kill_character) == "function" then
+    local ok_k, res = pcall(function()
+      return cm:kill_character(kill_cqi, true, true)
+    end)
+    killed = ok_k and res ~= false
+  elseif type(cm.kill_character_and_commanded_unit) == "function" then
+    local ok_k = pcall(function()
+      cm:kill_character_and_commanded_unit("character_cqi:" .. tostring(kill_cqi), true, true)
+    end)
+    killed = ok_k
+  end
+  if not killed then
+    return false, "err_disband_failed"
+  end
+
+  local lid = mf_to_legion[mf]
+  local was_leader = false
+  local new_leader = nil
+  if lid ~= nil then
+    local legion = store.legions[lid]
+    if legion ~= nil then
+      was_leader = (legion.leader_mf_cqi == mf)
+      remove_member_internal(legion, mf)
+      if #legion.members == 0 then
+        legion.directive = empty_directive()
+        if store.post_battle_legion_id == lid then
+          store.post_battle_legion_id = nil
+        end
+      end
+      new_leader = legion.leader_mf_cqi
+    end
+  end
+  mf_to_legion = rebuild_index_from_legions()
+  store.template_bindings[mf] = nil
+  force_detail_cache[mf] = nil
+  pending_disband[mf] = { char_cqi = kill_cqi, checks = 0 }
+  notify_change()
+  return true, {
+    mf_cqi = mf,
+    char_cqi = kill_cqi,
+    legion_id = lid,
+    was_leader = was_leader,
+    new_leader_mf_cqi = new_leader,
+  }
 end
 
 function M.get_effective_directive(mf_cqi)
@@ -1337,11 +1592,80 @@ function M.remove_template(template_id)
   for i = 1, #store.templates do
     if store.templates[i].id == tid then
       table.remove(store.templates, i)
+      for mf, b in pairs(store.template_bindings) do
+        if type(b) == "table" and b.template_id == tid then
+          store.template_bindings[mf] = nil
+        end
+      end
       notify_change()
       return true
     end
   end
   return false
+end
+
+-- ---------------- 军队模板绑定（mf_cqi -> template_id，随存档 JSON 持久化） ----------------
+
+local function copy_template_binding(b)
+  if type(b) ~= "table" then
+    return nil
+  end
+  return { mf_cqi = b.mf_cqi, template_id = b.template_id }
+end
+
+local function template_id_exists(tid)
+  for i = 1, #store.templates do
+    if store.templates[i].id == tid then
+      return true
+    end
+  end
+  return false
+end
+
+function M.get_template_binding(mf_cqi)
+  local mf = to_int(mf_cqi)
+  if mf == nil then
+    return nil
+  end
+  return copy_template_binding(store.template_bindings[mf])
+end
+
+function M.list_template_bindings()
+  local out = {}
+  local keys = {}
+  for mf in pairs(store.template_bindings) do
+    keys[#keys + 1] = mf
+  end
+  table.sort(keys)
+  for i = 1, #keys do
+    local b = copy_template_binding(store.template_bindings[keys[i]])
+    if b ~= nil then
+      out[#out + 1] = b
+    end
+  end
+  return out
+end
+
+function M.bind_template(mf_cqi, template_id)
+  local mf = to_int(mf_cqi)
+  local tid = to_int(template_id)
+  if mf == nil or mf <= 0 or tid == nil or tid <= 0 or not template_id_exists(tid) then
+    return nil
+  end
+  local binding = { mf_cqi = mf, template_id = tid }
+  store.template_bindings[mf] = binding
+  notify_change()
+  return copy_template_binding(binding)
+end
+
+function M.unbind_template(mf_cqi)
+  local mf = to_int(mf_cqi)
+  if mf == nil or store.template_bindings[mf] == nil then
+    return false
+  end
+  store.template_bindings[mf] = nil
+  notify_change()
+  return true
 end
 
 return M

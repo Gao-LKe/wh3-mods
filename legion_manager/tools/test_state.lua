@@ -1194,5 +1194,266 @@ do -- 读档启动 + 玩家回合开始监听触发 reconcile/UI 刷新
   check("no entry errors logged", #w.out_msgs == 0, table.concat(w.out_msgs, "; "))
 end
 
+-- =====================================================================
+-- 6. directive.chain_provinces 扩展
+-- =====================================================================
+section("state directive chain_provinces")
+
+do
+  state.reset("empire")
+  state.set_force_provider(set_live({
+    mk_force(601, "主将", 10, 1000, 300),
+    mk_force(602, "副将", 5, 600, 150),
+  }))
+  local lid = state.create_legion("攻占军团", 601)
+  state.add_member(lid, 602)
+  eq("chain set ok", state.set_legion_directive(lid, {
+    mode = "conquer",
+    province_key = "p_a",
+    chain_provinces = { "p_b", "p_c", "p_b", "", "p_a", 123 },
+  }), true)
+  local d = state.get_legion(lid).directive
+  eq("chain normalized count", #d.chain_provinces, 2)
+  eq("chain normalized first", d.chain_provinces[1], "p_b")
+  eq("chain normalized second", d.chain_provinces[2], "p_c")
+  eq("chain effective member inherits", #state.get_effective_directive(602).chain_provinces, 2)
+
+  -- 返回副本：修改不影响 store
+  d.chain_provinces[1] = "hacked"
+  eq("chain get_legion returns copy", state.get_legion(lid).directive.chain_provinces[1], "p_b")
+  state.get_effective_directive(602).chain_provinces[1] = "hacked2"
+  eq("chain effective returns copy", state.get_effective_directive(602).chain_provinces[1], "p_b")
+
+  -- 非 conquer 指令丢弃 chain
+  state.set_legion_directive(lid, { mode = "garrison", province_key = "p_a", chain_provinces = { "p_b" } })
+  eq("garrison drops chain", #state.get_legion(lid).directive.chain_provinces, 0)
+
+  -- 上限 64
+  local many = {}
+  for i = 1, 70 do many[i] = "prov_" .. tostring(i) end
+  state.set_legion_directive(lid, { mode = "conquer", province_key = "p_a", chain_provinces = many })
+  eq("chain capped at 64", #state.get_legion(lid).directive.chain_provinces, 64)
+
+  -- 序列化往返
+  state.set_legion_directive(lid, { mode = "conquer", province_key = "p_a", chain_provinces = { "p_b", "p_c" } })
+  local saved = state.serialize()
+  state.reset("other")
+  eq("chain deserialize ok", state.deserialize(saved), true)
+  local rd = state.get_legion(lid).directive
+  eq("chain restored mode", rd.mode, "conquer")
+  eq("chain restored count", #rd.chain_provinces, 2)
+  eq("chain restored first", rd.chain_provinces[1], "p_b")
+  eq("chain restored second", rd.chain_provinces[2], "p_c")
+
+  -- 旧存档无 chain 字段 -> 空表
+  local old_json = [[{"version":1,"faction_key":"empire","next_legion_id":2,"legion_order":[1],"legions":{"1":{"id":1,"name":"旧军团","leader_mf_cqi":601,"members":{"1":601},"directive":{"mode":"conquer","province_key":"p_a"}}},"templates":[],"next_template_id":1}]]
+  eq("old json deserialize ok", state.deserialize(old_json), true)
+  eq("old json chain empty", #state.get_legion(1).directive.chain_provinces, 0)
+end
+
+-- =====================================================================
+-- 7. 军队模板绑定
+-- =====================================================================
+section("state template bindings")
+
+do
+  state.reset("empire")
+  local t1 = state.save_template("empire", "模板甲", { { key = "sword", count = 4 } })
+  local t2 = state.save_template("empire", "模板乙", { { key = "archer", count = 2 } })
+  check("bindings initially empty", #state.list_template_bindings() == 0)
+  eq("bind invalid mf rejected", state.bind_template(0, t1.id), nil)
+  eq("bind invalid template rejected", state.bind_template(501, 999), nil)
+
+  local b = state.bind_template(501, t1.id)
+  check("bind returns binding", b ~= nil)
+  eq("bind mf", b ~= nil and b.mf_cqi, 501)
+  eq("bind template id", b ~= nil and b.template_id, t1.id)
+  eq("get binding template id", state.get_template_binding(501).template_id, t1.id)
+  state.bind_template(502, t2.id)
+  state.bind_template(501, t2.id)
+  eq("rebind overwrites", state.get_template_binding(501).template_id, t2.id)
+  local list = state.list_template_bindings()
+  eq("bindings sorted count", #list, 2)
+  eq("bindings sorted first mf", list[1].mf_cqi, 501)
+  eq("bindings sorted second mf", list[2].mf_cqi, 502)
+
+  local saved = state.serialize()
+  state.reset("other")
+  eq("bindings deserialize ok", state.deserialize(saved), true)
+  eq("bindings restored count", #state.list_template_bindings(), 2)
+  eq("bindings restored 501", state.get_template_binding(501).template_id, t2.id)
+  eq("bindings restored 502", state.get_template_binding(502).template_id, t2.id)
+
+  -- 删除模板级联解绑
+  eq("remove template ok", state.remove_template(t2.id), true)
+  eq("binding cleared after template removal", state.get_template_binding(501), nil)
+  eq("all bindings cleared", #state.list_template_bindings(), 0)
+
+  -- 脏数据：引用不存在模板或非法 mf 的绑定被丢弃
+  local dirty_bindings = [[
+  {"version":1,"faction_key":"empire","next_legion_id":1,"legion_order":[],"legions":{},
+   "templates":[{"id":1,"culture":"empire","name":"模板甲","units":[{"key":"sword","count":4}],"total":4}],
+   "next_template_id":2,
+   "template_bindings":[{"mf_cqi":501,"template_id":1},{"mf_cqi":501,"template_id":9},{"mf_cqi":"bad","template_id":1},{"mf_cqi":503,"template_id":9}]}
+  ]]
+  eq("dirty bindings deserialize ok", state.deserialize(dirty_bindings), true)
+  eq("dirty bindings kept valid only", #state.list_template_bindings(), 1)
+  eq("dirty bindings kept mf", state.list_template_bindings()[1].mf_cqi, 501)
+  eq("dirty bindings kept template", state.list_template_bindings()[1].template_id, 1)
+
+  -- reconcile 清理已消灭军队的绑定
+  state.set_force_provider(set_live({ mk_force(501, "存活", 1, 1, 1) }))
+  state.set_env({})
+  state.set_force_provider(set_live({ mk_force(501, "存活", 1, 1, 1) }))
+  local changed = state.reconcile()
+  eq("reconcile keeps alive binding", state.get_template_binding(501) ~= nil, true)
+  state.set_force_provider(set_live({}))
+  state.reconcile()
+  eq("reconcile removes dead force binding", state.get_template_binding(501), nil)
+  eq("reconcile binding cleanup changed", changed, false)
+  eq("unbind missing false", state.unbind_template(501), false)
+end
+
+-- =====================================================================
+-- 8. 裁撤军队 disband_force
+-- =====================================================================
+section("state disband_force")
+
+local function new_disband_world(opts)
+  opts = opts or {}
+  local w = make_world()
+  w.kill_calls = {}
+  w.kill_result = opts.kill_result
+  w.battle_active = opts.battle_active
+  w.processing_battle = opts.processing_battle
+  w.player_turn = opts.player_turn
+  add_fake_force(w, { mf_cqi = 701, char_cqi = 1701, unit_count = 4, strength = 500, upkeep = 200, ap_percent = 100 })
+  add_fake_force(w, { mf_cqi = 702, char_cqi = 1702, unit_count = 2, strength = 200, upkeep = 100, ap_percent = 100 })
+  function w.cm:get_military_force_by_cqi(cqi)
+    for i = 1, #w.forces do
+      if w.forces[i]._spec.mf_cqi == cqi then
+        return w.forces[i]
+      end
+    end
+    return nil
+  end
+  function w.cm:kill_character(cqi, destroy, silent)
+    w.kill_calls[#w.kill_calls + 1] = { cqi = cqi, destroy = destroy, silent = silent }
+    if w.kill_result == false then
+      return false
+    end
+    return true
+  end
+  function w.cm:is_pending_battle_active()
+    return w.battle_active == true, false
+  end
+  function w.cm:is_processing_battle()
+    return w.processing_battle == true
+  end
+  function w.cm:is_local_players_turn()
+    return w.player_turn ~= false
+  end
+  state.set_env(w.env)
+  state.set_force_provider(nil)
+  state.reset("empire")
+  return w
+end
+
+do
+  local w = new_disband_world()
+  local tpl = state.save_template("empire", "步兵模板", { { key = "sword", count = 4 } })
+  local lid = state.create_legion("测试军团", 701)
+  state.add_member(lid, 702)
+  state.bind_template(701, tpl.id)
+  state.set_post_battle_legion(lid)
+
+  local ok, info = state.disband_force(701, 1701)
+  eq("disband ok", ok, true)
+  check("disband info table", type(info) == "table")
+  eq("disband kill cqi", w.kill_calls[1] and w.kill_calls[1].cqi, 1701)
+  eq("disband kill destroy true", w.kill_calls[1] and w.kill_calls[1].destroy, true)
+  eq("disband kill silent true", w.kill_calls[1] and w.kill_calls[1].silent, true)
+  eq("disband was_leader", info ~= nil and info.was_leader, true)
+  eq("disband new leader promoted", info ~= nil and info.new_leader_mf_cqi, 702)
+  eq("disband removed member", #state.get_legion(lid).members, 1)
+  eq("disband index removed", state.get_legion_by_mf(701), nil)
+  eq("disband binding cleared", state.get_template_binding(701), nil)
+  eq("disband pending hides force", #state.get_ui_snapshot().legions[1].members, 1)
+  local seen_701 = false
+  for i = 1, #state.get_ui_snapshot().legions[1].members do
+    if state.get_ui_snapshot().legions[1].members[i].mf_cqi == 701 then seen_701 = true end
+  end
+  eq("disband pending force not in snapshot", seen_701, false)
+
+  -- 引擎同步移除后清理 pending 标记
+  table.remove(w.forces, 1)
+  local list = state.get_player_active_forces()
+  eq("disband active list after engine removal", #list, 1)
+  eq("disband active remaining mf", list[1].mf_cqi, 702)
+end
+
+do
+  -- 最后一名成员被裁撤：清空军团指令与战后标记
+  local w = new_disband_world()
+  local lid = state.create_legion("单军军团", 701)
+  state.set_legion_directive(lid, { mode = "garrison", province_key = "reikland" })
+  state.set_post_battle_legion(lid)
+  local ok, info = state.disband_force(701, 1701)
+  eq("disband last ok", ok, true)
+  eq("disband last empty members", #state.get_legion(lid).members, 0)
+  eq("disband last leader nil", state.get_legion(lid).leader_mf_cqi, nil)
+  eq("disband last directive cleared", state.get_legion(lid).directive.mode, "none")
+  eq("disband last post battle cleared", state.get_post_battle_legion(), nil)
+  eq("disband last info", info ~= nil and info.was_leader, true)
+
+  -- pending 过滤有上限，不会永久隐藏
+  local shown = false
+  for i = 1, 25 do
+    local l2 = state.get_player_active_forces()
+    for j = 1, #l2 do
+      if l2[j].mf_cqi == 701 then shown = true end
+    end
+  end
+  eq("disband pending expires after checks", shown, true)
+end
+
+do
+  -- 失败场景：战斗守卫 / 非玩家回合 / 找不到军队 / kill 失败
+  local w = new_disband_world({ battle_active = true })
+  local lid = state.create_legion("军团", 701)
+  local ok, err = state.disband_force(701, 1701)
+  eq("disband battle active rejected", ok, false)
+  eq("disband battle active err", err, "err_disband_battle")
+  eq("disband battle active no kill", #w.kill_calls, 0)
+
+  w.battle_active = false
+  w.processing_battle = true
+  ok, err = state.disband_force(701, 1701)
+  eq("disband processing battle rejected", ok, false)
+  eq("disband processing battle err", err, "err_disband_battle")
+
+  w.processing_battle = false
+  w.player_turn = false
+  ok, err = state.disband_force(701, 1701)
+  eq("disband non player turn rejected", ok, false)
+  eq("disband non player turn err", err, "err_not_player_turn")
+
+  w.player_turn = true
+  ok, err = state.disband_force(999, 0)
+  eq("disband unknown force rejected", ok, false)
+  eq("disband unknown force err", err, "err_no_force")
+
+  w.kill_result = false
+  ok, err = state.disband_force(701, 1701)
+  eq("disband kill failed rejected", ok, false)
+  eq("disband kill failed err", err, "err_disband_failed")
+  eq("disband kill failed keeps member", #state.get_legion(lid).members, 1)
+
+  state.set_env({})
+  ok, err = state.disband_force(701, 1701)
+  eq("disband no engine err", ok, false)
+  eq("disband no engine err key", err, "err_no_engine")
+end
+
 print(string.format("SUMMARY: %d passed, %d failed", passed, failed))
 return failed

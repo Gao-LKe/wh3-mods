@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<layout version="142" comment="" precache_condition="">
+	<hierarchy>
+		<root this="D0386A35-4903-4005-925128028F32ADCB">
+			<legion_mg_footer this="22BC7849-AF21-4942-B011D5BF2D4FCB1A"/>
+		</root>
+	</hierarchy>
+	<components>
+		<legion_mg_footer this="22BC7849-AF21-4942-B011D5BF2D4FCB1A" id="legion_mg_footer" priority="120" tooltipslocalised="true"
+			uniqueguid="22BC7849-AF21-4942-B011D5BF2D4FCB1A" currentstate="9B9D025B-49AA-41F5-83B8662B48B51144" defaultstate="9B9D025B-49AA-41F5-83B8662B48B51144">
+			<componentimages>
+				<component_image this="430392DD-07B2-4977-863ECAA2C62D075E" uniqueguid="430392DD-07B2-4977-863ECAA2C62D075E" imagepath="ui/skins/default/legion_manager_footer_bg.png"/>
+			</componentimages>
+			<states>
+				<active this="9B9D025B-49AA-41F5-83B8662B48B51144" name="active" uniqueguid="9B9D025B-49AA-41F5-83B8662B48B51144" width="998" height="42" interactive="false">
+					<imagemetrics>
+						<image this="A4F42F36-A2EE-43AA-BB49FF66014B39D3" uniqueguid="A4F42F36-A2EE-43AA-BB49FF66014B39D3" componentimage="430392DD-07B2-4977-863ECAA2C62D075E" width="998" height="42" colour="#FFFFFFFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+					</imagemetrics>
+				</active>
+			</states>
+		</legion_mg_footer>
+		<root this="D0386A35-4903-4005-925128028F32ADCB" id="root" uniqueguid="D0386A35-4903-4005-925128028F32ADCB" tooltipslocalised="true"
+			currentstate="407C3174-5CE5-4486-9A6A6AC50D45D2CA" defaultstate="407C3174-5CE5-4486-9A6A6AC50D45D2CA">
+			<states>
+				<newstate this="407C3174-5CE5-4486-9A6A6AC50D45D2CA" name="NewState" uniqueguid="407C3174-5CE5-4486-9A6A6AC50D45D2CA"
+					width="1600" height="900" interactive="false"/>
+			</states>
+		</root>
+	</components>
+</layout>
