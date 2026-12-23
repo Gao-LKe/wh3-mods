@@ -2,7 +2,7 @@
 
 - src/ui/skins/default/legion_manager_wheel.png  （64×64 透明底古铜战旗轮盘图标，保留原风格）
 - src/ui/skins/default/legion_manager_*.png      （暗金面板/托盘/渐隐线/胶囊/纤细线性金色图标）
-- dist/!legion_manager.png                       （512×512 中英双语封面图，保留原风格）
+- dist/legion_manager.png                        （512×512 中英双语封面图，保留原风格）
 
 用法：
     uv run --no-project --with pillow python tools/gen_assets.py
@@ -779,7 +779,7 @@ def gen_cover():
     draw.text((sx, sy), sub, font=f_en, fill=(232, 218, 191, 255))
 
     cover = base.resize((size, size), Image.LANCZOS).convert("RGB")
-    out = os.path.join(ROOT, "dist", "!legion_manager.png")
+    out = os.path.join(ROOT, "dist", "legion_manager.png")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     cover.save(out, "PNG", optimize=True)
     print("Wrote", out, os.path.getsize(out), "bytes")

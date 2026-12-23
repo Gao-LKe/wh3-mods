@@ -2,8 +2,9 @@
 -- 职责：
 --   1. 两级调度器：顶层按军团隔离的 Task 状态机队列 + 底层单飞 Step 执行器（400ms 起动探针 + 8s 移动兜底）；
 --   2. 战术协同：远距向心推进、接敌区 R=3 扇形分位铺桩（遇阻自动换侧翼点）、5 格支援圈过半判定、主帅压轴主攻（无 AP 按战力轮换）与敌逃直追；
---   3. 战后收队：PendingBattle 记录接战军团，覆盖自动战斗（一次性 BattleCompleted）与手动战斗（first_tick 恢复），战后默认跟随主帅；
---   4. 1 跳行省静态邻接图缓存与 UI 目标查询。
+--   3. 战后收队：PendingBattle 记录接战军团，覆盖自动战斗（一次性 BattleCompleted）与手动战斗（first_tick 恢复），战后规划通过注入回调交给上层 legion_ops；
+--   4. 仅暴露执行类接口：execute_follow / execute_combat / execute_defend / execute_attack / prepare_legion / begin_turn / cancel_* / is_busy / inspect_target / has_pending_follow_changes / take_post_battle_legion；
+--      目标选取、每回合规划、指令校验、写入 state 与目标查询由上层 legion_ops.lua 负责。
 -- WH3 硬约束：不使用 string.find；不使用 math.huge；事件回调不按 table 判定 context；cco 直接判 ~= nil。
 
 local M = {}
@@ -14,20 +15,18 @@ local DEBUG_LOG = false
 local env = {}
 local state = nil
 local on_status = nil
+local on_post_battle_handler = nil
 
--- 顶层 Task 队列（按军团隔离）与底层单飞 Step 状态
-local task_queue = {}
-local current_task = nil
-local in_flight = nil
-local busy = false
+-- 每军团执行通道（deque：队首 P1 指令任务，队尾 P0 常驻后台跟随任务）
+local lanes = {}
+local primary_active = false
 local step_seq = 0
 
 -- 运行期临时监听与战后一次性监听（平时常驻监听数为 0）
 local guards = {}
 local post_battle_armed = false
 
--- 静态行省邻接图缓存（单局战役拓扑不变，init 时重置以兼容离线测试切换世界）
-local cached_prov_graph = nil
+-- 静态行省邻接图缓存（由上层 legion_ops 维护）
 -- 兵种阶位缓存（unit_key -> tier），set_env/init 时重置
 local unit_tier_cache = {}
 
@@ -63,7 +62,6 @@ local SKIP_DELAY_MS = 10
 
 -- 战役空间几何常量
 local SAME_POS_EPS = 0.25
-local BIG_DISTANCE = 1e12
 local FOLLOW_RING_RADIUS = 2
 local FOLLOW_STOP_SQ = 3 * 3
 local SUPPORT_RING_RADIUS = 3
@@ -71,7 +69,6 @@ local ENGAGE_RADIUS_SQ = 5 * 5
 local RETREAT_DETECT_SQ = 2 * 2
 local MAX_CHASE_ROUNDS = 3
 local MAX_SPOT_TRIES = 2
-local NEARBY_PROVINCE_HOPS = 1
 
 -- 朝向目标点的有界圆扩展搜索参数（限制半径、方向数与查询总数，保证有限且开销可控）
 local MOVE_SEARCH_RADIUS_CAP = 36
@@ -97,9 +94,22 @@ local ONE_SHOT_DIRECTIVE_MODES = { attack = true }
 -- 基础指令类型：上层指令（跟随/驻守/攻占/合击等）只能通过这两种底层步骤操纵军队
 local STEP_KIND_MOVE = "move"
 local STEP_KIND_ATTACK = "attack"
+-- next_step 返回第二值 WAIT_TURN 表示本回合无法行动（无 AP/手动控制等），任务保留在队列等待下回合
+local WAIT_TURN = "wait"
 
--- 驻守自动分估算：兵种阶位权重 / 兵种经验加成 / 领主与英雄等级分 / 避战阈值
-local AUTO_SCORE_AVOID_RATIO = 0.65
+-- 敌军目标失效原因：出现这些 reason 时说明目标已不可攻击
+local TARGET_FAILED_REASONS = {
+  gone = true,
+  changed = true,
+  friendly = true,
+  peace = true,
+  invisible = true,
+  cleared = true,
+  bad_target = true,
+  invalid = true,
+}
+
+-- 自动分估算（下层只读能力）：兵种阶位权重 / 兵种经验加成 / 领主与英雄等级分
 local UNIT_TIER_WEIGHTS = { 1.0, 1.5, 2.2, 3.2, 4.5 }
 local UNIT_RANK_BONUS = 0.06
 local LORD_BASE_SCORE = 2.0
@@ -408,19 +418,6 @@ local function entity_pos(obj)
   return x, y
 end
 
--- 仅使用 logical 坐标（选敌距离口径，禁止回退 display/position 坐标）
-local function logical_pos(obj)
-  if obj == nil then
-    return nil, nil
-  end
-  local x = first_number(obj, { "logical_position_x" })
-  local y = first_number(obj, { "logical_position_y" })
-  if x == nil or y == nil then
-    return nil, nil
-  end
-  return x, y
-end
-
 local function get_region_pos(region)
   if region == nil then
     return nil, nil
@@ -433,18 +430,6 @@ local function get_region_pos(region)
     end
   end
   return nil, nil
-end
-
--- 城池选敌坐标：只读 settlement 的 logical 坐标
-local function get_region_logical_pos(region)
-  if region == nil then
-    return nil, nil
-  end
-  local settlement = safe_call(region, "settlement")
-  if settlement == nil then
-    return nil, nil
-  end
-  return logical_pos(settlement)
 end
 
 local function char_province_key(char)
@@ -493,14 +478,6 @@ local function dist_sq(ax, ay, bx, by)
   local dx = (ax or 0) - (bx or 0)
   local dy = (ay or 0) - (by or 0)
   return dx * dx + dy * dy
-end
-
--- 选敌距离：任一坐标缺失一律按 BIG_DISTANCE 排在最后（不把 nil 当 0 参与计算）
-local function distance_or_big(ax, ay, bx, by)
-  if ax == nil or ay == nil or bx == nil or by == nil then
-    return BIG_DISTANCE
-  end
-  return dist_sq(ax, ay, bx, by)
 end
 
 -- ---------------- 军队/目标实时读取 ----------------
@@ -668,7 +645,14 @@ local function inspect_region_target(target)
   if region == nil then
     return { ok = false, reason = "gone", clear = true }
   end
+  if safe_call(region, "is_null_interface") == true then
+    return { ok = false, reason = "gone", clear = true }
+  end
   if safe_call(region, "is_abandoned") == true then
+    return { ok = false, reason = "gone", clear = true }
+  end
+  local settlement = safe_call(region, "settlement")
+  if settlement == nil or safe_call(settlement, "is_null_interface") == true then
     return { ok = false, reason = "gone", clear = true }
   end
   local owner = safe_call(region, "owning_faction")
@@ -742,7 +726,7 @@ local function collect_legion_members(legion)
   return list
 end
 
--- ---------------- 自动分估算（驻守避战判定） ----------------
+-- ---------------- 自动分估算（下层只读能力，供上层选目标/避战决策） ----------------
 
 local function clamp_tier(value)
   local tier = to_int(value) or 1
@@ -991,7 +975,49 @@ local function can_char_reach_position(info, x, y)
   return nil
 end
 
--- 沿锚点 (tx,ty) 到角色连线的反方向，从 min_r 向外搜索角色本回合可达的最近点（最多 6 个回退候选，半径有上限）
+-- 地理/寻路上是否有可能到达（不受本回合行动力限制，原版 model 接口）
+local function can_ever_reach_position(info, x, y)
+  if info == nil or info.gen == nil or x == nil or y == nil then
+    return nil
+  end
+  local cm = env.cm
+  local model = cm ~= nil and safe_call(cm, "model") or nil
+  if model == nil then
+    return nil
+  end
+  local ok, can = pcall(function()
+    return model:character_can_ever_reach_position(info.gen, x, y)
+  end)
+  if ok and type(can) == "boolean" then
+    return can
+  end
+  return nil
+end
+
+-- 移动可达性分类：
+--   "now"   本回合行动力可直接到达；
+--   "later" 地理可达但本回合行动力不足（直接 move_to 交引擎沿真实路径推进，走到行动力尽头）；
+--   "never" 地理不可达；
+--   nil     AP 为 0 或接口不可用，交由调用方兜底。
+local function classify_position(info, x, y)
+  if info == nil or info.gen == nil or x == nil or y == nil or info.ap <= 0 then
+    return nil
+  end
+  local now = can_char_reach_position(info, x, y)
+  if now == true then
+    return "now"
+  end
+  local ever = can_ever_reach_position(info, x, y)
+  if ever == true then
+    return "later"
+  end
+  if ever == false then
+    return "never"
+  end
+  return nil
+end
+
+-- 沿锚点 (tx,ty) 到角色连线的反方向，从 min_r 向外搜索角色可达（本回合或地理可达）的最近点（最多 6 个回退候选，半径有上限）
 local function build_nearest_reachable_candidates(info, tx, ty, min_r)
   local out = {}
   if info == nil or tx == nil or ty == nil then
@@ -1019,8 +1045,8 @@ local function build_nearest_reachable_candidates(info, tx, ty, min_r)
     local k = tostring(px) .. ":" .. tostring(py)
     if not seen[k] and not (px == math.floor(sx + 0.5) and py == math.floor(sy + 0.5)) then
       seen[k] = true
-      local can = can_char_reach_position(info, px, py)
-      if can ~= false then
+      local cls = classify_position(info, px, py)
+      if cls ~= "never" then
         out[#out + 1] = { x = px, y = py, key = k }
         if #out >= 6 then
           break
@@ -1029,7 +1055,12 @@ local function build_nearest_reachable_candidates(info, tx, ty, min_r)
     end
   end
   if #out == 0 then
-    out = build_step_candidates(sx, sy, tx, ty, { 10, 6, 3 })
+    local steps = build_step_candidates(sx, sy, tx, ty, { 10, 6, 3 })
+    for i = 1, #steps do
+      if classify_position(info, steps[i].x, steps[i].y) ~= "never" then
+        out[#out + 1] = steps[i]
+      end
+    end
   end
   return out
 end
@@ -1083,12 +1114,12 @@ local function find_circle_expand_point(info, ax, ay, min_r, budget)
       local k = tostring(px) .. ":" .. tostring(py)
       if not seen[k] and not (px == bx_i and py == by_i) then
         seen[k] = true
-        local can = can_char_reach_position(info, px, py)
-        if can == nil then
+        local cls = classify_position(info, px, py)
+        if cls == nil then
           -- 可达性接口不可用：不做采样，交由上层兜底
           return nil
         end
-        if can == true then
+        if cls ~= "never" then
           local dsq = (px - bx) * (px - bx) + (py - by) * (py - by)
           if best == nil or dsq < best_dsq then
             best = { x = px, y = py, key = k }
@@ -1108,10 +1139,11 @@ local function find_circle_expand_point(info, ax, ay, min_r, budget)
   return nil
 end
 
--- 统一的「向锚点移动」候选点规划（上层跟随/防守/扇形铺开/靠近共用）：
--- 1) 锚点可直接到达 -> 直达锚点（环位场景优先所有可直接到达的环位）；
--- 2) 不可直达 -> 对目标做有界圆扩展，取可达前沿点（本回合走到行动力尽头，下回合重算）；
--- 3) 兜底链：沿直线采样最近可达点 -> 锚点/环位本身交给引擎路径规划（引擎拒绝时由上层换候选）。
+-- 统一的「向锚点移动」候选点规划（跟随/防守/扇形铺开/靠近共用）：
+-- 1) 地理可达但本回合 AP 不足（"later"）-> 直接返回目标点，由 cm:move_to 交给引擎沿真实路径推进，本回合走到行动力尽头；
+-- 2) 本回合可直接到达（"now"）-> 直达目标（环位场景优先所有本回合可直达的环点）；
+-- 3) 地理不可达（"never"）-> 以目标为圆心有界圆扩展找周边可站立的可达点，再走直线回退；
+-- 4) 可达性接口不可用（nil）-> 保持旧兜底，把目标点交给引擎路径规划。
 -- 所有搜索半径与查询次数均有上限，不会无界扩大。
 local function build_reachable_move_candidates(info, tx, ty, ref_x, ref_y, ring_radius, slot_idx, occupied, max_ring_cands)
   local out = {}
@@ -1136,43 +1168,59 @@ local function build_reachable_move_candidates(info, tx, ty, ref_x, ref_y, ring_
       tx, ty, ref_x, ref_y,
       ring_radius, slot_idx, occupied, max_ring_cands or MAX_SPOT_TRIES
     )
-    -- 1) 可直接到达的环点优先
-    local direct_any = false
+    local now_pts = {}
+    local later_pts = {}
+    local unknown_count = 0
     for i = 1, #ring do
       local pt = ring[i]
-      if can_char_reach_position(info, pt.x, pt.y) == true then
-        append(pt.x, pt.y)
-        direct_any = true
+      local cls = classify_position(info, pt.x, pt.y)
+      if cls == "now" then
+        now_pts[#now_pts + 1] = pt
+      elseif cls == "later" then
+        later_pts[#later_pts + 1] = pt
+      elseif cls == nil then
+        unknown_count = unknown_count + 1
       end
     end
-    -- 2) 环点均不可直达：对每个环点做有界圆扩展找可达前沿交点
-    if not direct_any then
-      for i = 1, #ring do
-        if budget.left <= 0 then
-          break
-        end
-        local expand = find_circle_expand_point(info, ring[i].x, ring[i].y, 1, budget)
-        if expand ~= nil then
-          append(expand.x, expand.y)
-        end
+    -- 1) 本回合可直接到达的环点优先
+    for i = 1, #now_pts do
+      append(now_pts[i].x, now_pts[i].y)
+    end
+    -- 2) 没有本回合直达环点时，可达但 AP 不足的环点直接交引擎按真实路径推进
+    if #now_pts == 0 then
+      for i = 1, #later_pts do
+        append(later_pts[i].x, later_pts[i].y)
       end
     end
-    -- 3) 兜底：直线最近可达点 + 环点本身交给引擎路径规划
-    local fallback = build_nearest_reachable_candidates(info, tx, ty, ring_radius)
-    for i = 1, #fallback do
-      append(fallback[i].x, fallback[i].y)
-    end
-    if not direct_any then
-      for i = 1, #ring do
-        append(ring[i].x, ring[i].y)
+    -- 3) 环点全部地理不可达（或接口不可用）：有界圆扩展 + 直线回退兜底
+    if #now_pts == 0 and #later_pts == 0 then
+      if unknown_count == 0 then
+        for i = 1, #ring do
+          if budget.left <= 0 then
+            break
+          end
+          local expand = find_circle_expand_point(info, ring[i].x, ring[i].y, 1, budget)
+          if expand ~= nil then
+            append(expand.x, expand.y)
+          end
+        end
+      end
+      local fallback = build_nearest_reachable_candidates(info, tx, ty, ring_radius)
+      for i = 1, #fallback do
+        append(fallback[i].x, fallback[i].y)
+      end
+      if unknown_count > 0 then
+        for i = 1, #ring do
+          append(ring[i].x, ring[i].y)
+        end
       end
     end
     return out
   end
 
-  -- 单点目标 A：直达 -> 有界圆扩展 -> 直线回退 -> 引擎直投
-  local direct = can_char_reach_position(info, tx, ty)
-  if direct == true then
+  -- 单点目标 A
+  local cls = classify_position(info, tx, ty)
+  if cls == "now" then
     append(tx, ty)
     local fallback = build_nearest_reachable_candidates(info, tx, ty, 3)
     for i = 1, #fallback do
@@ -1180,7 +1228,12 @@ local function build_reachable_move_candidates(info, tx, ty, ref_x, ref_y, ring_
     end
     return out
   end
-  if direct == false then
+  if cls == "later" then
+    -- 地理可达但本回合行动力不足：直接交给引擎寻路
+    append(tx, ty)
+    return out
+  end
+  if cls == "never" then
     local expand = find_circle_expand_point(info, tx, ty, 1, budget)
     if expand ~= nil then
       append(expand.x, expand.y)
@@ -1189,7 +1242,6 @@ local function build_reachable_move_candidates(info, tx, ty, ref_x, ref_y, ring_
     for i = 1, #fallback do
       append(fallback[i].x, fallback[i].y)
     end
-    append(tx, ty)
     return out
   end
   -- 可达性接口不可用：不做采样，直接交给引擎
@@ -1197,14 +1249,21 @@ local function build_reachable_move_candidates(info, tx, ty, ref_x, ref_y, ring_
   return out
 end
 
--- ---------------- 两级调度器：底层 Step Runner + 顶层 Task Queue ----------------
+-- ---------------- 每军团执行通道：deque（队首 P1 / 队尾 P0）+ 并发 Step Runner ----------------
 
-local dispatch_next
+local create_follow_task
+local dispatch_lane
+local schedule_lane
+local refresh_primary_state
+local schedule_primary_check
+local request_follow
+local ensure_lane
+local abort_lane_step
+local pause_follow_for_legion
 local finish_step
 local cancel_queue_internal
 local arm_post_battle_listener
 local disarm_post_battle_listener
-local ensure_province_graph
 
 local function new_step(attrs)
   step_seq = step_seq + 1
@@ -1283,16 +1342,10 @@ local function cleanup_step(step)
   step._timeout = nil
 end
 
-local function schedule_advance(delay)
+schedule_lane = function(legion_id, delay)
   local cm = env.cm
   local function advance()
-    if not busy then
-      return
-    end
-    local ok, err = pcall(dispatch_next)
-    if not ok then
-      log("dispatch next failed: " .. tostring(err))
-    end
+    dispatch_lane(legion_id)
   end
   if cm ~= nil and type(cm.real_callback) == "function" then
     local ok = pcall(function()
@@ -1307,24 +1360,73 @@ local function schedule_advance(delay)
 end
 
 local function on_guard_triggered(def)
-  if not busy then
+  if not primary_active then
     return
   end
+  trace("guard triggered event=" .. tostring(def.event) .. " battle=" .. tostring(def.is_battle == true))
+  if not def.is_battle then
+    cancel_queue_internal(def.status)
+    return
+  end
+  -- 战后熔断只作用于接战军团：优先在途 combat 任务所在 lane，其次任一在途 lane，最后任意含 P1 的 lane
   local engaged_legion_id = nil
-  if def.is_battle then
-    if in_flight ~= nil and in_flight.legion_id ~= nil then
-      engaged_legion_id = in_flight.legion_id
-    elseif current_task ~= nil and current_task.legion_id ~= nil then
-      engaged_legion_id = current_task.legion_id
+  for lid, lane in pairs(lanes) do
+    local step = lane.in_flight
+    if step ~= nil and step._task ~= nil and step._task.kind == "combat" then
+      engaged_legion_id = lid
+      break
     end
   end
-  cancel_queue_internal(def.status)
-  if def.is_battle and engaged_legion_id ~= nil then
-    if state ~= nil and type(state.set_post_battle_legion) == "function" then
-      pcall(state.set_post_battle_legion, engaged_legion_id)
+  if engaged_legion_id == nil then
+    for lid, lane in pairs(lanes) do
+      if lane.in_flight ~= nil then
+        engaged_legion_id = lid
+        break
+      end
     end
-    arm_post_battle_listener()
   end
+  if engaged_legion_id == nil then
+    for lid, lane in pairs(lanes) do
+      for i = 1, #lane.tasks do
+        if lane.tasks[i] ~= lane.follow_task then
+          engaged_legion_id = lid
+          break
+        end
+      end
+      if engaged_legion_id ~= nil then
+        break
+      end
+    end
+  end
+  if engaged_legion_id == nil then
+    trace("guard battle no engaged legion; fallback cancel all")
+    cancel_queue_internal(def.status)
+    return
+  end
+  local lane = lanes[engaged_legion_id]
+  local removed = 0
+  local aborted = false
+  if lane ~= nil then
+    for i = #lane.tasks, 1, -1 do
+      if lane.tasks[i] ~= lane.follow_task then
+        table.remove(lane.tasks, i)
+        removed = removed + 1
+      end
+    end
+    aborted = abort_lane_step(lane)
+    lane.follow_idle = true
+    if type(lane.follow_task.reset) == "function" then
+      lane.follow_task:reset()
+    end
+  end
+  trace("guard battle scoped legion=" .. tostring(engaged_legion_id)
+    .. " removed_p1=" .. tostring(removed) .. " aborted_step=" .. tostring(aborted))
+  refresh_primary_state(false)
+  notify_status(def.status)
+  if state ~= nil and type(state.set_post_battle_legion) == "function" then
+    pcall(state.set_post_battle_legion, engaged_legion_id)
+  end
+  arm_post_battle_listener()
 end
 
 local function add_guard_listeners()
@@ -1389,6 +1491,16 @@ disarm_post_battle_listener = function()
   end
 end
 
+local function run_post_battle_handler()
+  if type(on_post_battle_handler) ~= "function" then
+    return
+  end
+  local ok, err = pcall(on_post_battle_handler)
+  if not ok then
+    log("post battle handler failed: " .. tostring(err))
+  end
+end
+
 arm_post_battle_listener = function()
   local core = env.core
   if core == nil or type(core.add_listener) ~= "function" then
@@ -1408,14 +1520,14 @@ arm_post_battle_listener = function()
         if cm ~= nil and type(cm.callback) == "function" then
           local ok_cb = pcall(function()
             cm:callback(function()
-              pcall(M.on_post_battle)
+              run_post_battle_handler()
             end, 0.5, POST_BATTLE_CB_NAME)
           end)
           if ok_cb then
             return
           end
         end
-        pcall(M.on_post_battle)
+        run_post_battle_handler()
       end,
       false
     )
@@ -1423,6 +1535,18 @@ arm_post_battle_listener = function()
   if ok then
     post_battle_armed = true
   end
+end
+
+local function lane_has_task(lane, task)
+  if lane == nil or task == nil then
+    return false
+  end
+  for i = 1, #lane.tasks do
+    if lane.tasks[i] == task then
+      return true
+    end
+  end
+  return false
 end
 
 finish_step = function(step, reason)
@@ -1442,22 +1566,24 @@ finish_step = function(step, reason)
     end
   end
   cleanup_step(step)
-  if in_flight == step then
-    in_flight = nil
+  local lane = step.legion_id ~= nil and lanes[step.legion_id] or nil
+  if lane ~= nil and lane.in_flight == step then
+    lane.in_flight = nil
   end
   local owner_task = step._task
-  if owner_task ~= nil and owner_task == current_task and type(owner_task.on_step_done) == "function" then
+  if lane ~= nil and owner_task ~= nil and lane_has_task(lane, owner_task)
+    and type(owner_task.on_step_done) == "function" then
     local ok, err = pcall(owner_task.on_step_done, owner_task, step, reason)
     if not ok then
       log("task on_step_done failed: " .. tostring(err))
     end
   end
-  if busy then
+  if lane ~= nil then
     local delay = SKIP_DELAY_MS
     if reason == "halt" or reason == "timeout" then
       delay = NEXT_STEP_DELAY_MS
     end
-    schedule_advance(delay)
+    schedule_lane(step.legion_id, delay)
   end
 end
 
@@ -1682,117 +1808,361 @@ local function run_step(step)
   finish_step(step, "unknown")
 end
 
-dispatch_next = function()
-  if not busy then
+-- ---------------- 每军团执行通道实现 ----------------
+
+local function remove_lane_primary_tasks(lane)
+  if lane == nil then
+    return false
+  end
+  local removed = false
+  for i = #lane.tasks, 1, -1 do
+    if lane.tasks[i] ~= lane.follow_task then
+      table.remove(lane.tasks, i)
+      removed = true
+    end
+  end
+  return removed
+end
+
+local function has_primary_tasks()
+  for _, lane in pairs(lanes) do
+    for i = 1, #lane.tasks do
+      if lane.tasks[i] ~= lane.follow_task then
+        return true
+      end
+    end
+    local step = lane.in_flight
+    if step ~= nil and step._task ~= nil and step._task ~= lane.follow_task then
+      return true
+    end
+  end
+  return false
+end
+
+refresh_primary_state = function(notify)
+  local active = has_primary_tasks()
+  if active and not primary_active then
+    primary_active = true
+    disarm_post_battle_listener()
+    add_guard_listeners()
+    notify_status("orders_started")
+  elseif not active and primary_active then
+    primary_active = false
+    remove_guard_listeners()
+    if notify ~= false then
+      notify_status("orders_done")
+    end
+  end
+  return active
+end
+
+schedule_primary_check = function(delay)
+  local cm = env.cm
+  local function check()
+    refresh_primary_state(true)
+  end
+  if cm ~= nil and type(cm.real_callback) == "function" then
+    local ok = pcall(function()
+      cm:real_callback(check, delay or SKIP_DELAY_MS)
+    end)
+    if not ok then
+      check()
+    end
+  else
+    check()
+  end
+end
+
+abort_lane_step = function(lane)
+  if lane == nil or lane.in_flight == nil then
+    return false
+  end
+  local step = lane.in_flight
+  lane.in_flight = nil
+  step._finished = true
+  if step.mf_cqi ~= nil then
+    clear_scripted_guard(step.mf_cqi, step.token, 0)
+  end
+  cleanup_step(step)
+  return true
+end
+
+ensure_lane = function(legion_id)
+  local id = to_int(legion_id)
+  if id == nil then
+    return nil
+  end
+  local lane = lanes[id]
+  if lane == nil then
+    local follow = create_follow_task(id)
+    follow.priority = 0
+    follow.is_background = true
+    lane = {
+      legion_id = id,
+      tasks = { follow }, -- deque：队尾常驻 P0 跟随，P1 指令插入队首
+      follow_task = follow,
+      follow_idle = true,
+      in_flight = nil,
+    }
+    lanes[id] = lane
+  end
+  return lane
+end
+
+request_follow = function(legion_id)
+  local lane = ensure_lane(legion_id)
+  if lane == nil then
     return
   end
-  while busy do
-    if current_task == nil then
-      if #task_queue == 0 then
-        remove_guard_listeners()
-        busy = false
-        notify_status("orders_done")
-        return
-      end
-      current_task = table.remove(task_queue, 1)
-    end
-    local ok_next, step = pcall(current_task.next_step, current_task)
-    if not ok_next then
-      log("task next_step error: " .. tostring(step))
-      current_task = nil
-    elseif step == nil then
-      local finished_task = current_task
-      current_task = nil
-      if finished_task ~= nil and type(finished_task.on_finish) == "function" then
-        local ok_fin, err_fin = pcall(finished_task.on_finish, finished_task)
-        if not ok_fin then
-          log("task on_finish error: " .. tostring(err_fin))
-        end
-      end
-    else
-      step._task = current_task
-      in_flight = step
-      local ok_run, err_run = pcall(run_step, step)
-      if not ok_run then
-        log("run step failed: " .. tostring(err_run))
-        finish_step(step, "error")
-      end
-      return
+  local aborted_follow_step = false
+  if lane.in_flight ~= nil and lane.in_flight._task == lane.follow_task then
+    abort_lane_step(lane)
+    aborted_follow_step = true
+  end
+  if type(lane.follow_task.reset) == "function" then
+    lane.follow_task:reset()
+  end
+  lane.follow_idle = false
+  trace("request_follow legion=" .. tostring(legion_id)
+    .. " aborted_follow_step=" .. tostring(aborted_follow_step)
+    .. " pending_primary=" .. tostring(#lane.tasks > 1))
+  dispatch_lane(lane.legion_id)
+end
+
+-- 主帅被玩家手动移动：队列内所有非跟随任务转为等待，保留任务与指令直至下回合
+local function wait_primary_for_manual_leader(legion_id)
+  local id = to_int(legion_id)
+  local lane = id ~= nil and lanes[id] or nil
+  if lane == nil then
+    trace("manual leader wait legion=" .. tostring(legion_id) .. " no lane")
+    return false
+  end
+  local aborted_step = false
+  if lane.in_flight ~= nil then
+    aborted_step = abort_lane_step(lane)
+  end
+  local turn = current_turn_number()
+  local changed = false
+  local waiting_tasks = 0
+  for i = 1, #lane.tasks do
+    local task = lane.tasks[i]
+    if task ~= lane.follow_task then
+      task.waiting = true
+      task.manual_wait_turn = turn
+      changed = true
+      waiting_tasks = waiting_tasks + 1
     end
   end
+  if type(lane.follow_task.reset) == "function" then
+    lane.follow_task:reset()
+  end
+  lane.follow_idle = true
+  trace("manual leader wait legion=" .. tostring(legion_id)
+    .. " aborted_step=" .. tostring(aborted_step)
+    .. " waiting_p1=" .. tostring(waiting_tasks))
+  return changed
+end
+
+pause_follow_for_legion = function(legion_id)
+  local id = to_int(legion_id)
+  local lane = id ~= nil and lanes[id] or nil
+  if lane == nil then
+    return false
+  end
+  local changed = false
+  if lane.in_flight ~= nil and lane.in_flight._task == lane.follow_task then
+    abort_lane_step(lane)
+    changed = true
+  end
+  if not lane.follow_idle then
+    lane.follow_idle = true
+    changed = true
+  end
+  if type(lane.follow_task.reset) == "function" then
+    lane.follow_task:reset()
+  end
+  return changed
+end
+
+local function remove_lane_task(lane, task)
+  if lane == nil or task == nil then
+    return nil
+  end
+  for i = 1, #lane.tasks do
+    if lane.tasks[i] == task then
+      return table.remove(lane.tasks, i)
+    end
+  end
+  return nil
+end
+
+local function submit_primary_task(task)
+  if task == nil then
+    return
+  end
+  local lane = ensure_lane(task.legion_id)
+  if lane == nil then
+    return
+  end
+  -- 指令互斥：移除该军团旧 P1 任务（保留队尾 P0）
+  local had_old_primary = remove_lane_primary_tasks(lane)
+  if lane.in_flight ~= nil then
+    local owner = lane.in_flight._task
+    if had_old_primary or owner ~= lane.follow_task then
+      abort_lane_step(lane)
+      if owner == lane.follow_task then
+        lane.follow_idle = true
+        if type(lane.follow_task.reset) == "function" then
+          lane.follow_task:reset()
+        end
+      end
+    elseif owner == lane.follow_task then
+      -- 主任务抢占在途后台跟随
+      abort_lane_step(lane)
+      lane.follow_idle = true
+      if type(lane.follow_task.reset) == "function" then
+        lane.follow_task:reset()
+      end
+    end
+  end
+  task.priority = task.priority or 1
+  task.waiting = false
+  table.insert(lane.tasks, 1, task) -- push_front P1
+  refresh_primary_state(true)
+  dispatch_lane(lane.legion_id)
 end
 
 local function submit_task(task)
   if task == nil then
     return
   end
-  task_queue[#task_queue + 1] = task
+  if task.kind == "follow" then
+    request_follow(task.legion_id)
+  else
+    submit_primary_task(task)
+  end
 end
 
-local function start_scheduler()
-  if busy or (current_task == nil and #task_queue == 0) then
+dispatch_lane = function(legion_id)
+  local id = to_int(legion_id)
+  local lane = id ~= nil and lanes[id] or nil
+  if lane == nil or lane.in_flight ~= nil then
     return
   end
-  disarm_post_battle_listener()
-  busy = true
-  add_guard_listeners()
-  notify_status("orders_started")
-  local ok, err = pcall(dispatch_next)
-  if not ok then
-    log("start scheduler failed: " .. tostring(err))
-    cancel_queue_internal("orders_cancelled")
+  while true do
+    -- 队首 P1 正常优先；若 P1 处于 waiting，则跳过去调度队尾 P0 跟随
+    local head = nil
+    for i = 1, #lane.tasks do
+      local task = lane.tasks[i]
+      if task == lane.follow_task then
+        if not lane.follow_idle then
+          head = task
+        end
+        break
+      end
+      if not task.waiting then
+        head = task
+        break
+      end
+    end
+    if head == nil then
+      return
+    end
+    local ok_next, step, flag = pcall(head.next_step, head)
+    if not ok_next then
+      log("task next_step error: " .. tostring(step))
+      if head == lane.follow_task then
+        lane.follow_idle = true
+        return
+      end
+      remove_lane_task(lane, head)
+      refresh_primary_state(true)
+    elseif step ~= nil then
+      step._task = head
+      if step.legion_id == nil then
+        step.legion_id = lane.legion_id
+      end
+      lane.in_flight = step
+      local ok_run, err_run = pcall(run_step, step)
+      if not ok_run then
+        log("run step failed: " .. tostring(err_run))
+        finish_step(step, "error")
+      end
+      return
+    elseif flag == WAIT_TURN then
+      if head == lane.follow_task then
+        lane.follow_idle = true
+        return
+      end
+      head.waiting = true
+      trace("task wait legion=" .. tostring(legion_id) .. " kind=" .. tostring(head.kind)
+        .. " waiting_p1=" .. tostring(head ~= lane.follow_task))
+      -- P1 本轮无法行动：保留任务，让队尾 P0 跟随有机会收拢副队
+      if type(lane.follow_task.reset) == "function" then
+        lane.follow_task:reset()
+      end
+      lane.follow_idle = false
+    else
+      if head == lane.follow_task then
+        lane.follow_idle = true
+        return
+      end
+      local finished_task = remove_lane_task(lane, head)
+      trace("task done legion=" .. tostring(legion_id) .. " kind=" .. tostring(head.kind))
+      if type(finished_task.on_finish) == "function" then
+        local ok_fin, err_fin = pcall(finished_task.on_finish, finished_task)
+        if not ok_fin then
+          log("task on_finish error: " .. tostring(err_fin))
+        end
+      end
+      refresh_primary_state(true)
+      -- P1 完成，回落队尾 P0 跟随
+      if type(lane.follow_task.reset) == "function" then
+        lane.follow_task:reset()
+      end
+      lane.follow_idle = false
+    end
   end
 end
 
 cancel_queue_internal = function(status_key)
-  local was_busy = busy or in_flight ~= nil or current_task ~= nil or #task_queue > 0
-  task_queue = {}
-  current_task = nil
-  if in_flight ~= nil then
-    local step = in_flight
-    in_flight = nil
-    step._finished = true
-    if step.mf_cqi ~= nil then
-      clear_scripted_guard(step.mf_cqi, step.token, 0)
+  local was_active = primary_active
+  for _, lane in pairs(lanes) do
+    remove_lane_primary_tasks(lane)
+    abort_lane_step(lane)
+    lane.follow_idle = true
+    if type(lane.follow_task.reset) == "function" then
+      lane.follow_task:reset()
     end
-    cleanup_step(step)
   end
   remove_guard_listeners()
-  busy = false
-  if was_busy then
+  primary_active = false
+  if was_active then
     notify_status(status_key or "orders_cancelled")
   end
-  return was_busy
+  return was_active
 end
 
--- 精准取消单个军团的排队与在途任务，不连坐其他军团
+-- 精准取消单个军团的 P1 任务与在途 step，不连坐其他军团；队尾 P0 跟随保留
 function M.cancel_legion(legion_id)
   local lid = to_int(legion_id)
   if lid == nil then
     return false
   end
-  local cancelled = false
-  for i = #task_queue, 1, -1 do
-    if task_queue[i].legion_id == lid then
-      table.remove(task_queue, i)
-      cancelled = true
-    end
+  local lane = lanes[lid]
+  if lane == nil then
+    return false
   end
-  if current_task ~= nil and current_task.legion_id == lid then
+  local cancelled = remove_lane_primary_tasks(lane)
+  if abort_lane_step(lane) then
     cancelled = true
-    current_task = nil
-    if in_flight ~= nil then
-      local step = in_flight
-      in_flight = nil
-      step._finished = true
-      if step.mf_cqi ~= nil then
-        clear_scripted_guard(step.mf_cqi, step.token, 0)
-      end
-      cleanup_step(step)
-    end
-    if busy then
-      schedule_advance(SKIP_DELAY_MS)
-    end
+  end
+  lane.follow_idle = true
+  if type(lane.follow_task.reset) == "function" then
+    lane.follow_task:reset()
+  end
+  if cancelled then
+    schedule_primary_check(SKIP_DELAY_MS)
   end
   return cancelled
 end
@@ -1882,10 +2252,12 @@ end
 -- 阶段：上层指令只产出 new_move_step / new_attack_step 基础指令步骤，不直接操作引擎。
 
 -- 任务 1：副队向主帅周围 R=2 扇形靠拢（3 格内不重复移动；blocked 自动尝试备选侧翼点）
-local function create_follow_task(legion_id)
+create_follow_task = function(legion_id)
   local task = {
     kind = "follow",
     legion_id = legion_id,
+    priority = 0,
+    is_background = true,
     done_mf = {},
     tries = {},
     active_mf = nil,
@@ -1893,6 +2265,20 @@ local function create_follow_task(legion_id)
     cand_idx = 0,
     stance_synced = {},
   }
+
+  function task:reset()
+    self.done_mf = {}
+    self.tries = {}
+    self.active_mf = nil
+    self.active_cands = nil
+    self.cand_idx = 0
+    self.stance_synced = {}
+    self.blocked_this_turn = false
+  end
+
+  function task:reset_for_turn()
+    self:reset()
+  end
 
   function task:on_step_done(step, reason)
     local mf = step.mf_cqi
@@ -1906,6 +2292,7 @@ local function create_follow_task(legion_id)
   end
 
   function task:next_step()
+    self.blocked_this_turn = false
     local legion = state ~= nil and state.get_legion(self.legion_id) or nil
     if legion == nil or legion.leader_mf_cqi == nil then
       return nil
@@ -1946,8 +2333,8 @@ local function create_follow_task(legion_id)
       if m.mf_cqi ~= legion.leader_mf_cqi then
         slot_idx = slot_idx + 1
         if not self.done_mf[m.mf_cqi] then
-          if m.ap > 0 and not is_manual_controlled(m.mf_cqi)
-            and dist_sq(m.pos_x, m.pos_y, leader.pos_x, leader.pos_y) > FOLLOW_STOP_SQ then
+          local far = dist_sq(m.pos_x, m.pos_y, leader.pos_x, leader.pos_y) > FOLLOW_STOP_SQ
+          if far and m.ap > 0 and not is_manual_controlled(m.mf_cqi) then
             local cands = build_reachable_move_candidates(
               m,
               leader.pos_x, leader.pos_y,
@@ -1961,10 +2348,18 @@ local function create_follow_task(legion_id)
               occupied[cands[1].key] = true
               return new_move_step(m.mf_cqi, cands[1].x, cands[1].y, { legion_id = self.legion_id })
             end
+            self.blocked_this_turn = true
+          elseif far then
+            -- 无 AP 或玩家手动操作：本回合跳过该成员，保留到下一回合
+            self.blocked_this_turn = true
+          else
+            self.done_mf[m.mf_cqi] = true
           end
-          self.done_mf[m.mf_cqi] = true
         end
       end
+    end
+    if self.blocked_this_turn then
+      return nil, WAIT_TURN
     end
     return nil
   end
@@ -2032,11 +2427,20 @@ local function create_defend_task(legion_id, dest_x, dest_y)
     follow_sub = create_follow_task(legion_id),
   }
 
+  function task:reset_for_turn()
+    self.leader_moved = false
+    if self.follow_sub ~= nil then
+      self.follow_sub:reset_for_turn()
+    end
+  end
+
   function task:on_step_done(step, reason)
-    if not self.leader_moved then
-      self.leader_moved = true
-    else
-      self.follow_sub:on_step_done(step, reason)
+    local legion = state ~= nil and state.get_legion(self.legion_id) or nil
+    local leader_mf = legion ~= nil and legion.leader_mf_cqi or nil
+    if leader_mf == nil or step.mf_cqi ~= leader_mf then
+      if self.follow_sub ~= nil then
+        self.follow_sub:on_step_done(step, reason)
+      end
     end
   end
 
@@ -2045,19 +2449,37 @@ local function create_defend_task(legion_id, dest_x, dest_y)
     if legion == nil or legion.leader_mf_cqi == nil then
       return nil
     end
-    if not self.leader_moved then
-      self.leader_moved = true
-      local leader = get_force_info(legion.leader_mf_cqi)
-      if leader ~= nil and leader.ap > 0 and not is_manual_controlled(leader.mf_cqi)
-        and dist_sq(leader.pos_x, leader.pos_y, dest_x, dest_y) > SAME_POS_EPS then
-        local cands = build_reachable_move_candidates(leader, dest_x, dest_y, nil, nil, 0, 0, nil, 1)
-        local dest = cands[1]
-        if dest ~= nil then
-          return new_move_step(leader.mf_cqi, dest.x, dest.y, { legion_id = self.legion_id })
-        end
-      end
+    if self.follow_sub == nil then
+      self.follow_sub = create_follow_task(self.legion_id)
     end
-    return self.follow_sub:next_step()
+    if not self.leader_moved then
+      local leader = get_force_info(legion.leader_mf_cqi)
+      if leader == nil then
+        return nil
+      end
+      if is_manual_controlled(leader.mf_cqi) then
+        return nil, WAIT_TURN
+      end
+      if dist_sq(leader.pos_x, leader.pos_y, dest_x, dest_y) > SAME_POS_EPS then
+        if leader.ap > 0 then
+          local cands = build_reachable_move_candidates(leader, dest_x, dest_y, nil, nil, 0, 0, nil, 1)
+          local dest = cands[1]
+          if dest ~= nil then
+            return new_move_step(leader.mf_cqi, dest.x, dest.y, { legion_id = self.legion_id })
+          end
+        end
+        return nil, WAIT_TURN
+      end
+      self.leader_moved = true
+    end
+    local s, flag = self.follow_sub:next_step()
+    if s ~= nil then
+      return s
+    end
+    if flag == WAIT_TURN then
+      return nil, WAIT_TURN
+    end
+    return nil
   end
 
   return task
@@ -2103,6 +2525,24 @@ local function can_reach_target(leader, target)
   return false
 end
 
+-- 只读能力：主帅本回合能否攻击到目标（供上层目标选取排序使用）
+function M.can_reach_target_now(legion_id, target)
+  local id = to_int(legion_id)
+  local legion = id ~= nil and state ~= nil and state.get_legion(id) or nil
+  if legion == nil or legion.leader_mf_cqi == nil then
+    return false
+  end
+  local leader = get_force_info(legion.leader_mf_cqi)
+  if leader == nil or leader.ap <= 0 then
+    return false
+  end
+  local normalized = normalize_target(target)
+  if normalized == nil then
+    return false
+  end
+  return can_reach_target(leader, normalized) == true
+end
+
 local function resolve_approach_goal(leader, tx, ty)
   if tx == nil or ty == nil then
     return tx, ty
@@ -2141,17 +2581,21 @@ local function create_combat_task(legion_id, target, opts)
     attacked_in_round = false,
     -- 未进入攻击范围时：主帅先靠近，副队自动跟随
     approach_leader_moved = false,
-    approach_cands = nil,
-    approach_idx = 0,
-    approach_direct_issued = false,
-    approach_fallback = false,
     active_kind = nil,
     attack_dispatched = false,
+    attack_accepted = false,
+    aborted = false,
+    target_lost_reason = nil,
   }
 
   if task.clear_on_finish then
     function task:on_finish()
-      if not self.attack_dispatched then
+      if self.aborted then
+        trace("combat one-shot aborted reason=" .. tostring(self.target_lost_reason)
+          .. " legion=" .. tostring(self.legion_id) .. "; directive already handled")
+        return
+      end
+      if not self.attack_accepted then
         trace("combat one-shot unfinished (approach/staging only) legion=" .. tostring(self.legion_id) .. "; keep directive")
         return
       end
@@ -2165,6 +2609,22 @@ local function create_combat_task(legion_id, target, opts)
     end
   end
 
+  local function fallback_to_approach(self)
+    trace("combat attack blocked; fallback to approach legion=" .. tostring(self.legion_id))
+    self.attack_dispatched = false
+    self.attack_accepted = false
+    self.phase = "approach"
+    self.approach_leader_moved = false
+    self.follow_sub = nil
+    self.active_kind = nil
+    self.positioned = {}
+    self.tried_attackers = {}
+    self.active_mf = nil
+    self.active_cands = nil
+    self.cand_idx = 0
+    self.attacked_in_round = false
+  end
+
   local function reset_round_positioning(self, tx, ty)
     self.anchor_tx = tx
     self.anchor_ty = ty
@@ -2176,28 +2636,64 @@ local function create_combat_task(legion_id, target, opts)
     self.attacked_in_round = false
   end
 
+  function task:reset_for_turn()
+    self.phase = "init"
+    self.chase_round = 1
+    self.anchor_tx = nil
+    self.anchor_ty = nil
+    self.positioned = {}
+    self.tried_attackers = {}
+    self.follow_sub = nil
+    self.active_mf = nil
+    self.active_cands = nil
+    self.cand_idx = 0
+    self.attacked_in_round = false
+    self.approach_leader_moved = false
+    self.active_kind = nil
+    self.attack_dispatched = false
+    self.attack_accepted = false
+    self.aborted = false
+    self.target_lost_reason = nil
+  end
+
   function task:on_step_done(step, reason)
+    if step.kind == STEP_KIND_ATTACK then
+      local r = tostring(reason or "")
+      if r == "blocked" then
+        fallback_to_approach(self)
+        return
+      end
+      if TARGET_FAILED_REASONS[r] then
+        self.aborted = true
+        self.target_lost_reason = r
+        self.attack_dispatched = false
+        trace("combat attack step target failed reason=" .. r
+          .. " legion=" .. tostring(self.legion_id) .. " mf=" .. tostring(step.mf_cqi))
+        return
+      end
+      if r == "halt" or r == "timeout" then
+        self.attack_accepted = true
+        self.attacked_in_round = true
+        trace("combat attack step accepted reason=" .. r
+          .. " legion=" .. tostring(self.legion_id) .. " mf=" .. tostring(step.mf_cqi)
+          .. " phase=" .. tostring(self.phase))
+        return
+      end
+      -- error / skipped / unknown：本次攻击未成功发出，保留指令等待下回合重试/重规划
+      self.aborted = true
+      self.target_lost_reason = r
+      self.attack_dispatched = false
+      trace("combat attack step failed reason=" .. r
+        .. " legion=" .. tostring(self.legion_id) .. " mf=" .. tostring(step.mf_cqi))
+      return
+    end
     if self.phase == "approach" then
       if self.active_kind == "approach_leader" then
-        if not self.approach_fallback and reason == "blocked" then
-          trace("approach engine path blocked; fallback to reachable candidates legion=" .. tostring(self.legion_id))
-          self.approach_fallback = true
-          self.approach_cands = nil
-          self.approach_idx = 0
-          self.active_kind = nil
-          return
-        end
-        if reason == "blocked" and self.approach_cands ~= nil and self.approach_idx < #self.approach_cands then
-          trace("approach leader move blocked; try next candidate idx=" .. tostring(self.approach_idx + 1))
-          return
-        end
         if reason == "blocked" then
-          trace("approach leader all candidates blocked legion=" .. tostring(self.legion_id))
+          trace("approach leader move blocked legion=" .. tostring(self.legion_id))
         end
         self.active_kind = nil
         self.approach_leader_moved = true
-        self.approach_cands = nil
-        self.approach_idx = 0
         self.follow_sub = create_follow_task(self.legion_id)
         return
       end
@@ -2217,41 +2713,21 @@ local function create_combat_task(legion_id, target, opts)
       self.cand_idx = 0
       return
     end
-    if self.phase == "stage_engage" then
-      if reason == "blocked" then
-        -- 底层兜底：攻击指令被引擎忽略（未到达/地形受阻）时回到「主帅靠近」流程
-        trace("stage_engage attack blocked; fallback to approach legion=" .. tostring(self.legion_id)
-          .. " attacker=" .. tostring(step.mf_cqi))
-        self.attack_dispatched = false
-        self.phase = "approach"
-        self.approach_leader_moved = false
-        self.approach_cands = nil
-        self.approach_idx = 0
-        self.approach_direct_issued = false
-        self.approach_fallback = false
-        self.follow_sub = nil
-        self.active_kind = nil
-        self.positioned = {}
-        self.tried_attackers = {}
-        self.active_mf = nil
-        self.active_cands = nil
-        self.cand_idx = 0
-        self.attacked_in_round = false
-        return
-      end
-      self.attacked_in_round = true
-      return
-    end
   end
 
   function task:next_step()
     while true do
+      if self.aborted then
+        return nil
+      end
       local legion = state ~= nil and state.get_legion(self.legion_id) or nil
       if legion == nil or legion.leader_mf_cqi == nil then
         return nil
       end
       local check = inspect_target(self.target)
       if not check.ok then
+        self.aborted = true
+        self.target_lost_reason = tostring(check.reason)
         trace("combat target invalid reason=" .. tostring(check.reason) .. " legion=" .. tostring(self.legion_id))
         if check.clear and self.clear_legion_id ~= nil then
           clear_legion_directive_if_needed(self.clear_legion_id)
@@ -2267,7 +2743,7 @@ local function create_combat_task(legion_id, target, opts)
       if is_manual_controlled(leader.mf_cqi) then
         trace("combat skip: leader manually controlled this turn mf=" .. tostring(leader.mf_cqi)
           .. " legion=" .. tostring(self.legion_id))
-        return nil
+        return nil, WAIT_TURN
       end
       local members = collect_legion_members(legion)
       local total = #members
@@ -2280,7 +2756,10 @@ local function create_combat_task(legion_id, target, opts)
       -- 单人军团或无坐标目标：主帅直接发起进攻（仍需在攻击范围内）
       if tx == nil or ty == nil then
         if self.tried_attackers[leader.mf_cqi] or leader.ap <= 0 then
-          return nil
+          if self.attacked_in_round or self.attack_accepted then
+            return nil
+          end
+          return nil, WAIT_TURN
         end
         self.phase = "stage_engage"
         self.tried_attackers[leader.mf_cqi] = true
@@ -2297,10 +2776,6 @@ local function create_combat_task(legion_id, target, opts)
         if not can_reach then
           self.phase = "approach"
           self.approach_leader_moved = false
-          self.approach_cands = nil
-          self.approach_idx = 0
-          self.approach_direct_issued = false
-          self.approach_fallback = false
           self.follow_sub = nil
           trace("init target unreachable -> approach legion=" .. tostring(self.legion_id)
             .. " leader=" .. tostring(leader.mf_cqi) .. " total=" .. tostring(total))
@@ -2320,7 +2795,10 @@ local function create_combat_task(legion_id, target, opts)
       if self.phase == "direct" then
         if self.tried_attackers[leader.mf_cqi] or leader.ap <= 0 then
           trace("direct attack skip mf=" .. tostring(leader.mf_cqi) .. " legion=" .. tostring(self.legion_id))
-          return nil
+          if self.attacked_in_round or self.attack_accepted then
+            return nil
+          end
+          return nil, WAIT_TURN
         end
         self.tried_attackers[leader.mf_cqi] = true
         self.attack_dispatched = true
@@ -2332,46 +2810,35 @@ local function create_combat_task(legion_id, target, opts)
         })
       end
 
-      -- 分支 A：无法攻击到目标 -> 先移动主帅靠近，副队自动跟随
+      -- 分支 A：无法攻击到目标 -> 主帅直接向落点发 move_to，由引擎沿真实路径推进（AP 耗尽停下，下回合重算）；本回合随后副队跟随
       if self.phase == "approach" then
         if not self.approach_leader_moved then
-          if leader.ap > 0 then
-            if not self.approach_fallback then
-              if not self.approach_direct_issued then
-                self.approach_direct_issued = true
-                local gx, gy = resolve_approach_goal(leader, tx, ty)
-                self.active_kind = "approach_leader"
-                trace("approach engine path leader mf=" .. tostring(leader.mf_cqi)
-                  .. " goal=" .. tostring(gx) .. "," .. tostring(gy)
-                  .. " target=" .. tostring(tx) .. "," .. tostring(ty))
-                return new_move_step(leader.mf_cqi, gx, gy, { legion_id = self.legion_id })
-              end
+          if leader.ap > 0 and not is_manual_controlled(leader.mf_cqi) then
+            local gx, gy = resolve_approach_goal(leader, tx, ty)
+            local goal_cls = classify_position(leader, gx, gy)
+            local dest_x, dest_y = nil, nil
+            if goal_cls == "now" or goal_cls == "later" or goal_cls == nil then
+              dest_x, dest_y = gx, gy
             else
-              if self.approach_cands == nil then
-                self.approach_cands = build_reachable_move_candidates(
-                  leader, tx, ty, leader.pos_x, leader.pos_y,
-                  SUPPORT_RING_RADIUS, 0, nil, MAX_SPOT_TRIES + 1
-                )
-                self.approach_idx = 1
-              else
-                self.approach_idx = self.approach_idx + 1
+              -- 落点地理不可达：以目标为圆心找周边可站立的可达点
+              local expand = find_circle_expand_point(leader, tx, ty, 1, { left = MOVE_SEARCH_QUERY_BUDGET })
+              if expand ~= nil then
+                dest_x, dest_y = expand.x, expand.y
               end
-              local dest = self.approach_cands[self.approach_idx]
-              if dest ~= nil then
-                self.active_kind = "approach_leader"
-                trace("approach fallback move leader mf=" .. tostring(leader.mf_cqi)
-                  .. " to=" .. tostring(dest.x) .. "," .. tostring(dest.y)
-                  .. " target=" .. tostring(tx) .. "," .. tostring(ty)
-                  .. " idx=" .. tostring(self.approach_idx))
-                return new_move_step(leader.mf_cqi, dest.x, dest.y, { legion_id = self.legion_id })
-              end
-              trace("approach leader candidates exhausted legion=" .. tostring(self.legion_id))
             end
+            if dest_x ~= nil then
+              self.active_kind = "approach_leader"
+              trace("approach move leader mf=" .. tostring(leader.mf_cqi)
+                .. " goal_cls=" .. tostring(goal_cls)
+                .. " dest=" .. tostring(dest_x) .. "," .. tostring(dest_y)
+                .. " target=" .. tostring(tx) .. "," .. tostring(ty))
+              return new_move_step(leader.mf_cqi, dest_x, dest_y, { legion_id = self.legion_id })
+            end
+            trace("approach no reachable point legion=" .. tostring(self.legion_id)
+              .. " goal=" .. tostring(gx) .. "," .. tostring(gy))
           end
           self.active_kind = nil
           self.approach_leader_moved = true
-          self.approach_cands = nil
-          self.approach_idx = 0
           self.follow_sub = create_follow_task(self.legion_id)
         end
         local s = self.follow_sub ~= nil and self.follow_sub:next_step() or nil
@@ -2379,7 +2846,7 @@ local function create_combat_task(legion_id, target, opts)
           return s
         end
         trace("approach turn finished legion=" .. tostring(self.legion_id))
-        return nil
+        return nil, WAIT_TURN
       end
 
       -- 分支 B1：在攻击范围内 -> 副队围绕目标 R=3 扇形铺桩，主帅推进至正面阵前点
@@ -2459,12 +2926,13 @@ local function create_combat_task(legion_id, target, opts)
           end
         else
           if self.tried_attackers[leader.mf_cqi] or leader.ap <= 0 then
-            if not self.attacked_in_round then
-              notify_status("orders_waiting_allies")
+            if self.attacked_in_round or self.attack_accepted then
+              return nil
             end
+            notify_status("orders_waiting_allies")
             trace("stage_engage leader cannot attack yet mf=" .. tostring(leader.mf_cqi)
               .. " ap=" .. tostring(leader.ap) .. " legion=" .. tostring(self.legion_id))
-            return nil
+            return nil, WAIT_TURN
           end
 
           self.tried_attackers[leader.mf_cqi] = true
@@ -2501,482 +2969,38 @@ function M.rally_then_attack(legion_id, target, opts)
     return false, "err_no_leader"
   end
   submit_task(create_combat_task(id, normalized, opts))
-  start_scheduler()
   return true, "ok_rally"
 end
 
--- ---------------- 上层指令层：驻守 / 攻占行省规划（组合基础 Task） ----------------
+-- ---------------- 执行引擎触发接口（目标选择/校验/写入由 legion_ops 负责） ----------------
 
--- 统一目标选择器：同一行省内已开战敌城 + 已开战敌军，按距主帅 logical 坐标由近到远
-local MAX_CONQUER_CHAIN_STEPS = 8
-
-local function candidate_kind_rank(kind)
-  if kind == "force" then
-    return 1
-  end
-  return 2
-end
-
-local function candidate_before(a, b)
-  local da = a.dist_sq or BIG_DISTANCE
-  local db = b.dist_sq or BIG_DISTANCE
-  if da ~= db then
-    return da < db
-  end
-  local ra = candidate_kind_rank(a.kind)
-  local rb = candidate_kind_rank(b.kind)
-  if ra ~= rb then
-    return ra < rb
-  end
-  local sa = tostring(a.sort_id or "")
-  local sb = tostring(b.sort_id or "")
-  return sa < sb
-end
-
-local function collect_enemy_region_candidates(province_key, ax, ay)
-  local candidates = {}
-  local player_key = get_player_key()
-  local player_faction = get_faction(player_key)
-  if player_faction == nil or type(province_key) ~= "string" or province_key == "" then
-    return candidates
-  end
-  local war_list = safe_call(player_faction, "factions_at_war_with")
-  for_each_item(war_list, function(enemy_faction)
-    local region_list = safe_call(enemy_faction, "region_list")
-    for_each_item(region_list, function(region)
-      if safe_call(region, "is_abandoned") == true then
-        return
-      end
-      if safe_call(region, "province_name") ~= province_key then
-        return
-      end
-      local owner = safe_call(region, "owning_faction")
-      if owner == nil or safe_call(owner, "is_null_interface") == true then
-        return
-      end
-      if safe_call(owner, "name") == player_key then
-        return
-      end
-      local rkey = safe_call(region, "name")
-      if type(rkey) ~= "string" or rkey == "" then
-        return
-      end
-      local target = { kind = "region", id = rkey }
-      local check = inspect_target(target)
-      if not check.ok then
-        return
-      end
-      local rx, ry = get_region_logical_pos(region)
-      candidates[#candidates + 1] = {
-        kind = "region",
-        id = rkey,
-        target = target,
-        dist_sq = distance_or_big(ax, ay, rx, ry),
-        sort_id = tostring(rkey),
-        region = region,
-      }
-    end)
-  end)
-  return candidates
-end
-
-local function collect_enemy_force_candidates(province_key, ax, ay, opts)
-  local candidates = {}
-  opts = type(opts) == "table" and opts or {}
-  local player_key = get_player_key()
-  local player_faction = get_faction(player_key)
-  if player_faction == nil or type(province_key) ~= "string" or province_key == "" then
-    return candidates
-  end
-  local visible_only = opts.visible_only ~= false
-  local skip_in_settlement = opts.skip_in_settlement ~= false
-  local war_list = safe_call(player_faction, "factions_at_war_with")
-  for_each_item(war_list, function(enemy_faction)
-    local mf_list = safe_call(enemy_faction, "military_force_list")
-    for_each_item(mf_list, function(mf)
-      if safe_call(mf, "has_general") ~= true or safe_call(mf, "is_armed_citizenry") == true then
-        return
-      end
-      local gen = safe_call(mf, "general_character")
-      if gen == nil or safe_call(gen, "has_region") ~= true then
-        return
-      end
-      local region = safe_call(gen, "region")
-      if region == nil or safe_call(region, "province_name") ~= province_key then
-        return
-      end
-      -- 驻城军不作出兵 force 候选，交由对应敌城 region 目标处理
-      if skip_in_settlement and safe_call(gen, "in_settlement") == true then
-        return
-      end
-      if visible_only then
-        local ok_vis, visible = pcall(function()
-          return gen:is_visible_to_faction(player_key)
-        end)
-        if not ok_vis or visible ~= true then
-          return
-        end
-      end
-      local mf_cqi = to_int(safe_call(mf, "command_queue_index"))
-      if mf_cqi == nil then
-        return
-      end
-      local char_cqi = char_cqi_of(gen)
-      if char_cqi == nil then
-        return
-      end
-      local target = { kind = "force", id = mf_cqi, char_cqi = char_cqi }
-      local check = inspect_target(target)
-      if not check.ok then
-        -- 非可见扫描（仅用于探测隐匿敌军）允许 inspect 的 invisible 判定
-        if visible_only or check.reason ~= "invisible" then
-          return
-        end
-      end
-      local gx, gy = logical_pos(gen)
-      candidates[#candidates + 1] = {
-        kind = "force",
-        id = mf_cqi,
-        char_cqi = char_cqi,
-        target = target,
-        dist_sq = distance_or_big(ax, ay, gx, gy),
-        sort_id = tostring(mf_cqi),
-        mf = mf,
-        gen = gen,
-      }
-    end)
-  end)
-  return candidates
-end
-
-local function collect_province_targets(province_key, ax, ay, kinds, opts)
-  local candidates = {}
-  opts = type(opts) == "table" and opts or {}
-  local want_force = kinds == nil
-  local want_region = kinds == nil
-  if kinds ~= nil then
-    for i = 1, #kinds do
-      if kinds[i] == "force" then
-        want_force = true
-      elseif kinds[i] == "region" then
-        want_region = true
-      end
-    end
-  end
-  if want_region then
-    local regions = collect_enemy_region_candidates(province_key, ax, ay)
-    for i = 1, #regions do
-      candidates[#candidates + 1] = regions[i]
-    end
-  end
-  if want_force then
-    local forces = collect_enemy_force_candidates(province_key, ax, ay, {
-      visible_only = opts.visible_only,
-      skip_in_settlement = opts.skip_in_settlement,
-    })
-    for i = 1, #forces do
-      candidates[#candidates + 1] = forces[i]
-    end
-  end
-  table.sort(candidates, candidate_before)
-  return candidates
-end
-
--- 兼容薄包装：仅返回最近敌军 / 最近敌城键
-local function find_province_enemy(province_key, lx, ly)
-  local candidates = collect_province_targets(province_key, lx, ly, { "force" }, {
-    visible_only = true,
-    skip_in_settlement = true,
-  })
-  return candidates[1]
-end
-
-local function find_nearest_enemy_region_in_province(province_key, ax, ay)
-  local candidates = collect_province_targets(province_key, ax, ay, { "region" }, {})
-  local first = candidates[1]
-  return first ~= nil and first.id or nil
-end
-
-local function get_leader_logical_pos(leader)
-  if leader == nil or leader.gen == nil then
-    return nil, nil
-  end
-  return logical_pos(leader.gen)
-end
-
-local function find_province_defend_pos(province_key)
-  local player_key = get_player_key()
-  local player_faction = get_faction(player_key)
-  if player_faction == nil then
-    return nil
-  end
-  local region_list = safe_call(player_faction, "region_list")
-  if region_list == nil then
-    return nil
-  end
-  local fallback = nil
-  local capital = nil
-  for_each_item(region_list, function(region)
-    if safe_call(region, "province_name") ~= province_key then
-      return
-    end
-    if safe_call(region, "is_abandoned") == true then
-      return
-    end
-    local settlement = safe_call(region, "settlement")
-    if settlement == nil then
-      return
-    end
-    local x, y = entity_pos(settlement)
-    if x == nil or y == nil then
-      return
-    end
-    if fallback == nil then
-      fallback = { x = x, y = y }
-    end
-    if capital == nil and safe_call(region, "is_province_capital") == true then
-      capital = { x = x, y = y }
-    end
-  end)
-  return capital or fallback
-end
-
-local function plan_garrison_task(legion_id, province_key)
-  local legion = state ~= nil and state.get_legion(legion_id) or nil
-  if legion == nil then
-    return nil, "err_no_legion"
-  end
-  local leader = legion.leader_mf_cqi ~= nil and get_force_info(legion.leader_mf_cqi) or nil
-  if leader == nil then
-    notify_status("orders_no_leader")
-    return nil, "err_no_leader"
-  end
-
-  local lx, ly = get_leader_logical_pos(leader)
-  local candidates = collect_province_targets(province_key, lx, ly, { "force", "region" }, {
-    visible_only = true,
-    skip_in_settlement = true,
-  })
-  local nearest = candidates[1]
-  if nearest ~= nil then
-    if nearest.kind == "force" then
-      local legion_score = score_legion(legion)
-      local enemy_score = score_force_info({ mf = nearest.mf, gen = nearest.gen })
-      log("garrison legion=" .. tostring(legion_id) .. " prov=" .. tostring(province_key)
-        .. " enemy=" .. tostring(nearest.id) .. " score=" .. tostring(legion_score)
-        .. " vs " .. tostring(enemy_score))
-      if enemy_score > 0 and legion_score < enemy_score * AUTO_SCORE_AVOID_RATIO then
-        notify_status("orders_garrison_avoid")
-        log("garrison avoid enemy=" .. tostring(nearest.id))
-      else
-        return create_combat_task(legion_id, nearest.target, {}), "ok_garrison_attack"
-      end
-    else
-      log("garrison legion=" .. tostring(legion_id) .. " prov=" .. tostring(province_key)
-        .. " target_region=" .. tostring(nearest.id))
-      return create_combat_task(legion_id, { kind = "region", id = nearest.id }, {}), "ok_garrison_attack"
-    end
-  end
-
-  if leader.province_key == province_key then
-    if has_pending_follow_changes(legion_id) then
-      return create_follow_task(legion_id), "ok_garrison_regroup"
-    end
-    notify_status("orders_standby")
-    return nil, "ok_standby"
-  end
-
-  local pos = find_province_defend_pos(province_key)
-  if pos == nil then
-    notify_status("orders_no_defend_target")
-    return nil, "ok_no_defend_target"
-  end
-  return create_defend_task(legion_id, pos.x, pos.y), "ok_defend"
-end
-
-local function plan_conquer_task(legion_id, province_key)
-  local legion = state ~= nil and state.get_legion(legion_id) or nil
-  if legion == nil or legion.leader_mf_cqi == nil then
-    return nil, "err_no_leader"
-  end
-  local leader = get_force_info(legion.leader_mf_cqi)
-  if leader == nil then
-    return nil, "err_no_leader"
-  end
-  local lx, ly = get_leader_logical_pos(leader)
-  local directive = legion.directive or {}
-  local chain = {}
-  if type(directive.chain_provinces) == "table" then
-    for i = 1, #directive.chain_provinces do
-      local pk = directive.chain_provinces[i]
-      if type(pk) == "string" and pk ~= "" then
-        chain[#chain + 1] = pk
-      end
-    end
-  end
-  local chain_seen = {}
-  for i = 1, #chain do
-    chain_seen[chain[i]] = true
-  end
-  local current = province_key
-  local visited = {}
-
-  local function finish_conquer_done(reason)
-    log("conquer legion=" .. tostring(legion_id) .. " prov=" .. tostring(current)
-      .. " done reason=" .. tostring(reason))
-    clear_legion_directive_if_needed(legion_id)
-    notify_status("orders_conquer_done")
-    if has_pending_follow_changes(legion_id) then
-      return create_follow_task(legion_id), "ok_conquer_done_regroup"
-    end
-    return nil, "ok_conquer_done"
-  end
-
-  for _ = 1, MAX_CONQUER_CHAIN_STEPS do
-    if visited[current] then
-      break
-    end
-    visited[current] = true
-
-    local visible = collect_province_targets(current, lx, ly, { "force", "region" }, {
-      visible_only = true,
-      skip_in_settlement = true,
-    })
-    if #visible > 0 then
-      local cand = visible[1]
-      log("conquer legion=" .. tostring(legion_id) .. " prov=" .. tostring(current)
-        .. " target=" .. tostring(cand.kind) .. ":" .. tostring(cand.id)
-        .. " leader_pos=" .. tostring(lx) .. "," .. tostring(ly))
-      return create_combat_task(legion_id, cand.target, {}), "ok_conquer"
-    end
-
-    local hidden = collect_province_targets(current, lx, ly, { "force" }, {
-      visible_only = false,
-      skip_in_settlement = true,
-    })
-    if #hidden > 0 then
-      log("conquer legion=" .. tostring(legion_id) .. " prov=" .. tostring(current)
-        .. " hidden_enemy=" .. tostring(hidden[1].id) .. "; hold")
-      notify_status("orders_conquer_hold")
-      if has_pending_follow_changes(legion_id) then
-        return create_follow_task(legion_id), "ok_conquer_hold"
-      end
-      return nil, "ok_conquer_hold"
-    end
-
-    local graph = ensure_province_graph()
-    if graph == nil then
-      return finish_conquer_done("no_graph")
-    end
-    local anchors = { current }
-    for i = 1, #chain do
-      anchors[#anchors + 1] = chain[i]
-    end
-    local candidate_provs = {}
-    for i = 1, #anchors do
-      local neighbors = graph.adj[anchors[i]]
-      if neighbors ~= nil then
-        for npk in pairs(neighbors) do
-          candidate_provs[npk] = true
-        end
-      end
-    end
-    local best_pk = nil
-    local best_dist = nil
-    for npk in pairs(candidate_provs) do
-      if npk ~= current and not chain_seen[npk] and not visited[npk] then
-        local next_cands = collect_province_targets(npk, lx, ly, { "force", "region" }, {
-          visible_only = true,
-          skip_in_settlement = true,
-        })
-        if #next_cands > 0 then
-          local d = next_cands[1].dist_sq or BIG_DISTANCE
-          if best_pk == nil or d < best_dist or (d == best_dist and tostring(npk) < tostring(best_pk)) then
-            best_pk = npk
-            best_dist = d
-          end
-        end
-      end
-    end
-    if best_pk == nil then
-      return finish_conquer_done("no_next_province")
-    end
-    if not chain_seen[current] then
-      chain[#chain + 1] = current
-      chain_seen[current] = true
-    end
-    log("conquer legion=" .. tostring(legion_id) .. " prov=" .. tostring(current)
-      .. " cleared -> next=" .. tostring(best_pk) .. " dist=" .. tostring(best_dist))
-    state.set_legion_directive(legion_id, {
-      mode = "conquer",
-      province_key = best_pk,
-      chain_provinces = chain,
-    })
-    notify_status("orders_conquer_next")
-    current = best_pk
-  end
-
-  return finish_conquer_done("step_limit")
-end
-
--- ---------------- 公开军团指令接口 ----------------
-
-function M.order_follow_legion(legion_id)
-  if state == nil then
-    return false, "err_no_state"
-  end
+function M.prepare_legion(legion_id)
   local id = to_int(legion_id)
-  local legion = id ~= nil and state.get_legion(id) or nil
+  local legion = id ~= nil and state ~= nil and state.get_legion(id) or nil
   if legion == nil then
     return false, "err_no_legion"
   end
   clear_manual_controlled_for_legion(legion)
   M.cancel_legion(id)
-  local ok = state.set_legion_directive(id, { mode = "none" })
+  return true
+end
+
+function M.execute_follow(legion_id)
+  local ok, err = M.prepare_legion(legion_id)
   if not ok then
-    return false, "err_set_directive"
+    return false, err
   end
+  local id = to_int(legion_id)
   if has_pending_follow_changes(id) then
-    submit_task(create_follow_task(id))
-    start_scheduler()
+    request_follow(id)
   end
-  return true, "ok_follow"
+  return true
 end
 
-function M.order_garrison_legion(legion_id, province_key)
-  if state == nil then
-    return false, "err_no_state"
-  end
+-- 持久指令（驻守/攻占）的具体战斗目标执行：由上层选中后调用，不自动清除指令
+function M.execute_combat(legion_id, target)
   local id = to_int(legion_id)
-  local legion = id ~= nil and state.get_legion(id) or nil
-  if legion == nil then
-    return false, "err_no_legion"
-  end
-  if type(province_key) ~= "string" or province_key == "" then
-    return false, "err_bad_province"
-  end
-  clear_manual_controlled_for_legion(legion)
-  M.cancel_legion(id)
-  log("order_garrison legion=" .. tostring(id) .. " prov=" .. tostring(province_key))
-  local ok = state.set_legion_directive(id, { mode = "garrison", province_key = province_key })
-  if not ok then
-    return false, "err_set_directive"
-  end
-  local task = plan_garrison_task(id, province_key)
-  log("order_garrison task=" .. tostring(task ~= nil))
-  if task ~= nil then
-    submit_task(task)
-    start_scheduler()
-  end
-  return true, "ok_garrison"
-end
-
-function M.order_attack_legion(legion_id, target)
-  if state == nil then
-    return false, "err_no_state"
-  end
-  local id = to_int(legion_id)
-  local legion = id ~= nil and state.get_legion(id) or nil
+  local legion = id ~= nil and state ~= nil and state.get_legion(id) or nil
   if legion == nil then
     return false, "err_no_legion"
   end
@@ -2985,527 +3009,341 @@ function M.order_attack_legion(legion_id, target)
     return false, "err_bad_target"
   end
   clear_manual_controlled_for_legion(legion)
-  if normalized.kind == "force" and normalized.char_cqi == nil then
-    local pre = get_force_info(normalized.id)
-    if pre ~= nil then
-      normalized.char_cqi = pre.char_cqi
-    end
-  end
-  log("order_attack legion=" .. tostring(id) .. " kind=" .. tostring(normalized.kind)
-    .. " id=" .. tostring(normalized.id) .. " char=" .. tostring(normalized.char_cqi))
   M.cancel_legion(id)
-  local ok = state.set_legion_directive(id, {
-    mode = "attack",
-    target_kind = normalized.kind,
-    target_id = normalized.id,
-    target_char_cqi = normalized.char_cqi,
-  })
-  if not ok then
-    return false, "err_set_directive"
-  end
-  local check = inspect_target(normalized)
-  if not check.ok then
-    log("order_attack target invalid reason=" .. tostring(check.reason))
-    if check.clear then
-      clear_legion_directive_if_needed(id)
-    end
-    notify_status("orders_target_" .. tostring(check.reason))
-    return true, "ok_attack_cleared"
-  end
-  if legion.leader_mf_cqi == nil or get_force_info(legion.leader_mf_cqi) == nil then
-    log("order_attack pending no leader")
-    return true, "ok_attack_pending"
-  end
-  submit_task(create_combat_task(id, normalized, { clear_legion_id = id, clear_on_finish = true }))
-  start_scheduler()
-  return true, "ok_attack"
-end
-
-function M.order_conquer_legion(legion_id, province_key)
-  if state == nil then
-    return false, "err_no_state"
-  end
-  local id = to_int(legion_id)
-  local legion = id ~= nil and state.get_legion(id) or nil
-  if legion == nil then
-    return false, "err_no_legion"
-  end
-  if type(province_key) ~= "string" or province_key == "" then
-    return false, "err_bad_province"
-  end
-  clear_manual_controlled_for_legion(legion)
-  log("order_conquer legion=" .. tostring(id) .. " prov=" .. tostring(province_key))
-  M.cancel_legion(id)
-  local ok = state.set_legion_directive(id, { mode = "conquer", province_key = province_key })
-  if not ok then
-    return false, "err_set_directive"
-  end
-  local task, msg = plan_conquer_task(id, province_key)
-  log("order_conquer task=" .. tostring(task ~= nil) .. " msg=" .. tostring(msg))
-  if task ~= nil then
-    submit_task(task)
-    start_scheduler()
-  end
-  if msg == "err_no_leader" then
-    return true, "ok_conquer_pending"
-  end
-  return true, msg or "ok_conquer"
-end
-
--- ---------------- 战后恢复（打完仗后默认跟随主帅） ----------------
-
-function M.on_post_battle()
-  disarm_post_battle_listener()
-  if state == nil or type(state.consume_post_battle_legion) ~= "function" then
-    return false
-  end
-  local legion_id = state.consume_post_battle_legion()
-  if legion_id == nil then
-    return false
-  end
-  if type(state.invalidate_force_cache) == "function" then
-    pcall(state.invalidate_force_cache)
-  end
-  if type(state.reconcile) == "function" then
-    pcall(state.reconcile)
-  end
-  local legion = state.get_legion(legion_id)
-  if legion == nil or legion.leader_mf_cqi == nil then
-    return false
-  end
-
-  local directive = legion.directive or { mode = "none" }
-  local plan_handled = false
-  local plan_notified = false
-  if directive.mode == "attack" then
-    -- 攻击敌军打完仗后：自动转回默认态「跟随主帅」
-    clear_legion_directive_if_needed(legion_id)
-  elseif directive.mode == "conquer" and type(directive.province_key) == "string" and directive.province_key ~= "" then
-    -- 攻占战后复用统一规划：可直接转下一省 / 遇隐匿敌军待命 / 全清结束
-    plan_handled = true
-    local seq_before = status_seq
-    local plan_task = plan_conquer_task(legion_id, directive.province_key)
-    if plan_task ~= nil then
-      submit_task(plan_task)
-      start_scheduler()
-    end
-    -- 规划期间若已发出 orders_conquer_next/done/hold，不再用 orders_post_battle_follow 覆盖
-    plan_notified = status_seq > seq_before
-  end
-
-  -- 战后统一收队：让本回合仍有 AP 的副队向主帅新位置扇形靠拢
-  -- 攻占分支已由 plan_conquer_task 决定返回 follow/combat 任务，不再重复提交
-  if not plan_handled and has_pending_follow_changes(legion_id) then
-    submit_task(create_follow_task(legion_id))
-    start_scheduler()
-  end
-  if not plan_notified then
-    notify_status("orders_post_battle_follow")
-  end
+  log("execute_combat legion=" .. tostring(id) .. " kind=" .. tostring(normalized.kind)
+    .. " id=" .. tostring(normalized.id))
+  submit_task(create_combat_task(id, normalized, {}))
   return true
 end
 
--- ---------------- 玩家回合开始：全军团持续指令 ----------------
-
-function M.on_player_turn_start()
-  if state == nil or type(state.get_ui_snapshot) ~= "function" then
-    return 0
+function M.execute_defend(legion_id, dest_x, dest_y)
+  local ok, err = M.prepare_legion(legion_id)
+  if not ok then
+    return false, err
   end
+  local id = to_int(legion_id)
+  log("execute_defend legion=" .. tostring(id) .. " dest=" .. tostring(dest_x) .. "," .. tostring(dest_y))
+  submit_task(create_defend_task(id, dest_x, dest_y))
+  return true
+end
+
+-- 执行已写入 state 的单次攻击指令（攻击被接受后清除指令）：返回 started / pending / target_cleared / no_legion
+function M.execute_attack(legion_id, normalized)
+  local id = to_int(legion_id)
+  local legion = id ~= nil and state ~= nil and state.get_legion(id) or nil
+  if legion == nil then
+    return "no_legion"
+  end
+  if type(normalized) ~= "table" then
+    return "target_cleared", "bad_target", true
+  end
+  clear_manual_controlled_for_legion(legion)
+  M.cancel_legion(id)
+  log("execute_attack legion=" .. tostring(id) .. " kind=" .. tostring(normalized.kind)
+    .. " id=" .. tostring(normalized.id) .. " char=" .. tostring(normalized.char_cqi))
+  local check = inspect_target(normalized)
+  if not check.ok then
+    log("execute_attack target invalid reason=" .. tostring(check.reason))
+    notify_status("orders_target_" .. tostring(check.reason))
+    return "target_cleared", check.reason, check.clear == true
+  end
+  if legion.leader_mf_cqi == nil or get_force_info(legion.leader_mf_cqi) == nil then
+    log("execute_attack pending no leader")
+    return "pending"
+  end
+  submit_task(create_combat_task(id, normalized, { clear_legion_id = id, clear_on_finish = true }))
+  return "started"
+end
+
+-- ---------------- 回合/战后生命周期辅助（规划由上层 legion_ops 负责） ----------------
+
+function M.begin_turn()
   manual_controlled = {}
   scripted_move_guard = {}
   disarm_post_battle_listener()
-  if type(state.consume_post_battle_legion) == "function" then
+  if state ~= nil and type(state.consume_post_battle_legion) == "function" then
     pcall(state.consume_post_battle_legion)
   end
-
-  local ok_snap, snapshot = pcall(state.get_ui_snapshot)
-  if not ok_snap or type(snapshot) ~= "table" then
-    log("snapshot failed on turn start")
-    return 0
-  end
-
-  local actions = 0
-  local legions = snapshot.legions or {}
-  for i = 1, #legions do
-    local legion = legions[i]
-    local directive = legion.directive or { mode = "none" }
-
-    if PERSISTENT_DIRECTIVE_MODES[directive.mode] and type(directive.province_key) == "string" and directive.province_key ~= "" then
-      -- 持久性指令：每回合重新评估并续派任务
-      local task
-      if directive.mode == "garrison" then
-        task = plan_garrison_task(legion.id, directive.province_key)
-      else
-        task = plan_conquer_task(legion.id, directive.province_key)
+  -- 新回合唤醒队列内等待任务并重置回合性状态
+  local lane_count = 0
+  local waiting_count = 0
+  for _, lane in pairs(lanes) do
+    lane_count = lane_count + 1
+    for i = 1, #lane.tasks do
+      local task = lane.tasks[i]
+      if task.waiting then
+        waiting_count = waiting_count + 1
       end
-      trace("turn_start persistent legion=" .. tostring(legion.id) .. " mode=" .. tostring(directive.mode)
-        .. " prov=" .. tostring(directive.province_key) .. " planned=" .. tostring(task ~= nil))
-      if task ~= nil then
-        submit_task(task)
-        actions = actions + 1
-      end
-    elseif ONE_SHOT_DIRECTIVE_MODES[directive.mode] then
-      -- 单次指令：仅在尚未成功发起攻击（如仍在远距接近/本回合无 AP）时跨回合继续；攻击被接受后由任务 on_finish 自动清除
-      local target = normalize_target({
-        kind = directive.target_kind,
-        id = directive.target_id,
-        char_cqi = directive.target_char_cqi,
-      })
-      local clear_reason = nil
-      if target == nil then
-        clear_reason = "cleared"
-      else
-        local check = inspect_target(target)
-        if check.ok then
-          if legion.leader_mf_cqi ~= nil and get_force_info(legion.leader_mf_cqi) ~= nil then
-            submit_task(create_combat_task(legion.id, target, { clear_legion_id = legion.id, clear_on_finish = true }))
-            actions = actions + 1
-            trace("turn_start continue one-shot attack legion=" .. tostring(legion.id)
-              .. " target=" .. tostring(target.kind) .. ":" .. tostring(target.id))
-          end
-        elseif check.clear then
-          clear_reason = tostring(check.reason)
-        else
-          notify_status("orders_target_" .. tostring(check.reason))
-        end
-      end
-      if clear_reason ~= nil then
-        clear_legion_directive_if_needed(legion.id)
-        notify_status("orders_target_" .. clear_reason)
-        trace("turn_start clear attack legion=" .. tostring(legion.id) .. " reason=" .. clear_reason)
-      end
-    else
-      -- 默认态（none）：副队每回合自动跟随靠拢主帅并同步姿态
-      if has_pending_follow_changes(legion.id) then
-        submit_task(create_follow_task(legion.id))
-        actions = actions + 1
+      task.waiting = false
+      task.manual_wait_turn = nil
+      if type(task.reset_for_turn) == "function" then
+        pcall(task.reset_for_turn, task)
+      elseif task == lane.follow_task and type(task.reset) == "function" then
+        pcall(task.reset, task)
       end
     end
+    if lane.follow_task ~= nil then
+      lane.follow_idle = false
+    end
   end
-
-  trace("turn_start actions=" .. tostring(actions) .. " legions=" .. tostring(#legions))
-  start_scheduler()
-  return actions
+  trace("begin_turn lanes=" .. tostring(lane_count) .. " woke_waiting=" .. tostring(waiting_count))
 end
 
--- ---------------- 1 跳行省静态邻接图缓存与 UI 目标查询 ----------------
-
-ensure_province_graph = function()
-  if cached_prov_graph ~= nil then
-    return cached_prov_graph
-  end
-  local cm = env.cm
-  local model = cm ~= nil and safe_call(cm, "model") or nil
-  local world = model ~= nil and safe_call(model, "world") or nil
-  local rm = world ~= nil and safe_call(world, "region_manager") or nil
-  local all_regions = rm ~= nil and safe_call(rm, "region_list") or nil
-  if all_regions == nil then
+function M.take_post_battle_legion()
+  disarm_post_battle_listener()
+  if state == nil or type(state.consume_post_battle_legion) ~= "function" then
     return nil
   end
-
-  local adj = {}
-  local centers = {}
-  for_each_item(all_regions, function(region)
-    local pk = safe_call(region, "province_name")
-    if type(pk) == "string" and pk ~= "" then
-      if adj[pk] == nil then
-        adj[pk] = {}
-      end
-      local rx, ry = get_region_pos(region)
-      if rx ~= nil and ry ~= nil then
-        centers[#centers + 1] = { pk = pk, x = rx, y = ry }
-      end
-      local adj_list = safe_call(region, "adjacent_region_list")
-      if adj_list ~= nil then
-        for_each_item(adj_list, function(adj_reg)
-          local apk = safe_call(adj_reg, "province_name")
-          if type(apk) == "string" and apk ~= "" and apk ~= pk then
-            adj[pk][apk] = true
-          end
-        end)
-      end
-    end
-  end)
-
-  cached_prov_graph = { adj = adj, centers = centers }
-  return cached_prov_graph
+  local lid = state.consume_post_battle_legion()
+  trace("take_post_battle_legion legion=" .. tostring(lid))
+  return lid
 end
 
-local function get_nearby_provinces_map(anchor_mf_cqi, max_hops)
-  local hops_limit = max_hops or NEARBY_PROVINCE_HOPS
-  local anchor = anchor_mf_cqi ~= nil and get_force_info(anchor_mf_cqi) or nil
-  if anchor == nil then
-    return nil, nil, nil
-  end
-  local ax, ay = anchor.pos_x, anchor.pos_y
-  local start_prov = anchor.gen ~= nil and char_province_key(anchor.gen) or ""
+function M.inspect_target(target)
+  return inspect_target(target)
+end
 
-  local graph = ensure_province_graph()
-  if graph == nil then
-    if start_prov ~= "" then
-      return { [start_prov] = 0 }, ax, ay
+function M.estimate_force_score(mf, gen)
+  return score_force_info({ mf = mf, gen = gen })
+end
+
+function M.estimate_legion_score(legion_id)
+  local id = to_int(legion_id)
+  local legion = id ~= nil and state ~= nil and state.get_legion(id) or nil
+  if legion == nil then
+    return 0
+  end
+  return score_legion(legion)
+end
+
+-- 原版自动战斗预判（只读引擎能力）：
+-- 返回 { available = true, ratio = 0..1, inaccuracy = 0..1或nil }；调用失败返回 nil。
+-- ratio = CombatComparisonStrengthRelativeToForce（1 稳赢 / 0 必输），inaccuracy = AutoresolvePredictionInaccuracyPercent。
+local function read_prediction_number(ctx, expr)
+  if ctx == nil then
+    return nil
+  end
+  local ok, v = pcall(function()
+    return ctx:Call(expr)
+  end)
+  if ok then
+    local n = tonumber(v)
+    if n ~= nil then
+      return n
     end
-    return nil, ax, ay
+    trace("prediction non-number expr=" .. tostring(expr) .. " value=" .. tostring(v))
+  else
+    trace("prediction call failed expr=" .. tostring(expr) .. " err=" .. tostring(v))
   end
+  return nil
+end
 
-  if start_prov == "" then
-    local nearest_d = BIG_DISTANCE
-    for i = 1, #graph.centers do
-      local c = graph.centers[i]
-      local d = dist_sq(ax, ay, c.x, c.y)
-      if d < nearest_d then
-        nearest_d = d
-        start_prov = c.pk
+local function quote_cco_string(s)
+  local escaped = tostring(s):gsub("\\", "\\\\"):gsub("\"", "\\\"")
+  return "\"" .. escaped .. "\""
+end
+
+local function force_target_expr(target_mf_cqi)
+  local target_id = to_int(target_mf_cqi)
+  if target_id == nil then
+    return nil
+  end
+  return "CampaignRoot.MilitaryForceList.FirstContext(CQI == " .. tostring(target_id) .. ")"
+end
+
+-- 城池目标：SettlementContext.GarrisonForceContext 是驻军的 MilitaryForceContext，
+-- 按 RegionRecordKey（与 Lua region:name() 一致）从 CampaignRoot.SettlementList 定位。
+local function settlement_target_expr(region_key)
+  if type(region_key) ~= "string" or region_key == "" then
+    return nil
+  end
+  return "CampaignRoot.SettlementList.FirstContext(RegionRecordKey == "
+    .. quote_cco_string(region_key) .. ").GarrisonForceContext"
+end
+
+local function get_combat_prediction_for_expr(attacker_mf_cqi, target_expr)
+  local attacker_id = to_int(attacker_mf_cqi)
+  local cco = env.cco
+  if attacker_id == nil or cco == nil or type(target_expr) ~= "string" or target_expr == "" then
+    return nil
+  end
+  local ratio = nil
+  local inaccuracy = nil
+  local ok_mf, mf_ctx = pcall(function()
+    return cco("CcoCampaignMilitaryForce", tostring(attacker_id))
+  end)
+  if ok_mf and mf_ctx ~= nil then
+    ratio = read_prediction_number(mf_ctx,
+      "CombatComparisonStrengthRelativeToForce(" .. target_expr .. ")")
+    inaccuracy = read_prediction_number(mf_ctx, "AutoresolvePredictionInaccuracyPercent")
+  elseif not ok_mf then
+    trace("prediction mf ctx failed attacker=" .. tostring(attacker_id) .. " err=" .. tostring(mf_ctx))
+  end
+  if ratio == nil then
+    -- 备选路径：以领主角色 CCO 为根
+    local info = get_force_info(attacker_id)
+    local char_cqi = info ~= nil and info.char_cqi or nil
+    if char_cqi ~= nil then
+      local ok_ch, ch_ctx = pcall(function()
+        return cco("CcoCampaignCharacter", tostring(char_cqi))
+      end)
+      if ok_ch and ch_ctx ~= nil then
+        ratio = read_prediction_number(ch_ctx,
+          "MilitaryForceContext.CombatComparisonStrengthRelativeToForce(" .. target_expr .. ")")
+        if inaccuracy == nil then
+          inaccuracy = read_prediction_number(ch_ctx,
+            "MilitaryForceContext.AutoresolvePredictionInaccuracyPercent")
+        end
+      elseif not ok_ch then
+        trace("prediction char ctx failed attacker=" .. tostring(attacker_id)
+          .. " char_cqi=" .. tostring(char_cqi) .. " err=" .. tostring(ch_ctx))
       end
     end
   end
-  if start_prov == "" then
-    return nil, ax, ay
+  if ratio == nil then
+    trace("prediction failed attacker=" .. tostring(attacker_id) .. " target_expr=" .. tostring(target_expr))
+    return nil
   end
+  trace("prediction ok attacker=" .. tostring(attacker_id) .. " ratio=" .. tostring(ratio)
+    .. " inaccuracy=" .. tostring(inaccuracy) .. " target_expr=" .. tostring(target_expr))
+  return { available = true, ratio = ratio, inaccuracy = inaccuracy }
+end
 
-  local hops = { [start_prov] = 0 }
-  local frontier = { start_prov }
-  for h = 1, hops_limit do
-    local next_frontier = {}
-    for fi = 1, #frontier do
-      local neighbors = graph.adj[frontier[fi]]
-      if neighbors ~= nil then
-        for apk in pairs(neighbors) do
-          if hops[apk] == nil then
-            hops[apk] = h
-            next_frontier[#next_frontier + 1] = apk
-          end
+-- 单军预判（敌军目标）
+function M.get_combat_prediction(attacker_mf_cqi, target_mf_cqi)
+  local target_expr = force_target_expr(target_mf_cqi)
+  if target_expr == nil then
+    return nil
+  end
+  local ok, res = pcall(get_combat_prediction_for_expr, attacker_mf_cqi, target_expr)
+  if ok then
+    return res
+  end
+  return nil
+end
+
+-- 单军预判（城池/驻军目标）
+function M.get_settlement_combat_prediction(attacker_mf_cqi, region_key)
+  local target_expr = settlement_target_expr(region_key)
+  if target_expr == nil then
+    return nil
+  end
+  local ok, res = pcall(get_combat_prediction_for_expr, attacker_mf_cqi, target_expr)
+  if ok then
+    return res
+  end
+  return nil
+end
+
+-- 军团级预测：逐成员调原版单军预判，按相对战力 odds 相加后换算回 0..1 份额。
+-- 目标选取时副队尚未围拢，原版单次调用通常只覆盖主帅当前增援范围，因此需逐成员合并。
+local function aggregate_legion_prediction(legion_id, fetch_member_prediction)
+  local id = to_int(legion_id)
+  if id == nil or state == nil or type(state.get_legion) ~= "function" then
+    return nil
+  end
+  local ok_legion, legion = pcall(state.get_legion, id)
+  if not ok_legion or type(legion) ~= "table" then
+    return nil
+  end
+  local members = collect_legion_members(legion)
+  if #members == 0 then
+    return nil
+  end
+  local total_odds = 0
+  local count = 0
+  local inaccuracy = nil
+  for i = 1, #members do
+    local member_mf = members[i].mf_cqi
+    local pred = fetch_member_prediction(member_mf)
+    if pred ~= nil and pred.available == true and type(pred.ratio) == "number" then
+      local r = pred.ratio
+      if r < 0.01 then
+        r = 0.01
+      elseif r > 0.99 then
+        r = 0.99
+      end
+      total_odds = total_odds + (r / (1 - r))
+      count = count + 1
+      if type(pred.inaccuracy) == "number" then
+        if inaccuracy == nil or pred.inaccuracy > inaccuracy then
+          inaccuracy = pred.inaccuracy
         end
       end
     end
-    if #next_frontier == 0 then
-      break
-    end
-    frontier = next_frontier
   end
-
-  return hops, ax, ay
+  if count == 0 then
+    trace("legion prediction failed legion=" .. tostring(id) .. " (no member predictions)")
+    return nil
+  end
+  local ratio = total_odds / (1 + total_odds)
+  trace("legion prediction ok legion=" .. tostring(id) .. " ratio=" .. tostring(ratio)
+    .. " inaccuracy=" .. tostring(inaccuracy) .. " members=" .. tostring(count))
+  return {
+    available = true,
+    ratio = ratio,
+    inaccuracy = inaccuracy,
+    member_count = count,
+  }
 end
 
-function M.get_player_provinces(anchor_mf_cqi)
-  local result = {}
-  local player_key = get_player_key()
-  local faction = get_faction(player_key)
-  if faction == nil then
-    return result
+function M.get_legion_combat_prediction(legion_id, target_mf_cqi)
+  local target_id = to_int(target_mf_cqi)
+  if target_id == nil then
+    return nil
   end
-  local hops = nil
-  if anchor_mf_cqi ~= nil then
-    hops = get_nearby_provinces_map(anchor_mf_cqi, NEARBY_PROVINCE_HOPS)
-    if hops == nil then
-      -- 指定锚点但无法解析（无主帅/无行省/图不可用）时返回空表，避免退化为全图目标
-      return result
-    end
-  end
-  local region_list = safe_call(faction, "region_list")
-  local by_key = {}
-  for_each_item(region_list, function(region)
-    local key = safe_call(region, "province_name")
-    if type(key) == "string" and key ~= "" then
-      if hops ~= nil and hops[key] == nil then
-        return
-      end
-      local entry = by_key[key]
-      if entry == nil then
-        entry = {
-          province_key = key,
-          province_name = localise("provinces_onscreen_" .. key, key),
-          region_count = 0,
-          hop = hops ~= nil and hops[key] or 0,
-        }
-        by_key[key] = entry
-        result[#result + 1] = entry
-      end
-      entry.region_count = entry.region_count + 1
-    end
+  return aggregate_legion_prediction(legion_id, function(member_mf)
+    return M.get_combat_prediction(member_mf, target_id)
   end)
-  table.sort(result, function(a, b)
-    if (a.hop or 0) ~= (b.hop or 0) then
-      return (a.hop or 0) < (b.hop or 0)
-    end
-    if a.province_name == b.province_name then
-      return a.province_key < b.province_key
-    end
-    return a.province_name < b.province_name
-  end)
-  return result
 end
 
-function M.get_nearby_enemy_forces(anchor_mf_cqi)
-  local result = {}
-  local player_key = get_player_key()
-  local player_faction = get_faction(player_key)
-  if player_faction == nil then
-    return result
+function M.get_legion_settlement_prediction(legion_id, region_key)
+  if type(region_key) ~= "string" or region_key == "" then
+    return nil
   end
-  local hops, ax, ay = get_nearby_provinces_map(anchor_mf_cqi, NEARBY_PROVINCE_HOPS)
-  if anchor_mf_cqi ~= nil and hops == nil then
-    -- 指定锚点但无法解析时返回空表，避免退化为全图目标
-    return result
-  end
-  local war_list = safe_call(player_faction, "factions_at_war_with")
-  for_each_item(war_list, function(enemy_faction)
-    local faction_key = safe_call(enemy_faction, "name")
-    if type(faction_key) ~= "string" then
-      faction_key = ""
-    end
-    local faction_name = localise("factions_screen_name_" .. faction_key, faction_key)
-    local mf_list = safe_call(enemy_faction, "military_force_list")
-    for_each_item(mf_list, function(mf)
-      if safe_call(mf, "has_general") ~= true or safe_call(mf, "is_armed_citizenry") == true then
-        return
-      end
-      local gen = safe_call(mf, "general_character")
-      if gen == nil then
-        return
-      end
-      local ok_vis, visible = pcall(function()
-        return gen:is_visible_to_faction(player_key)
-      end)
-      if not ok_vis or visible ~= true then
-        return
-      end
-      local province_key = char_province_key(gen)
-      if hops ~= nil and (province_key == "" or hops[province_key] == nil) then
-        return
-      end
-      local mf_cqi = to_int(safe_call(mf, "command_queue_index"))
-      if mf_cqi == nil then
-        return
-      end
-      local ex, ey = entity_pos(gen)
-      local d = (ax ~= nil and ay ~= nil and ex ~= nil and ey ~= nil) and dist_sq(ax, ay, ex, ey) or 0
-      local unit_count = tonumber(safe_call(safe_call(mf, "unit_list"), "num_items")) or 0
-      result[#result + 1] = {
-        kind = "force",
-        id = mf_cqi,
-        name = char_display_name(gen),
-        faction_name = faction_name,
-        province_key = province_key,
-        province_name = province_key ~= "" and localise("provinces_onscreen_" .. province_key, province_key) or "",
-        unit_count = unit_count,
-        dist_sq = d,
-      }
-    end)
+  return aggregate_legion_prediction(legion_id, function(member_mf)
+    return M.get_settlement_combat_prediction(member_mf, region_key)
   end)
-  table.sort(result, function(a, b)
-    if (a.dist_sq or 0) ~= (b.dist_sq or 0) then
-      return (a.dist_sq or 0) < (b.dist_sq or 0)
-    end
-    return tostring(a.name) < tostring(b.name)
-  end)
-  return result
 end
 
-function M.get_nearby_enemy_provinces(anchor_mf_cqi)
-  local result = {}
-  local player_key = get_player_key()
-  local player_faction = get_faction(player_key)
-  if player_faction == nil then
-    return result
+-- 统一入口：target = { kind = "force", id = mf_cqi } 或 { kind = "region", id = region_key }
+function M.get_legion_target_prediction(legion_id, target)
+  if type(target) ~= "table" then
+    return nil
   end
-  local hops, ax, ay = get_nearby_provinces_map(anchor_mf_cqi, NEARBY_PROVINCE_HOPS)
-  if anchor_mf_cqi ~= nil and hops == nil then
-    -- 指定锚点但无法解析时返回空表，避免退化为全图目标
-    return result
+  if target.kind == "force" then
+    return M.get_legion_combat_prediction(legion_id, target.id)
+  elseif target.kind == "region" then
+    return M.get_legion_settlement_prediction(legion_id, target.id)
   end
-  local war_list = safe_call(player_faction, "factions_at_war_with")
-  local by_key = {}
-  for_each_item(war_list, function(enemy_faction)
-    local region_list = safe_call(enemy_faction, "region_list")
-    for_each_item(region_list, function(region)
-      if safe_call(region, "is_abandoned") == true then
-        return
-      end
-      local owner = safe_call(region, "owning_faction")
-      if owner == nil or safe_call(owner, "is_null_interface") == true then
-        return
-      end
-      if safe_call(owner, "name") == player_key then
-        return
-      end
-      local pk = safe_call(region, "province_name")
-      if type(pk) ~= "string" or pk == "" then
-        return
-      end
-      if hops ~= nil and hops[pk] == nil then
-        return
-      end
-      local rx, ry = get_region_pos(region)
-      local d = (rx ~= nil and ry ~= nil and ax ~= nil and ay ~= nil) and dist_sq(ax, ay, rx, ry) or BIG_DISTANCE
-      local entry = by_key[pk]
-      if entry == nil then
-        entry = {
-          province_key = pk,
-          province_name = localise("provinces_onscreen_" .. pk, pk),
-          enemy_region_count = 0,
-          hop = hops ~= nil and hops[pk] or 0,
-          min_dist_sq = d,
-        }
-        by_key[pk] = entry
-        result[#result + 1] = entry
-      end
-      entry.enemy_region_count = entry.enemy_region_count + 1
-      if d < entry.min_dist_sq then
-        entry.min_dist_sq = d
-      end
-    end)
-  end)
-  table.sort(result, function(a, b)
-    if (a.hop or 0) ~= (b.hop or 0) then
-      return (a.hop or 0) < (b.hop or 0)
-    end
-    if (a.min_dist_sq or 0) ~= (b.min_dist_sq or 0) then
-      return (a.min_dist_sq or 0) < (b.min_dist_sq or 0)
-    end
-    return tostring(a.province_name) < tostring(b.province_name)
-  end)
-  return result
+  return nil
 end
 
--- ---------------- 手动移动主帅后副队自动跟随 ----------------
-
-local function legion_task_kinds(legion_id)
-  local current_kind = nil
-  if current_task ~= nil and current_task.legion_id == legion_id then
-    current_kind = current_task.kind
-  end
-  local queued = {}
-  for i = 1, #task_queue do
-    if task_queue[i].legion_id == legion_id then
-      queued[#queued + 1] = task_queue[i].kind
-    end
-  end
-  return current_kind, queued
+function M.has_pending_follow_changes(legion_id)
+  return has_pending_follow_changes(to_int(legion_id))
 end
 
-local function cancel_follow_tasks_for_legion(legion_id)
-  local changed = false
-  if current_task ~= nil and current_task.legion_id == legion_id and current_task.kind == "follow" then
-    current_task = nil
-    if in_flight ~= nil then
-      local step = in_flight
-      in_flight = nil
-      step._finished = true
-      cleanup_step(step)
-    end
-    changed = true
-    if busy then
-      schedule_advance(SKIP_DELAY_MS)
-    end
+-- ---------------- 玩家手动操作（主帅等待 / 副队跳过） ----------------
+
+local function skip_manual_subordinate(legion_id, mf_cqi)
+  local id = to_int(legion_id)
+  local lane = id ~= nil and lanes[id] or nil
+  if lane == nil then
+    trace("manual sub skip legion=" .. tostring(legion_id) .. " mf=" .. tostring(mf_cqi) .. " no lane")
+    return
   end
-  for i = #task_queue, 1, -1 do
-    if task_queue[i].legion_id == legion_id and task_queue[i].kind == "follow" then
-      table.remove(task_queue, i)
-      changed = true
-    end
+  local cleared_active = false
+  local ft = lane.follow_task
+  if ft ~= nil and ft.active_mf == mf_cqi then
+    ft.done_mf[mf_cqi] = true
+    ft.active_mf = nil
+    ft.active_cands = nil
+    ft.cand_idx = 0
+    cleared_active = true
   end
-  return changed
+  trace("manual sub skip legion=" .. tostring(legion_id) .. " mf=" .. tostring(mf_cqi)
+    .. " cleared_active=" .. tostring(cleared_active))
+  schedule_lane(lane.legion_id, SKIP_DELAY_MS)
 end
 
 local function on_leader_finished_moving(context)
@@ -3527,7 +3365,15 @@ local function on_leader_finished_moving(context)
     return
   end
   if scripted_move_guard[mf_cqi] ~= nil then
-    if in_flight ~= nil and in_flight.mf_cqi == mf_cqi and scripted_move_guard[mf_cqi] == in_flight.token then
+    local active_step = nil
+    for _, lane in pairs(lanes) do
+      local step = lane.in_flight
+      if step ~= nil and step.mf_cqi == mf_cqi then
+        active_step = step
+        break
+      end
+    end
+    if active_step ~= nil and scripted_move_guard[mf_cqi] == active_step.token then
       trace("ignore finished moving for in-flight scripted mf=" .. tostring(mf_cqi))
       return
     end
@@ -3551,45 +3397,27 @@ local function on_leader_finished_moving(context)
   if not ok_leg or legion == nil then
     return
   end
-  -- 玩家手动操作（非脚本移动）：本回合跳过模组对该将领的操纵
+  -- 玩家手动操作（非脚本移动）：标记本回合手动控制
   mark_manual_controlled(mf_cqi)
-  local current_kind, queued_kinds = legion_task_kinds(legion.id)
-  local has_non_follow = current_kind ~= nil and current_kind ~= "follow"
-  if not has_non_follow then
-    for i = 1, #queued_kinds do
-      if queued_kinds[i] ~= "follow" then
-        has_non_follow = true
-        break
-      end
-    end
-  end
 
   if mf_cqi ~= legion.leader_mf_cqi then
     trace("manual character mf=" .. tostring(mf_cqi) .. " marked skip this turn legion=" .. tostring(legion.id))
-    if not has_non_follow and (current_kind == "follow" or #queued_kinds > 0) then
-      cancel_follow_tasks_for_legion(legion.id)
-      if has_pending_follow_changes(legion.id) then
-        submit_task(create_follow_task(legion.id))
-        start_scheduler()
-      end
-    end
+    skip_manual_subordinate(legion.id, mf_cqi)
     return
   end
 
-  -- 主帅手动移动：若正在执行作战/回防等任务则取消本回合模组操纵（指令保留），随后让副队跟随新位置
-  if has_non_follow then
-    trace("manual leader move cancels non-follow task legion=" .. tostring(legion.id))
-    M.cancel_legion(legion.id)
-  elseif current_kind == "follow" or #queued_kinds > 0 then
-    cancel_follow_tasks_for_legion(legion.id)
-  end
-  if not has_pending_follow_changes(legion.id) then
+  -- 主帅手动移动：除跟随主帅外的队列任务全部等待到下一回合，保留任务与指令
+  trace("manual leader move waits non-follow tasks legion=" .. tostring(legion.id))
+  local waited = wait_primary_for_manual_leader(legion.id)
+  local pending_follow = has_pending_follow_changes(legion.id)
+  trace("manual leader move legion=" .. tostring(legion.id) .. " waited=" .. tostring(waited)
+    .. " pending_follow=" .. tostring(pending_follow) .. " leader_mf=" .. tostring(mf_cqi))
+  if not pending_follow then
     trace("leader move event no escort follow needed legion=" .. tostring(legion.id))
     return
   end
   trace("leader move event -> escort follow legion=" .. tostring(legion.id) .. " leader_mf=" .. tostring(mf_cqi))
-  submit_task(create_follow_task(legion.id))
-  start_scheduler()
+  request_follow(legion.id)
 end
 
 local function on_leader_adopts_stance(context)
@@ -3628,9 +3456,6 @@ local function on_leader_adopts_stance(context)
   local changed = sync_legion_follow_stance(legion, info, nil, "leader_event")
   trace("stance leader event legion=" .. tostring(lid) .. " stance=" .. tostring(info.stance)
     .. " changed=" .. tostring(changed))
-  if state ~= nil and type(state.notify_state_changed) == "function" then
-    pcall(state.notify_state_changed)
-  end
 end
 
 local function arm_stance_listener()
@@ -3689,16 +3514,18 @@ end
 
 function M.set_env(new_env)
   env = new_env or {}
-  cached_prov_graph = nil
+  lanes = {}
+  primary_active = false
   unit_tier_cache = {}
   manual_controlled = {}
   scripted_move_guard = {}
 end
 
-function M.init(state_module, on_status_cb)
+function M.init(state_module, on_status_cb, post_battle_cb)
   cancel_queue_internal()
   disarm_post_battle_listener()
-  cached_prov_graph = nil
+  lanes = {}
+  primary_active = false
   unit_tier_cache = {}
   manual_controlled = {}
   scripted_move_guard = {}
@@ -3710,10 +3537,15 @@ function M.init(state_module, on_status_cb)
   else
     on_status = nil
   end
+  if type(post_battle_cb) == "function" then
+    on_post_battle_handler = post_battle_cb
+  else
+    on_post_battle_handler = nil
+  end
 end
 
 function M.is_busy()
-  return busy == true or in_flight ~= nil or current_task ~= nil or #task_queue > 0
+  return primary_active == true
 end
 
 function M.cancel_queue()

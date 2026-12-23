@@ -32,15 +32,28 @@ local json = load_json_module()
 local M = {}
 
 local env = {}
-local on_change_cb = nil
-local injected_force_provider = nil
-local last_snapshot = nil
--- 军队重属性缓存（mf_cqi -> { leader_name, portrait_path, unit_count, unit_capacity, strength, upkeep, ap_percent, hp_percent, char_cqi }）
-local force_detail_cache = {}
--- 已下达裁撤但引擎尚未同步移除的军队（mf_cqi -> { char_cqi, checks }）
-local pending_disband = {}
-local PENDING_DISBAND_MAX_CHECKS = 20
 local MAX_CHAIN_PROVINCES = 64
+local last_good_json = ""
+
+-- 关键事件日志：受调试开关控制（LEGION_MANAGER_DEBUG_LOG）
+local function event_log(msg)
+  if rawget(_G, "LEGION_MANAGER_DEBUG_LOG") ~= true then
+    return
+  end
+  local io_lib = env.io
+  if io_lib == nil then
+    io_lib = io
+  end
+  if type(io_lib) == "table" and type(io_lib.open) == "function" then
+    pcall(function()
+      local f = io_lib.open("legion_manager_events.log", "a")
+      if f ~= nil then
+        f:write("[state] " .. tostring(msg) .. "\n")
+        f:close()
+      end
+    end)
+  end
+end
 
 local function normalize_chain_provinces(chain, current_province_key)
   local out = {}
@@ -71,7 +84,16 @@ local function copy_string_array(arr)
   return out
 end
 
-local function new_directive(mode, province_key, target_kind, target_id, target_char_cqi, chain_provinces)
+local VALID_DIRECTIVE_STATUS = { no_winning_target = true }
+
+local function normalize_directive_status(status)
+  if type(status) == "string" and VALID_DIRECTIVE_STATUS[status] then
+    return status
+  end
+  return nil
+end
+
+local function new_directive(mode, province_key, target_kind, target_id, target_char_cqi, chain_provinces, target_status)
   return {
     mode = mode or "none",
     province_key = province_key,
@@ -79,6 +101,7 @@ local function new_directive(mode, province_key, target_kind, target_id, target_
     target_id = target_id,
     target_char_cqi = target_char_cqi,
     chain_provinces = copy_string_array(chain_provinces),
+    target_status = normalize_directive_status(target_status),
   }
 end
 
@@ -91,7 +114,7 @@ local function copy_directive(d)
     return empty_directive()
   end
   return new_directive(d.mode or "none", d.province_key, d.target_kind, d.target_id, d.target_char_cqi,
-    normalize_chain_provinces(d.chain_provinces, d.province_key))
+    normalize_chain_provinces(d.chain_provinces, d.province_key), d.target_status)
 end
 
 local function array_copy(arr)
@@ -121,12 +144,6 @@ end
 local store = new_empty_store("")
 local mf_to_legion = {}
 
-local function notify_change()
-  if type(on_change_cb) == "function" then
-    pcall(on_change_cb)
-  end
-end
-
 local function to_int(v)
   if type(v) == "number" then
     if v == math.floor(v) then
@@ -138,6 +155,23 @@ local function to_int(v)
     if n ~= nil and n == math.floor(n) then
       return n
     end
+  end
+  return nil
+end
+
+local function safe_call(obj, method, ...)
+  if obj == nil then
+    return nil
+  end
+  local ok_fn, fn = pcall(function()
+    return obj[method]
+  end)
+  if not ok_fn or type(fn) ~= "function" then
+    return nil
+  end
+  local ok, result = pcall(fn, obj, ...)
+  if ok then
+    return result
   end
   return nil
 end
@@ -226,6 +260,15 @@ local function remove_member_internal(legion, mf)
 end
 
 local VALID_LEGION_MODES = { none = true, garrison = true, attack = true, conquer = true }
+local VALID_COMBAT_STYLES = { cautious = true, balanced = true, aggressive = true }
+local DEFAULT_COMBAT_STYLE = "balanced"
+
+local function normalize_combat_style(style)
+  if type(style) == "string" and VALID_COMBAT_STYLES[style] then
+    return style
+  end
+  return DEFAULT_COMBAT_STYLE
+end
 
 local function normalize_legion_directive(d)
   if type(d) ~= "table" then
@@ -238,12 +281,12 @@ local function normalize_legion_directive(d)
   if mode == "none" then
     return empty_directive()
   elseif mode == "garrison" then
-    return new_directive("garrison", d.province_key, nil, nil, nil)
+    return new_directive("garrison", d.province_key, nil, nil, nil, nil, d.target_status)
   elseif mode == "conquer" then
     return new_directive("conquer", d.province_key, nil, nil, nil,
-      normalize_chain_provinces(d.chain_provinces, d.province_key))
+      normalize_chain_provinces(d.chain_provinces, d.province_key), d.target_status)
   end
-  return new_directive("attack", nil, d.target_kind, d.target_id, to_int(d.target_char_cqi))
+  return new_directive("attack", nil, d.target_kind, d.target_id, to_int(d.target_char_cqi), nil, d.target_status)
 end
 
 local function rebuild_index_from_legions()
@@ -263,45 +306,24 @@ end
 
 function M.set_env(new_env)
   env = new_env or {}
-  force_detail_cache = {}
-  pending_disband = {}
-end
-
-function M.set_on_change(cb)
-  on_change_cb = cb
-end
-
-function M.set_force_provider(fn)
-  injected_force_provider = fn
-end
-
-function M.invalidate_force_cache()
-  force_detail_cache = {}
-end
-
--- 外部事件（如姿态切换）后主动通知 UI 重新构建快照
-function M.notify_state_changed()
-  notify_change()
-end
-
-function M.get_last_snapshot()
-  return last_snapshot
 end
 
 function M.reset(faction_key)
   store = new_empty_store(type(faction_key) == "string" and faction_key or "")
   mf_to_legion = {}
-  last_snapshot = nil
-  force_detail_cache = {}
-  pending_disband = {}
-  notify_change()
+  last_good_json = ""
+end
+
+function M.is_empty()
+  return #store.legion_order == 0 and #store.templates == 0
 end
 
 -- ---------------- 序列化 ----------------
 
 function M.serialize()
   if json == nil then
-    return ""
+    event_log("serialize skipped: json module missing; fallback len=" .. tostring(#last_good_json))
+    return last_good_json
   end
   local legions_out = {}
   for id, legion in pairs(store.legions) do
@@ -311,6 +333,7 @@ function M.serialize()
       leader_mf_cqi = legion.leader_mf_cqi,
       members = array_copy(legion.members),
       directive = copy_directive(legion.directive),
+      combat_style = normalize_combat_style(legion.combat_style),
     }
   end
   local templates_out = {}
@@ -351,14 +374,20 @@ function M.serialize()
     templates = templates_out,
     template_bindings = bindings_out,
   }
-  return json.encode(doc)
+  local ok_enc, encoded = pcall(json.encode, doc)
+  if not ok_enc or type(encoded) ~= "string" or encoded == "" then
+    event_log("serialize failed: " .. tostring(encoded) .. "; fallback len=" .. tostring(#last_good_json))
+    return last_good_json
+  end
+  last_good_json = encoded
+  return encoded
 end
 
 function M.deserialize(json_str)
   if json == nil or type(json_str) ~= "string" or json_str == "" then
     store = new_empty_store("")
     mf_to_legion = {}
-    last_snapshot = nil
+    event_log("deserialize failed: empty input or json module missing")
     return false
   end
   local ok_parse, data = pcall(function()
@@ -371,7 +400,7 @@ function M.deserialize(json_str)
   if not ok_parse or type(data) ~= "table" then
     store = new_empty_store("")
     mf_to_legion = {}
-    last_snapshot = nil
+    event_log("deserialize failed: parse error=" .. tostring(data) .. " raw_len=" .. tostring(#json_str))
     return false
   end
 
@@ -421,6 +450,7 @@ function M.deserialize(json_str)
             leader_mf_cqi = leader,
             members = members,
             directive = normalize_legion_directive(raw.directive),
+            combat_style = normalize_combat_style(raw.combat_style),
           }
           if id > max_id then
             max_id = id
@@ -573,395 +603,20 @@ function M.deserialize(json_str)
 
   store = new_store
   mf_to_legion = index
-  last_snapshot = nil
-  pending_disband = {}
-  notify_change()
+  last_good_json = json_str
+  event_log("deserialize ok legions=" .. tostring(#new_store.legion_order)
+    .. " templates=" .. tostring(#new_store.templates) .. " raw_len=" .. tostring(#json_str))
   return true
 end
 
--- ---------------- 玩家活跃军队派生读取 ----------------
+-- ---------------- 活跃军队读取（委托 forces 数据层） ----------------
 
-local function safe_call(obj, method, ...)
-  if obj == nil then
-    return nil
-  end
-  local ok_fn, fn = pcall(function()
-    return obj[method]
-  end)
-  if not ok_fn or type(fn) ~= "function" then
-    return nil
-  end
-  local ok, result = pcall(fn, obj, ...)
-  if ok then
-    return result
-  end
-  return nil
-end
-
-local function first_call(obj, methods)
-  for i = 1, #methods do
-    local v = safe_call(obj, methods[i])
-    if v ~= nil then
-      return v
-    end
-  end
-  return nil
-end
-
-local function localise(key)
-  if key == nil then
-    return ""
-  end
-  local common = env.common
-  if common ~= nil and type(common.get_localised_string) == "function" then
-    local ok, s = pcall(common.get_localised_string, key)
-    if ok and type(s) == "string" then
-      return s
-    end
-  end
-  return tostring(key)
-end
-
-local function fetch_leader_name(gen)
-  if gen == nil then
-    return ""
-  end
-  local ok_cqi, cqi = pcall(function()
-    return gen:cqi()
-  end)
-  if not ok_cqi or cqi == nil then
-    cqi = safe_call(gen, "command_queue_index")
-  end
-  if cqi ~= nil and env.cco ~= nil then
-    local ok_name, name = pcall(function()
-      return env.cco("CcoCampaignCharacter", tostring(cqi)):Call("Name")
+local function get_active_forces()
+  local forces = env.forces
+  if forces ~= nil and type(forces.get_player_active_forces) == "function" then
+    local ok, list, set_by_cqi, read_ok = pcall(function()
+      return forces.get_player_active_forces()
     end)
-    if ok_name and type(name) == "string" and name ~= "" then
-      return name
-    end
-  end
-  local fore = localise(safe_call(gen, "get_forename"))
-  local sur = localise(safe_call(gen, "get_surname"))
-  if sur ~= "" then
-    if fore ~= "" then
-      return fore .. " " .. sur
-    end
-    return sur
-  end
-  return fore
-end
-
-local function fetch_portrait_path(char_cqi)
-  if char_cqi == nil or char_cqi == 0 or env.cco == nil then
-    return ""
-  end
-  local ok_ctx, ctx = pcall(function()
-    return env.cco("CcoCampaignCharacter", tostring(char_cqi))
-  end)
-  if not ok_ctx or ctx == nil then
-    return ""
-  end
-  -- 优先取 Portholes 正脸特写头像（PortraitPath），其次回退竖版兵牌（ImageCardPath）
-  local exprs = {
-    "PortraitPath",
-    "ImageCardPath",
-    "UnitContext.UnitRecordContext.IconPath",
-    "AgentSubtypeRecordContext.AssociatedUnitOverride.IconPath",
-  }
-  for i = 1, #exprs do
-    local ok, path = pcall(function()
-      return ctx:Call(exprs[i])
-    end)
-    if ok and type(path) == "string" and path ~= "" then
-      return path
-    end
-  end
-  return ""
-end
-
-local function normalize_hp_percent(value)
-  local n = tonumber(value)
-  if n == nil then
-    return nil
-  end
-  if n <= 1.0001 then
-    n = n * 100
-  end
-  if n < 0 then
-    return 0
-  end
-  if n > 100 then
-    return 100
-  end
-  return n
-end
-
-local function fetch_unit_health_percent(unit)
-  local cqi = to_int(first_call(unit, { "cqi", "command_queue_index" }))
-  if cqi == nil or env.cco == nil then
-    return nil
-  end
-  local ok_ctx, ctx = pcall(function()
-    return env.cco("CcoCampaignUnit", tostring(cqi))
-  end)
-  if not ok_ctx or ctx == nil then
-    return nil
-  end
-  local exprs = { "HealthPercent", "CampaignUnitContext.HealthPercent", "UnitContext.HealthPercent" }
-  for i = 1, #exprs do
-    local ok, value = pcall(function()
-      return ctx:Call(exprs[i])
-    end)
-    if ok then
-      local n = normalize_hp_percent(value)
-      if n ~= nil then
-        return n
-      end
-    end
-  end
-  return nil
-end
-
-local function fetch_force_hp_percent(mf, mf_cqi)
-  if mf_cqi ~= nil and env.cco ~= nil then
-    local ok_f, fctx = pcall(function()
-      return env.cco("CcoCampaignMilitaryForce", tostring(mf_cqi))
-    end)
-    if ok_f and fctx ~= nil then
-      local force_exprs = { "AverageHealthPercentage", "HealthPercent" }
-      for i = 1, #force_exprs do
-        local ok, value = pcall(function()
-          return fctx:Call(force_exprs[i])
-        end)
-        if ok then
-          local n = normalize_hp_percent(value)
-          if n ~= nil then
-            return n
-          end
-        end
-      end
-    end
-  end
-  local unit_list = safe_call(mf, "unit_list")
-  local count = tonumber(safe_call(unit_list, "num_items")) or 0
-  local sum, n = 0, 0
-  for i = 0, count - 1 do
-    local unit = safe_call(unit_list, "item_at", i)
-    if unit == nil then
-      unit = safe_call(unit_list, "item", i)
-    end
-    if unit ~= nil then
-      local hp = fetch_unit_health_percent(unit)
-      if hp ~= nil then
-        sum = sum + hp
-        n = n + 1
-      end
-    end
-  end
-  if n > 0 then
-    return sum / n
-  end
-  return 0
-end
-
-local function build_force_detail(mf)
-  local has_general = safe_call(mf, "has_general")
-  if not has_general then
-    return nil
-  end
-  if safe_call(mf, "is_armed_citizenry") then
-    return nil
-  end
-  local mf_cqi = to_int(safe_call(mf, "command_queue_index"))
-  if mf_cqi == nil then
-    return nil
-  end
-  local gen = safe_call(mf, "general_character")
-  local char_cqi = to_int(first_call(gen, { "cqi", "command_queue_index" })) or 0
-
-  -- 轻量数值字段每次实时读取；仅昂贵 CCO 属性（头像/名称/血量）按 mf_cqi 缓存
-  local unit_list = safe_call(mf, "unit_list")
-  local unit_count = safe_call(unit_list, "num_items") or 0
-  local unit_capacity = to_int(safe_call(mf, "unit_capacity"))
-  if unit_capacity == nil or unit_capacity < 1 then
-    unit_capacity = 20
-  end
-  if unit_count > unit_capacity then
-    unit_capacity = unit_count
-  end
-
-  local cached = force_detail_cache[mf_cqi]
-  if cached == nil or (char_cqi ~= 0 and cached.char_cqi ~= 0 and cached.char_cqi ~= char_cqi) then
-    cached = {
-      char_cqi = char_cqi,
-      leader_name = fetch_leader_name(gen),
-      portrait_path = fetch_portrait_path(char_cqi),
-      hp_percent = fetch_force_hp_percent(mf, mf_cqi),
-      hp_unit_count = unit_count,
-    }
-    force_detail_cache[mf_cqi] = cached
-  elseif cached.hp_unit_count ~= unit_count then
-    cached.hp_percent = fetch_force_hp_percent(mf, mf_cqi)
-    cached.hp_unit_count = unit_count
-  end
-
-  local strength = safe_call(mf, "strength") or 0
-  local upkeep = safe_call(mf, "upkeep") or 0
-  local ap_percent = safe_call(gen, "action_points_remaining_percent") or 0
-
-  local province_key = ""
-  local province_name = ""
-  if safe_call(gen, "has_region") then
-    local region = safe_call(gen, "region")
-    if region ~= nil then
-      local pk = safe_call(region, "province_name")
-      if pk ~= nil then
-        province_key = tostring(pk)
-        province_name = localise("provinces_onscreen_" .. province_key)
-      end
-    end
-  end
-
-  local stance = first_call(mf, { "active_stance", "stance" })
-  if stance == nil then
-    stance = first_call(gen, { "active_stance", "stance" })
-  end
-  if stance == nil then
-    stance = ""
-  end
-
-  local pos_x = first_call(gen, { "logical_position_x", "position_x", "display_position_x" }) or 0
-  local pos_y = first_call(gen, { "logical_position_y", "position_y", "display_position_y" }) or 0
-  local display_x = first_call(gen, { "display_position_x" }) or pos_x
-  local display_y = first_call(gen, { "display_position_y" }) or pos_y
-
-  return {
-    mf_cqi = mf_cqi,
-    char_cqi = cached.char_cqi,
-    leader_name = cached.leader_name,
-    portrait_path = cached.portrait_path,
-    unit_count = unit_count,
-    unit_capacity = unit_capacity,
-    strength = strength,
-    upkeep = upkeep,
-    ap_percent = ap_percent,
-    hp_percent = cached.hp_percent,
-    province_key = province_key,
-    province_name = province_name,
-    pos_x = pos_x,
-    pos_y = pos_y,
-    display_x = display_x,
-    display_y = display_y,
-    stance = tostring(stance),
-  }
-end
-
-local function fetch_forces_from_engine()
-  local cm = env.cm
-  if cm == nil then
-    return {}, {}
-  end
-  local ok_key, faction_key = pcall(function()
-    return cm:get_local_faction_name(true)
-  end)
-  if not ok_key or faction_key == nil then
-    return {}, {}
-  end
-  local ok_f, faction = pcall(function()
-    return cm:get_faction(faction_key)
-  end)
-  if not ok_f or faction == nil then
-    return {}, {}
-  end
-  local ok_list, mf_list = pcall(function()
-    return faction:military_force_list()
-  end)
-  if not ok_list or mf_list == nil then
-    return {}, {}
-  end
-  local count = tonumber(safe_call(mf_list, "num_items")) or 0
-  local list = {}
-  local set_by_cqi = {}
-  local function has_method(obj, name)
-    if obj == nil then
-      return false
-    end
-    local ok, fn = pcall(function()
-      return obj[name]
-    end)
-    return ok and type(fn) == "function"
-  end
-  local use_item_at = has_method(mf_list, "item_at")
-  local use_item = has_method(mf_list, "item")
-  for i = 0, count - 1 do
-    local mf = nil
-    if use_item_at then
-      local ok_item, value = pcall(function()
-        return mf_list:item_at(i)
-      end)
-      if ok_item and value ~= nil then
-        mf = value
-      end
-    end
-    if mf == nil and use_item then
-      local ok_item, value = pcall(function()
-        return mf_list:item(i)
-      end)
-      if ok_item then
-        mf = value
-      end
-    end
-    if mf ~= nil then
-      local ok_detail, detail = pcall(build_force_detail, mf)
-      if ok_detail and detail ~= nil then
-        list[#list + 1] = detail
-        set_by_cqi[detail.mf_cqi] = true
-      end
-    end
-  end
-  return list, set_by_cqi
-end
-
--- 过滤已裁撤但引擎尚未同步移除的军队；确认引擎已移除后清理标记，超过上限释放防止永久隐藏
-local function filter_pending_disband(list, set_by_cqi)
-  if next(pending_disband) == nil or type(list) ~= "table" then
-    return list, set_by_cqi
-  end
-  local present = {}
-  for i = 1, #list do
-    local item = list[i]
-    if type(item) == "table" and item.mf_cqi ~= nil then
-      present[item.mf_cqi] = true
-    end
-  end
-  for mf, info in pairs(pending_disband) do
-    if not present[mf] then
-      pending_disband[mf] = nil
-    else
-      info.checks = (info.checks or 0) + 1
-      if info.checks > PENDING_DISBAND_MAX_CHECKS then
-        pending_disband[mf] = nil
-      end
-    end
-  end
-  local filtered = {}
-  for i = 1, #list do
-    local item = list[i]
-    local mf = type(item) == "table" and item.mf_cqi or nil
-    if mf ~= nil and pending_disband[mf] ~= nil then
-      if type(set_by_cqi) == "table" then
-        set_by_cqi[mf] = nil
-      end
-    else
-      filtered[#filtered + 1] = item
-    end
-  end
-  return filtered, set_by_cqi
-end
-
-function M.get_player_active_forces()
-  if type(injected_force_provider) == "function" then
-    local ok, list, set_by_cqi = pcall(injected_force_provider)
     if ok and type(list) == "table" then
       local set = type(set_by_cqi) == "table" and set_by_cqi or {}
       if type(set_by_cqi) ~= "table" then
@@ -971,140 +626,23 @@ function M.get_player_active_forces()
           end
         end
       end
-      list, set = filter_pending_disband(list, set)
-      return list, set
+      -- read_ok == false 表示引擎读取失败（不是真的没有军队）；旧桩/旧返回值缺省视为成功
+      return list, set, read_ok ~= false
     end
-    return {}, {}
   end
-  local list, set = fetch_forces_from_engine()
-  return filter_pending_disband(list, set)
+  return {}, {}, false
 end
 
--- ---------------- 渲染快照 ----------------
+-- ---------------- 状态核对（reconcile_state） ----------------
+-- 只清理业务状态（失效成员/主帅/模板绑定/战后标记），不构建 UI 快照、不推送 UI。
 
-local function copy_force_view(f)
-  return {
-    mf_cqi = f.mf_cqi,
-    char_cqi = f.char_cqi or 0,
-    leader_name = f.leader_name or "",
-    portrait_path = f.portrait_path or "",
-    unit_count = f.unit_count or 0,
-    unit_capacity = f.unit_capacity or 20,
-    strength = f.strength or 0,
-    upkeep = f.upkeep or 0,
-    ap_percent = f.ap_percent or 0,
-    hp_percent = f.hp_percent or 0,
-    province_key = f.province_key or "",
-    province_name = f.province_name or "",
-    pos_x = f.pos_x or 0,
-    pos_y = f.pos_y or 0,
-    display_x = f.display_x or 0,
-    display_y = f.display_y or 0,
-    stance = f.stance or "",
-  }
-end
-
-local function build_snapshot(forces_list)
-  local force_by_cqi = {}
-  local ordered_forces = {}
-  for _, f in ipairs(forces_list or {}) do
-    if type(f) == "table" and f.mf_cqi ~= nil then
-      local view = copy_force_view(f)
-      force_by_cqi[view.mf_cqi] = view
-      ordered_forces[#ordered_forces + 1] = view
-    end
-  end
-
-  local assigned = {}
-  local seen_legion = {}
-  local snapshot_legions = {}
-
-  local function process_legion(id)
-    if seen_legion[id] then
-      return
-    end
-    seen_legion[id] = true
-    local legion = store.legions[id]
-    if legion == nil then
-      return
-    end
-    local members_detail = {}
-    local total_unit_count = 0
-    local total_strength = 0
-    local total_upkeep = 0
-    local leader_detail = nil
-    for _, mf in ipairs(legion.members) do
-      local view = force_by_cqi[mf]
-      if view ~= nil and not assigned[mf] then
-        assigned[mf] = true
-        local detail = copy_force_view(view)
-        detail.legion_id = legion.id
-        detail.effective_directive = M.get_effective_directive(mf)
-        members_detail[#members_detail + 1] = detail
-        total_unit_count = total_unit_count + (detail.unit_count or 0)
-        total_strength = total_strength + (detail.strength or 0)
-        total_upkeep = total_upkeep + (detail.upkeep or 0)
-        if mf == legion.leader_mf_cqi then
-          leader_detail = detail
-        end
-      end
-    end
-    if leader_detail == nil and #members_detail > 0 then
-      leader_detail = members_detail[1]
-    end
-    snapshot_legions[#snapshot_legions + 1] = {
-      id = legion.id,
-      name = legion.name,
-      leader_mf_cqi = legion.leader_mf_cqi,
-      leader_name = leader_detail ~= nil and leader_detail.leader_name or "",
-      leader_stance = leader_detail ~= nil and (leader_detail.stance or "") or "",
-      leader = leader_detail,
-      members = members_detail,
-      force_count = #members_detail,
-      total_unit_count = total_unit_count,
-      total_strength = total_strength,
-      total_upkeep = total_upkeep,
-      directive = copy_directive(legion.directive),
-    }
-  end
-
-  for _, id in ipairs(store.legion_order) do
-    process_legion(id)
-  end
-  for id in pairs(store.legions) do
-    process_legion(id)
-  end
-
-  local unassigned = {}
-  for _, view in ipairs(ordered_forces) do
-    if not assigned[view.mf_cqi] then
-      assigned[view.mf_cqi] = true
-      local detail = copy_force_view(view)
-      detail.legion_id = nil
-      detail.effective_directive = M.get_effective_directive(view.mf_cqi)
-      unassigned[#unassigned + 1] = detail
-    end
-  end
-
-  return {
-    faction_key = store.faction_key,
-    legions = snapshot_legions,
-    unassigned = unassigned,
-  }
-end
-
-function M.get_ui_snapshot()
-  local forces_list = M.get_player_active_forces() or {}
-  local snapshot = build_snapshot(forces_list)
-  last_snapshot = snapshot
-  return snapshot
-end
-
--- ---------------- 核对（reconcile） ----------------
-
-function M.reconcile()
-  local forces_list, active_set = M.get_player_active_forces()
+function M.reconcile_state()
+  local forces_list, active_set, read_ok = get_active_forces()
   forces_list = forces_list or {}
+  if read_ok == false then
+    event_log("reconcile skipped: force read failed")
+    return false
+  end
   local alive = {}
   for k, v in pairs(active_set or {}) do
     if v then
@@ -1114,6 +652,24 @@ function M.reconcile()
   for _, f in ipairs(forces_list) do
     if type(f) == "table" and f.mf_cqi ~= nil then
       alive[f.mf_cqi] = true
+    end
+  end
+  local alive_count = 0
+  for _ in pairs(alive) do
+    alive_count = alive_count + 1
+  end
+  if alive_count == 0 then
+    local has_member = false
+    for _, legion in pairs(store.legions) do
+      if #legion.members > 0 then
+        has_member = true
+        break
+      end
+    end
+    if has_member then
+      -- 引擎成功返回但一支军队都没有：保守跳过，避免一次性清空所有军团成员
+      event_log("reconcile skipped: active force set empty; legions=" .. tostring(#store.legion_order))
+      return false
     end
   end
 
@@ -1127,6 +683,8 @@ function M.reconcile()
         new_members[#new_members + 1] = mf
       else
         members_changed = true
+        event_log("reconcile remove member legion=" .. tostring(legion.id)
+          .. " mf=" .. tostring(mf) .. " alive_count=" .. tostring(alive_count))
         if mf_to_legion[mf] == legion.id then
           mf_to_legion[mf] = nil
         end
@@ -1139,6 +697,8 @@ function M.reconcile()
     if legion.leader_mf_cqi == nil or find_member_index(legion.members, legion.leader_mf_cqi) == nil then
       local new_leader = legion.members[1]
       if legion.leader_mf_cqi ~= new_leader then
+        event_log("reconcile leader change legion=" .. tostring(legion.id)
+          .. " old=" .. tostring(legion.leader_mf_cqi) .. " new=" .. tostring(new_leader))
         legion.leader_mf_cqi = new_leader
         changed = true
       end
@@ -1172,9 +732,7 @@ function M.reconcile()
   end
 
   mf_to_legion = rebuild_index_from_legions()
-  local snapshot = build_snapshot(forces_list)
-  last_snapshot = snapshot
-  return changed, snapshot
+  return changed
 end
 
 -- ---------------- 查询接口 ----------------
@@ -1190,6 +748,7 @@ function M.get_legion(id)
     leader_mf_cqi = legion.leader_mf_cqi,
     members = array_copy(legion.members),
     directive = copy_directive(legion.directive),
+    combat_style = normalize_combat_style(legion.combat_style),
   }
 end
 
@@ -1248,7 +807,7 @@ function M.disband_force(mf_cqi, char_cqi_hint)
     end
   end
 
-  local forces_list = M.get_player_active_forces() or {}
+  local forces_list = get_active_forces() or {}
   local detail = nil
   for i = 1, #forces_list do
     local item = forces_list[i]
@@ -1304,6 +863,7 @@ function M.disband_force(mf_cqi, char_cqi_hint)
   if not killed then
     return false, "err_disband_failed"
   end
+  event_log("disband_force mf=" .. tostring(mf) .. " char_cqi=" .. tostring(kill_cqi))
 
   local lid = mf_to_legion[mf]
   local was_leader = false
@@ -1324,9 +884,10 @@ function M.disband_force(mf_cqi, char_cqi_hint)
   end
   mf_to_legion = rebuild_index_from_legions()
   store.template_bindings[mf] = nil
-  force_detail_cache[mf] = nil
-  pending_disband[mf] = { char_cqi = kill_cqi, checks = 0 }
-  notify_change()
+  local forces = env.forces
+  if forces ~= nil and type(forces.mark_pending_disband) == "function" then
+    pcall(forces.mark_pending_disband, mf, kill_cqi)
+  end
   return true, {
     mf_cqi = mf,
     char_cqi = kill_cqi,
@@ -1398,6 +959,7 @@ function M.create_legion(name, initial_leader_mf_cqi)
     leader_mf_cqi = nil,
     members = {},
     directive = empty_directive(),
+    combat_style = DEFAULT_COMBAT_STYLE,
   }
   store.legions[id] = legion
   store.legion_order[#store.legion_order + 1] = id
@@ -1416,7 +978,6 @@ function M.create_legion(name, initial_leader_mf_cqi)
     mf_to_legion[mf] = id
   end
 
-  notify_change()
   return id
 end
 
@@ -1426,6 +987,8 @@ function M.delete_legion(legion_id)
   if legion == nil then
     return false
   end
+  event_log("delete_legion id=" .. tostring(id) .. " name=" .. tostring(legion.name)
+    .. " members=" .. tostring(#legion.members))
   for _, mf in ipairs(legion.members) do
     if mf_to_legion[mf] == id then
       mf_to_legion[mf] = nil
@@ -1440,7 +1003,6 @@ function M.delete_legion(legion_id)
       table.remove(store.legion_order, i)
     end
   end
-  notify_change()
   return true
 end
 
@@ -1453,7 +1015,6 @@ function M.rename_legion(legion_id, new_name)
     return false
   end
   legion.name = new_name
-  notify_change()
   return true
 end
 
@@ -1480,7 +1041,6 @@ function M.add_member(legion_id, mf_cqi)
   if target.leader_mf_cqi == nil then
     target.leader_mf_cqi = mf
   end
-  notify_change()
   return true
 end
 
@@ -1493,7 +1053,6 @@ function M.remove_member(legion_id, mf_cqi)
   if not remove_member_internal(legion, mf) then
     return false
   end
-  notify_change()
   return true
 end
 
@@ -1512,7 +1071,6 @@ function M.set_leader(legion_id, mf_cqi)
     table.insert(legion.members, 1, mf)
   end
   legion.leader_mf_cqi = mf
-  notify_change()
   return true
 end
 
@@ -1522,7 +1080,18 @@ function M.set_legion_directive(legion_id, directive_tbl)
     return false
   end
   legion.directive = normalize_legion_directive(directive_tbl)
-  notify_change()
+  return true
+end
+
+function M.set_legion_combat_style(legion_id, style)
+  local legion = get_legion_raw(legion_id)
+  if legion == nil then
+    return false
+  end
+  if type(style) ~= "string" or not VALID_COMBAT_STYLES[style] then
+    return false
+  end
+  legion.combat_style = style
   return true
 end
 
@@ -1566,8 +1135,7 @@ function M.save_template(culture, name, units_ordered)
     if existing.culture == c and existing.name == n then
       existing.units = units
       existing.total = total
-      notify_change()
-      return copy_template(existing)
+          return copy_template(existing)
     end
   end
   local id = store.next_template_id
@@ -1580,7 +1148,6 @@ function M.save_template(culture, name, units_ordered)
     total = total,
   }
   store.templates[#store.templates + 1] = tpl
-  notify_change()
   return copy_template(tpl)
 end
 
@@ -1597,8 +1164,7 @@ function M.remove_template(template_id)
           store.template_bindings[mf] = nil
         end
       end
-      notify_change()
-      return true
+          return true
     end
   end
   return false
@@ -1654,7 +1220,6 @@ function M.bind_template(mf_cqi, template_id)
   end
   local binding = { mf_cqi = mf, template_id = tid }
   store.template_bindings[mf] = binding
-  notify_change()
   return copy_template_binding(binding)
 end
 
@@ -1664,7 +1229,6 @@ function M.unbind_template(mf_cqi)
     return false
   end
   store.template_bindings[mf] = nil
-  notify_change()
   return true
 end
 

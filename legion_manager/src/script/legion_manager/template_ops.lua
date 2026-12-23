@@ -1,6 +1,6 @@
--- 军团管理 军队模板服务层
--- 职责：读取己方军队普通兵种构成、模板应用（本地优先/全局兜底异步招募点击）。
--- 模板数据持久化由 state.lua 的模板 API 负责（随本存档 JSON 序列化）。
+-- 军团管理 业务层：模板服务（template_ops.lua）
+-- 职责：军队模板保存/列表/绑定、模板招募与补员（含原版招募卡异步点击）、兵种构成读取。
+-- 依赖注入：set_env(env)、init(state, forces)；模板数据持久化由 state.lua 负责。
 
 local M = {}
 
@@ -15,7 +15,7 @@ local OPEN_DELAY_MS = 200
 local function log(msg)
   local out_fn = env.out
   if type(out_fn) == "function" then
-    pcall(out_fn, "[legion_manager][templates] " .. tostring(msg))
+    pcall(out_fn, "[legion_manager][template_ops] " .. tostring(msg))
   end
 end
 
@@ -933,6 +933,160 @@ function M.apply_template(opts)
     schedule(wait_for_selection, 80)
   end
   schedule(wait_for_selection, 80)
+end
+
+
+-- ---------------- 模板业务动作（供 UI 调用） ----------------
+
+local state_ref = nil
+local forces_ref = nil
+
+function M.init(state_module, forces_module)
+  state_ref = state_module
+  forces_ref = forces_module
+end
+
+function M.get_force_army(char_cqi, mf_cqi)
+  local ok, army = pcall(M.get_army_info, char_cqi, mf_cqi)
+  if ok and type(army) == "table" then
+    return army
+  end
+  return nil
+end
+
+function M.default_template_name(mf_cqi, char_cqi, is_zh)
+  local army = M.get_force_army(char_cqi, mf_cqi)
+  if army == nil then
+    return nil
+  end
+  local list = {}
+  if state_ref ~= nil and type(state_ref.list_templates) == "function" then
+    local ok, res = pcall(state_ref.list_templates, army.culture)
+    if ok and type(res) == "table" then
+      list = res
+    end
+  end
+  if type(M.next_default_name) == "function" then
+    local ok, name = pcall(M.next_default_name, army.culture, army.lord_name, list, is_zh == true)
+    if ok and type(name) == "string" and name ~= "" then
+      return name
+    end
+  end
+  return is_zh and "军队模板 #1" or "Army Template #1"
+end
+
+-- 返回当前军队、该文化模板列表（带已绑定标记由 UI 比对）与当前绑定模板 id
+function M.list_for_army(mf_cqi, char_cqi)
+  local army = M.get_force_army(char_cqi, mf_cqi)
+  if army == nil then
+    return nil, {}, nil
+  end
+  local list = {}
+  if state_ref ~= nil and type(state_ref.list_templates) == "function" then
+    local ok, res = pcall(state_ref.list_templates, army.culture)
+    if ok and type(res) == "table" then
+      list = res
+    end
+  end
+  local bound_tid = nil
+  if state_ref ~= nil and type(state_ref.get_template_binding) == "function" then
+    local ok_b, binding = pcall(state_ref.get_template_binding, mf_cqi)
+    if ok_b and type(binding) == "table" then
+      bound_tid = binding.template_id
+    end
+  end
+  return army, list, bound_tid
+end
+
+function M.bind_template(mf_cqi, template_id)
+  if state_ref == nil or type(state_ref.bind_template) ~= "function" then
+    return false
+  end
+  local ok, res = pcall(state_ref.bind_template, mf_cqi, template_id)
+  return ok and res ~= nil and res ~= false
+end
+
+function M.unbind_template(mf_cqi)
+  if state_ref == nil or type(state_ref.unbind_template) ~= "function" then
+    return false
+  end
+  local ok, res = pcall(state_ref.unbind_template, mf_cqi)
+  return ok and res == true
+end
+
+function M.remove_template(template_id)
+  if state_ref == nil or type(state_ref.remove_template) ~= "function" then
+    return false
+  end
+  local ok, res = pcall(state_ref.remove_template, template_id)
+  return ok and res == true
+end
+
+function M.get_bound_template(mf_cqi)
+  if state_ref == nil or type(state_ref.get_template_binding) ~= "function" then
+    return nil
+  end
+  if type(state_ref.get_template) ~= "function" then
+    return nil
+  end
+  local ok_b, binding = pcall(state_ref.get_template_binding, mf_cqi)
+  if not ok_b or type(binding) ~= "table" or binding.template_id == nil then
+    return nil
+  end
+  local ok_t, tpl = pcall(state_ref.get_template, binding.template_id)
+  if ok_t and type(tpl) == "table" then
+    return tpl
+  end
+  return nil
+end
+
+-- 保存当前军队为模板：返回 ok, { saved = {...} } 或 ok=false, { err_key = "..." }
+function M.save_template_from_army(mf_cqi, char_cqi, name)
+  local army = M.get_force_army(char_cqi, mf_cqi)
+  if army == nil then
+    return false, { err_key = "menu_invalid_army" }
+  end
+  local comp = nil
+  if type(M.read_army_composition) == "function" then
+    local ok, res = pcall(M.read_army_composition, army.mf)
+    if ok and type(res) == "table" then
+      comp = res
+    end
+  end
+  if comp == nil or (tonumber(comp.total) or 0) <= 0 then
+    return false, { err_key = "status_template_no_units" }
+  end
+  local saved = nil
+  if state_ref ~= nil and type(state_ref.save_template) == "function" then
+    local ok, res = pcall(state_ref.save_template, army.culture, name, comp.ordered)
+    if ok and type(res) == "table" then
+      saved = res
+    end
+  end
+  if saved == nil then
+    return false, { err_key = "status_template_save_failed" }
+  end
+  return true, { saved = saved }
+end
+
+-- 对指定军队应用模板（模板招募/补员）：异步状态通过 opts.on_status 回调返回
+function M.apply_for_force(mf_cqi, char_cqi, tpl, opts)
+  opts = type(opts) == "table" and opts or {}
+  local army = M.get_force_army(char_cqi, mf_cqi)
+  if army == nil then
+    return false, { err_key = "menu_invalid_army" }
+  end
+  local ok_apply, err_apply = pcall(M.apply_template, {
+    army = army,
+    tpl = tpl,
+    char_cqi = tonumber(char_cqi) or 0,
+    is_zh = opts.is_zh == true,
+    on_status = opts.on_status,
+  })
+  if not ok_apply then
+    return false, { error = tostring(err_apply) }
+  end
+  return true, {}
 end
 
 return M

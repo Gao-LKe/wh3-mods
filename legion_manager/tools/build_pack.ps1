@@ -1,6 +1,6 @@
 param(
     [string]$SrcDir = "$PSScriptRoot\..\src",
-    [string]$OutPack = "$PSScriptRoot\..\dist\!legion_manager.pack"
+    [string]$OutPack = "$PSScriptRoot\..\dist\legion_manager.pack"
 )
 
 $ErrorActionPreference = "Stop"
