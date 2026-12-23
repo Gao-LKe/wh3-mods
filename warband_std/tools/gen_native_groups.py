@@ -6,11 +6,11 @@
 
 当前分组方案：
 - 步兵（parent_group=infantry）按兵器长度/类型分 4 组：
-  inf_long 长兵器 / inf_medium 中等兵器 / inf_short 短兵器 / inf_special 特殊兵器
+  inf_long 长兵器 / inf_medium 中等兵器 / inf_short 短兵器 / other 其他（含原步兵特殊兵器）
 - 其余四类各 1 组：shooter 射手 / cavalry 骑兵与战车 / missile_cavalry 骑射与远程战车 / artillery 炮兵与战争机器
 输出：
 - 更新 src/script/campaign/mod/warband_std.lua 中 `-- BEGIN NATIVE GROUPS` 与 `-- END NATIVE GROUPS` 之间的 Lua 表
-- .Agent/Cache/native_unit_groupings.tsv 供查看全部五类原生分组
+- 工作空间 .Agent/Cache/native_unit_groupings.tsv 供查看全部五类原生分组
 """
 from __future__ import annotations
 
@@ -26,15 +26,15 @@ sys.path.insert(0, HERE)
 from gen_assets import PackReader, GAME_DATA  # noqa: E402
 
 LUA_PATH = Path(ROOT) / "src" / "script" / "campaign" / "mod" / "warband_std.lua"
-TSV_PATH = Path(ROOT) / ".Agent" / "Cache" / "native_unit_groupings.tsv"
+TSV_PATH = Path(HERE).resolve().parents[1] / ".Agent" / "Cache" / "native_unit_groupings.tsv"
 
 PARENT_GROUPS = {
     "infantry": None,  # 由下方兵器分组决定
     "missile_infantry": None,  # 普通射手 / 混合武器独立成组
-    "cavalry_chariots": "cavalry",
-    "missile_cavalry_chariots": "missile_cavalry",
-    "artillery_war_machines": "artillery",
-    "flying_war_machine": "artillery",
+    "cavalry_chariots": None,  # 骑兵 / 战车
+    "missile_cavalry_chariots": None,  # 骑射 / 远程战车
+    "artillery_war_machines": None,  # 炮兵 / 战争机器 / 战车（魔法战车等）
+    "flying_war_machine": "war_machine",
 }
 
 INF_LONG = {
@@ -55,6 +55,23 @@ MISSILE_HYBRID = {
     "wh2_dlc15_hef_close_quarters_missile_infantry", "wh2_dlc15_hef_mistwalkers_hybrid",
     "wh3_main_ksl_bow_axe_infantry", "wh3_main_ksl_bow_dual_swords_infantry",
     "wh3_main_ksl_bow_glaive_infantry", "wh3_main_ksl_streltsi",
+}
+CHARIOT_KEYS = {
+    "chariot", "monstrous_chariot", "wh3_dlc27_hef_skycutter_ror",
+    "wh3_main_sla_exalted_seeker_chariot", "wh3_main_sla_seeker_chariot",
+    "magic_chariot", "wh3_dlc24_veh_zhangu_war_drum",
+}
+MISSILE_CHARIOT_KEYS = {
+    "missile_chariot", "missile_chariot_field_gun", "missile_chariot_mortar",
+    "missile_chariot_rifle", "wh3_dlc27_hef_skycutter_bolt", "wh3_dlc27_hef_skycutter_bows",
+    "wh3_main_ksl_sled_rifle", "wh3_main_tze_burning_chariot",
+}
+WAR_MACHINE_KEYS = {
+    "chd_iron_daemon", "chd_skullcracker", "emp_marienburg_land_ship", "emp_steam_tank",
+    "wh2_dlc15_snotling_pump_wagon", "wh2_dlc15_snotling_pump_wagon_flappa",
+    "wh2_dlc15_snotling_pump_wagon_roller", "wh2_main_skv_doomwheel",
+    "wh3_dlc29_skv_cauldron_of_a_thousand_poxes", "dwf_gyrocopter", "dwf_thunderbarge",
+    "wh3_main_cth_balloon",
 }
 INF_SPECIAL = {
     "wh2_dlc10_def_whip_infantry", "wh2_main_skv_infantry_censer",
@@ -121,10 +138,20 @@ def classify(parent, key):
         if key in INF_SHORT:
             return "inf_short"
         if key in INF_SPECIAL:
-            return "inf_special"
+            return "other"
         return "inf_medium"
     if parent == "missile_infantry":
         return "hybrid" if key in MISSILE_HYBRID else "shooter"
+    if parent == "cavalry_chariots":
+        return "chariot" if key in CHARIOT_KEYS else "cavalry"
+    if parent == "missile_cavalry_chariots":
+        return "missile_chariot" if key in MISSILE_CHARIOT_KEYS else "missile_cavalry"
+    if parent == "artillery_war_machines":
+        if key in CHARIOT_KEYS:
+            return "chariot"
+        if key in WAR_MACHINE_KEYS:
+            return "war_machine"
+        return "artillery"
     return PARENT_GROUPS.get(parent, "")
 
 
@@ -190,14 +217,8 @@ local function classify_fine_group(cat_key, cat_name)
     if g then
         return g
     end
-    if key ~= "" then
-        return "fine:" .. key
-    end
-    local name = tostring(cat_name or "")
-    if name ~= "" then
-        return "fine_name:" .. name
-    end
-    return "fine:unknown"
+    -- 未出现在预定义分组表里的类型（含 Mod 新增 key）统一归入「其他」
+    return "other"
 end
 -- END NATIVE GROUPS
 """)

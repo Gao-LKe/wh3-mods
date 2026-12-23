@@ -3,10 +3,10 @@
 -- 自建按钮与面板，不依赖原版战帮升级 DB/UI。
 -- 规则：五类兵种（步兵/射手/骑兵/骑射/炮兵），排除精英 RoR 与怪兽/英雄；
 --       同派系同类别内按 tier 升级，不分支，最多跨 2 阶：
---       跨 1 阶需 7 级（升级后扣 3 级），跨 2 阶需 9 级（升级后扣 5 级）；
+--       跨 1 阶需 6 级（升级后扣 3 级），跨 2 阶需 9 级（升级后扣 5 级）；
 --       费用 = (目标组均价 - 原始组均价) * 0.1 * (6 + (10 - 原始阶级))，负数按 0。
 
-local DEBUG = true
+local DEBUG = false
 local DEBUG_FILE = "warband_std_debug.txt"
 
 local BUTTON_ID = "warband_std_btn"
@@ -19,6 +19,8 @@ local BTN_ROUND_XS = "ui/templates/round_extra_small_button"
 local BTN_TEXT = "ui/templates/square_medium_text_button"
 local ICON_CLOSE = "ui/skins/default/icon_cross_small.png"
 local ICON_HELP = "ui/skins/default/icon_question_mark.png"
+local ICON_GROUP_ON = "ui/skins/default/warband_std_group_on.png"
+local ICON_GROUP_OFF = "ui/skins/default/warband_std_group_off.png"
 local ARROW_ICON = "ui/skins/default/warband_std_arrow.png"
 local LOCK_ICON = "ui/skins/default/warband_std_lock.png"
 local LINE_ICON = "ui/skins/default/warband_std_line_h.png"
@@ -34,7 +36,10 @@ local BTN_UPGRADE_ID = "wstd_upgrade"
 local BTN_PREV_ID = "wstd_prev"
 local BTN_NEXT_ID = "wstd_next"
 local BTN_CLOSE_ID = "wstd_close"
+local BTN_GROUP_ID = "wstd_toggle_group"
 local STATUS_ID = "wstd_status"
+local SAVE_KEY = "warband_std_ignore_groups"
+local pending_ignore_groups = nil
 local PAGE_LBL_ID = "wstd_page_lbl"
 local GRID_COLS = 5
 local GRID_ROWS = 2
@@ -64,7 +69,7 @@ local CLASS_ICONS = {
 -- 跨阶规则：diff -> { required_rank, subtracted_rank }
 local TIER_STEP = {
     [0] = { required_rank = 0, subtracted_rank = 0 },
-    [1] = { required_rank = 7, subtracted_rank = 3 },
+    [1] = { required_rank = 6, subtracted_rank = 3 },
     [2] = { required_rank = 9, subtracted_rank = 5 },
 }
 
@@ -82,7 +87,12 @@ local panel_state = {
     active_class = "infantry",
     page = 1,
     selected_key = nil,
+    scroll_x = 0,
+    reset_scroll = true,
+    render_id = 0,
+    refresh_seq = 0,
     status = "",
+    ignore_groups = false, -- true = 不区分细分小组，同大类内可任意互转
 }
 local cached_force_cqi = 0
 local create_button
@@ -292,7 +302,7 @@ local NATIVE_UNIT_GROUPS = {
     ["chaos_juggernaut_axe"] = { group = "cavalry", parent = "cavalry_chariots", name = "怪物冲击骑兵" },
     ["chaos_juggernaut_lance"] = { group = "cavalry", parent = "cavalry_chariots", name = "怪物冲击骑兵" },
     ["chaos_juggernaut_sword"] = { group = "cavalry", parent = "cavalry_chariots", name = "怪物骑兵" },
-    ["chariot"] = { group = "cavalry", parent = "cavalry_chariots", name = "战车" },
+    ["chariot"] = { group = "chariot", parent = "cavalry_chariots", name = "战车" },
     ["chd_blunderbuss_axe"] = { group = "shooter", parent = "missile_infantry", name = "近射程远程步兵" },
     ["chd_blunderbuss_great_weapons"] = { group = "hybrid", parent = "missile_infantry", name = "混合武器远程步兵" },
     ["chd_bull_centaurs_axe"] = { group = "cavalry", parent = "cavalry_chariots", name = "Monstrous Beasts" },
@@ -302,15 +312,15 @@ local NATIVE_UNIT_GROUPS = {
     ["chd_deathshrieker"] = { group = "artillery", parent = "artillery_war_machines", name = "Rocket Launcher" },
     ["chd_dreadquake"] = { group = "artillery", parent = "artillery_war_machines", name = "攻城炮兵" },
     ["chd_fireglaive"] = { group = "hybrid", parent = "missile_infantry", name = "Hybrid Missile Infantry" },
-    ["chd_iron_daemon"] = { group = "artillery", parent = "artillery_war_machines", name = "战争机器" },
-    ["chd_skullcracker"] = { group = "artillery", parent = "artillery_war_machines", name = "战争机器" },
-    ["dwf_gyrocopter"] = { group = "artillery", parent = "flying_war_machine", name = "dwf_gyrocopter" },
+    ["chd_iron_daemon"] = { group = "war_machine", parent = "artillery_war_machines", name = "战争机器" },
+    ["chd_skullcracker"] = { group = "war_machine", parent = "artillery_war_machines", name = "战争机器" },
+    ["dwf_gyrocopter"] = { group = "war_machine", parent = "flying_war_machine", name = "dwf_gyrocopter" },
     ["dwf_irondrakes"] = { group = "shooter", parent = "missile_infantry", name = "喷火步兵" },
     ["dwf_irondrakes_torpedo"] = { group = "shooter", parent = "missile_infantry", name = "dwf_irondrakes_torpedo" },
-    ["dwf_thunderbarge"] = { group = "artillery", parent = "flying_war_machine", name = "飞行战争机器" },
-    ["emp_marienburg_land_ship"] = { group = "artillery", parent = "artillery_war_machines", name = "战争机器" },
+    ["dwf_thunderbarge"] = { group = "war_machine", parent = "flying_war_machine", name = "飞行战争机器" },
+    ["emp_marienburg_land_ship"] = { group = "war_machine", parent = "artillery_war_machines", name = "战争机器" },
     ["emp_rocket_battery"] = { group = "artillery", parent = "artillery_war_machines", name = "emp_rocket_battery" },
-    ["emp_steam_tank"] = { group = "artillery", parent = "artillery_war_machines", name = "War Machine" },
+    ["emp_steam_tank"] = { group = "war_machine", parent = "artillery_war_machines", name = "War Machine" },
     ["field_gun_flame"] = { group = "artillery", parent = "artillery_war_machines", name = "野战大炮" },
     ["flying_monstrous_cavalry"] = { group = "cavalry", parent = "cavalry_chariots", name = "飞行怪物骑兵" },
     ["goblin_hewer"] = { group = "artillery", parent = "artillery_war_machines", name = "特殊炮兵" },
@@ -333,7 +343,7 @@ local NATIVE_UNIT_GROUPS = {
     ["infantry_sword_goblin"] = { group = "inf_medium", parent = "infantry", name = "持剑步兵" },
     ["infantry_sword_great"] = { group = "inf_medium", parent = "infantry", name = "巨剑步兵" },
     ["infantry_sword_grn"] = { group = "inf_medium", parent = "infantry", name = "持剑步兵" },
-    ["magic_chariot"] = { group = "artillery", parent = "artillery_war_machines", name = "magic_chariot" },
+    ["magic_chariot"] = { group = "chariot", parent = "artillery_war_machines", name = "magic_chariot" },
     ["missile_cavalry_axe"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "Missile Cavalry" },
     ["missile_cavalry_bow"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "远程骑兵" },
     ["missile_cavalry_bow_skeleton"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "远程骑兵" },
@@ -343,10 +353,10 @@ local NATIVE_UNIT_GROUPS = {
     ["missile_cavalry_javelin"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "远程骑兵" },
     ["missile_cavalry_pistol"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "远程骑兵" },
     ["missile_cavalry_rifle"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "Missile Cavalry" },
-    ["missile_chariot"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "missile_chariot" },
-    ["missile_chariot_field_gun"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "野战炮马车" },
-    ["missile_chariot_mortar"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "missile_chariot_mortar" },
-    ["missile_chariot_rifle"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "远程战车" },
+    ["missile_chariot"] = { group = "missile_chariot", parent = "missile_cavalry_chariots", name = "missile_chariot" },
+    ["missile_chariot_field_gun"] = { group = "missile_chariot", parent = "missile_cavalry_chariots", name = "野战炮马车" },
+    ["missile_chariot_mortar"] = { group = "missile_chariot", parent = "missile_cavalry_chariots", name = "missile_chariot_mortar" },
+    ["missile_chariot_rifle"] = { group = "missile_chariot", parent = "missile_cavalry_chariots", name = "远程战车" },
     ["missile_infantry_bow"] = { group = "shooter", parent = "missile_infantry", name = "missile_infantry_bow" },
     ["missile_infantry_bow_grn"] = { group = "shooter", parent = "missile_infantry", name = "Missile Infantry" },
     ["missile_infantry_crossbow"] = { group = "shooter", parent = "missile_infantry", name = "missile_infantry_crossbow" },
@@ -354,7 +364,7 @@ local NATIVE_UNIT_GROUPS = {
     ["missile_infantry_pistol"] = { group = "shooter", parent = "missile_infantry", name = "近射程步兵" },
     ["missile_infantry_rifle"] = { group = "shooter", parent = "missile_infantry", name = "远程步兵" },
     ["missile_infantry_sniper"] = { group = "shooter", parent = "missile_infantry", name = "missile_infantry_sniper" },
-    ["monstrous_chariot"] = { group = "cavalry", parent = "cavalry_chariots", name = "Monstrous Chariot" },
+    ["monstrous_chariot"] = { group = "chariot", parent = "cavalry_chariots", name = "Monstrous Chariot" },
     ["monstrous_infantry_hammer_ogr"] = { group = "inf_medium", parent = "infantry", name = "怪物步兵" },
     ["monstrous_shock_cavalry"] = { group = "cavalry", parent = "cavalry_chariots", name = "怪物冲击骑兵" },
     ["monstrous_shock_cavalry_stags"] = { group = "cavalry", parent = "cavalry_chariots", name = "怪物冲击骑兵" },
@@ -369,7 +379,7 @@ local NATIVE_UNIT_GROUPS = {
     ["wh2_dlc09_tmb_casket_of_souls"] = { group = "artillery", parent = "artillery_war_machines", name = "魔法炮兵" },
     ["wh2_dlc09_tmb_necroserpent_halberd"] = { group = "cavalry", parent = "cavalry_chariots", name = "wh2_dlc09_tmb_necroserpent_halberd" },
     ["wh2_dlc09_tmb_necroserpent_spear"] = { group = "cavalry", parent = "cavalry_chariots", name = "怪物骑兵" },
-    ["wh2_dlc10_def_whip_infantry"] = { group = "inf_special", parent = "infantry", name = "Whip Infantry" },
+    ["wh2_dlc10_def_whip_infantry"] = { group = "other", parent = "infantry", name = "Whip Infantry" },
     ["wh2_dlc10_flying_missile_cavalry"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "远程骑兵" },
     ["wh2_dlc10_magic_melee_cav"] = { group = "cavalry", parent = "cavalry_chariots", name = "魔法骑兵" },
     ["wh2_dlc11_cst_close_quarters_missile_infantry"] = { group = "shooter", parent = "missile_infantry", name = "近射程远程步兵" },
@@ -380,15 +390,15 @@ local NATIVE_UNIT_GROUPS = {
     ["wh2_dlc14_skv_weapon_team_death_globe_mortar"] = { group = "shooter", parent = "missile_infantry", name = "武器小组" },
     ["wh2_dlc14_skv_weapon_team_gun"] = { group = "shooter", parent = "missile_infantry", name = "武器小组" },
     ["wh2_dlc14_skv_weapon_team_poisoned_wind_mortar"] = { group = "shooter", parent = "missile_infantry", name = "wh2_dlc14_skv_weapon_team_poisoned_wind_mortar" },
-    ["wh2_dlc14_skv_weapon_team_warp_grinder"] = { group = "inf_special", parent = "infantry", name = "武器小组" },
+    ["wh2_dlc14_skv_weapon_team_warp_grinder"] = { group = "other", parent = "infantry", name = "武器小组" },
     ["wh2_dlc14_skv_weapon_team_warpfire"] = { group = "shooter", parent = "missile_infantry", name = "喷火步兵" },
     ["wh2_dlc15_hef_close_quarters_missile_infantry"] = { group = "hybrid", parent = "missile_infantry", name = "远程步兵" },
     ["wh2_dlc15_hef_mistwalkers_hybrid"] = { group = "hybrid", parent = "missile_infantry", name = "迷雾行者混合武器步兵" },
     ["wh2_dlc15_hef_mistwalkers_sword"] = { group = "inf_medium", parent = "infantry", name = "迷雾行者持剑步兵" },
-    ["wh2_dlc15_snotling_pump_wagon"] = { group = "artillery", parent = "artillery_war_machines", name = "战争机器" },
-    ["wh2_dlc15_snotling_pump_wagon_flappa"] = { group = "artillery", parent = "artillery_war_machines", name = "战争机器" },
-    ["wh2_dlc15_snotling_pump_wagon_roller"] = { group = "artillery", parent = "artillery_war_machines", name = "战争机器" },
-    ["wh2_dlc17_chameleon_stalkers"] = { group = "inf_special", parent = "infantry", name = "冲击步兵" },
+    ["wh2_dlc15_snotling_pump_wagon"] = { group = "war_machine", parent = "artillery_war_machines", name = "战争机器" },
+    ["wh2_dlc15_snotling_pump_wagon_flappa"] = { group = "war_machine", parent = "artillery_war_machines", name = "战争机器" },
+    ["wh2_dlc15_snotling_pump_wagon_roller"] = { group = "war_machine", parent = "artillery_war_machines", name = "战争机器" },
+    ["wh2_dlc17_chameleon_stalkers"] = { group = "other", parent = "infantry", name = "冲击步兵" },
     ["wh2_dlc17_lzd_horned_ones"] = { group = "cavalry", parent = "cavalry_chariots", name = "wh2_dlc17_lzd_horned_ones" },
     ["wh2_dlc17_lzd_ripperdactyl_riders"] = { group = "cavalry", parent = "cavalry_chariots", name = "Flying Cavalry" },
     ["wh2_main_cold_one"] = { group = "cavalry", parent = "cavalry_chariots", name = "冷蜥骑兵" },
@@ -406,8 +416,8 @@ local NATIVE_UNIT_GROUPS = {
     ["wh2_main_lzd_missile_infantry_blowpipe"] = { group = "shooter", parent = "missile_infantry", name = "远程步兵" },
     ["wh2_main_missile_infantry_javelin"] = { group = "shooter", parent = "missile_infantry", name = "远程步兵" },
     ["wh2_main_missile_infantry_sling"] = { group = "shooter", parent = "missile_infantry", name = "wh2_main_missile_infantry_sling" },
-    ["wh2_main_skv_doomwheel"] = { group = "artillery", parent = "artillery_war_machines", name = "战车" },
-    ["wh2_main_skv_infantry_censer"] = { group = "inf_special", parent = "infantry", name = "连枷步兵" },
+    ["wh2_main_skv_doomwheel"] = { group = "war_machine", parent = "artillery_war_machines", name = "战车" },
+    ["wh2_main_skv_infantry_censer"] = { group = "other", parent = "infantry", name = "连枷步兵" },
     ["wh2_main_skv_infantry_halberd"] = { group = "inf_long", parent = "infantry", name = "持戟步兵" },
     ["wh2_main_skv_infantry_sword_death_runners"] = { group = "inf_medium", parent = "infantry", name = "双手剑步兵" },
     ["wh2_main_skv_infantry_sword_stormvermin"] = { group = "inf_medium", parent = "infantry", name = "wh2_main_skv_infantry_sword_stormvermin" },
@@ -418,7 +428,7 @@ local NATIVE_UNIT_GROUPS = {
     ["wh3_cp1_inf_guandao"] = { group = "inf_long", parent = "infantry", name = "关刀步兵" },
     ["wh3_cp1_inf_throwing_disc"] = { group = "shooter", parent = "missile_infantry", name = "环刃步兵" },
     ["wh3_dlc24_tze_changebringers"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "wh3_dlc24_tze_changebringers" },
-    ["wh3_dlc24_veh_zhangu_war_drum"] = { group = "artillery", parent = "artillery_war_machines", name = "Support Chariot" },
+    ["wh3_dlc24_veh_zhangu_war_drum"] = { group = "chariot", parent = "artillery_war_machines", name = "Support Chariot" },
     ["wh3_dlc26_grn_art_bolt_throwa"] = { group = "artillery", parent = "artillery_war_machines", name = "Field Artillery" },
     ["wh3_dlc26_grn_cavalry_boar_spear"] = { group = "cavalry", parent = "cavalry_chariots", name = "冲击骑兵" },
     ["wh3_dlc26_grn_cavalry_boar_sword"] = { group = "cavalry", parent = "cavalry_chariots", name = "Cavalry" },
@@ -427,34 +437,34 @@ local NATIVE_UNIT_GROUPS = {
     ["wh3_dlc26_grn_infantry_dual_swords"] = { group = "inf_medium", parent = "infantry", name = "双手剑步兵" },
     ["wh3_dlc26_inf_dual_kataras"] = { group = "inf_short", parent = "infantry", name = "wh3_dlc26_inf_dual_kataras" },
     ["wh3_dlc26_kho_infantry_skullreapers"] = { group = "inf_short", parent = "infantry", name = "wh3_dlc26_kho_infantry_skullreapers" },
-    ["wh3_dlc26_kho_infantry_wrathmongers"] = { group = "inf_special", parent = "infantry", name = "Hammer Flail Infantry" },
+    ["wh3_dlc26_kho_infantry_wrathmongers"] = { group = "other", parent = "infantry", name = "Hammer Flail Infantry" },
     ["wh3_dlc26_ogr_cavalry_mournfang_club"] = { group = "cavalry", parent = "cavalry_chariots", name = "wh3_dlc26_ogr_cavalry_mournfang_club" },
     ["wh3_dlc26_ogr_cavalry_mournfang_great_weapon"] = { group = "cavalry", parent = "cavalry_chariots", name = "怪物骑兵" },
     ["wh3_dlc26_ogr_cavalry_rhinox_club"] = { group = "cavalry", parent = "cavalry_chariots", name = "wh3_dlc26_ogr_cavalry_rhinox_club" },
     ["wh3_dlc26_ogr_cavalry_rhinox_great_weapon"] = { group = "cavalry", parent = "cavalry_chariots", name = "Monstrous Cavalry" },
     ["wh3_dlc26_ogr_eshin_maneater_ror"] = { group = "inf_medium", parent = "infantry", name = "wh3_dlc26_ogr_eshin_maneater_ror" },
-    ["wh3_dlc27_hef_skycutter_bolt"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "飞行远程战车" },
-    ["wh3_dlc27_hef_skycutter_bows"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "wh3_dlc27_hef_skycutter_bows" },
-    ["wh3_dlc27_hef_skycutter_ror"] = { group = "cavalry", parent = "cavalry_chariots", name = "Flying Chariot" },
+    ["wh3_dlc27_hef_skycutter_bolt"] = { group = "missile_chariot", parent = "missile_cavalry_chariots", name = "飞行远程战车" },
+    ["wh3_dlc27_hef_skycutter_bows"] = { group = "missile_chariot", parent = "missile_cavalry_chariots", name = "wh3_dlc27_hef_skycutter_bows" },
+    ["wh3_dlc27_hef_skycutter_ror"] = { group = "chariot", parent = "cavalry_chariots", name = "Flying Chariot" },
     ["wh3_dlc27_pleasureseekers"] = { group = "cavalry", parent = "cavalry_chariots", name = "wh3_dlc27_pleasureseekers" },
     ["wh3_dlc27_sla_devotees_crossbows"] = { group = "shooter", parent = "missile_infantry", name = "远程步兵" },
     ["wh3_dlc29_chs_flayerkin"] = { group = "inf_medium", parent = "infantry", name = "wh3_dlc29_chs_flayerkin" },
-    ["wh3_dlc29_skv_cauldron_of_a_thousand_poxes"] = { group = "artillery", parent = "artillery_war_machines", name = "Support War Machine" },
+    ["wh3_dlc29_skv_cauldron_of_a_thousand_poxes"] = { group = "war_machine", parent = "artillery_war_machines", name = "Support War Machine" },
     ["wh3_dlc29_vmp_lahmian_handmaidens_death"] = { group = "inf_medium", parent = "infantry", name = "持剑步兵" },
     ["wh3_dlc29_vmp_lahmian_handmaidens_shadow"] = { group = "inf_short", parent = "infantry", name = "wh3_dlc29_vmp_lahmian_handmaidens_shadow" },
     ["wh3_dlc29_vmp_spirit_host"] = { group = "inf_short", parent = "infantry", name = "匕首步兵" },
-    ["wh3_main_cth_balloon"] = { group = "artillery", parent = "flying_war_machine", name = "Flying War Machine" },
+    ["wh3_main_cth_balloon"] = { group = "war_machine", parent = "flying_war_machine", name = "Flying War Machine" },
     ["wh3_main_flying_shock_cavalry"] = { group = "cavalry", parent = "cavalry_chariots", name = "Flying Cavalry" },
     ["wh3_main_ksl_bow_axe_infantry"] = { group = "hybrid", parent = "missile_infantry", name = "wh3_main_ksl_bow_axe_infantry" },
     ["wh3_main_ksl_bow_dual_swords_infantry"] = { group = "hybrid", parent = "missile_infantry", name = "Bow & Dual Sword Infantry" },
     ["wh3_main_ksl_bow_glaive_infantry"] = { group = "hybrid", parent = "missile_infantry", name = "弓箭长刀步兵" },
-    ["wh3_main_ksl_pistol_axe_infantry"] = { group = "inf_special", parent = "infantry", name = "手枪战斧步兵" },
-    ["wh3_main_ksl_pistol_great_weapon_infantry"] = { group = "inf_special", parent = "infantry", name = "wh3_main_ksl_pistol_great_weapon_infantry" },
-    ["wh3_main_ksl_sled_rifle"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "远程战车" },
+    ["wh3_main_ksl_pistol_axe_infantry"] = { group = "other", parent = "infantry", name = "手枪战斧步兵" },
+    ["wh3_main_ksl_pistol_great_weapon_infantry"] = { group = "other", parent = "infantry", name = "wh3_main_ksl_pistol_great_weapon_infantry" },
+    ["wh3_main_ksl_sled_rifle"] = { group = "missile_chariot", parent = "missile_cavalry_chariots", name = "远程战车" },
     ["wh3_main_ksl_streltsi"] = { group = "hybrid", parent = "missile_infantry", name = "Gun-Greataxe Infantry" },
-    ["wh3_main_nur_nurglings"] = { group = "inf_special", parent = "infantry", name = "蜂群" },
+    ["wh3_main_nur_nurglings"] = { group = "other", parent = "infantry", name = "蜂群" },
     ["wh3_main_nur_plaguebearers"] = { group = "inf_medium", parent = "infantry", name = "持剑步兵" },
-    ["wh3_main_nur_plaguebearers_missile"] = { group = "inf_special", parent = "infantry", name = "wh3_main_nur_plaguebearers_missile" },
+    ["wh3_main_nur_plaguebearers_missile"] = { group = "other", parent = "infantry", name = "wh3_main_nur_plaguebearers_missile" },
     ["wh3_main_ogr_monstrous"] = { group = "inf_medium", parent = "infantry", name = "怪物步兵" },
     ["wh3_main_ogr_monstrous_cannon"] = { group = "shooter", parent = "missile_infantry", name = "怪物火炮步兵" },
     ["wh3_main_ogr_monstrous_dual_weapons"] = { group = "inf_medium", parent = "infantry", name = "怪物步兵" },
@@ -465,19 +475,19 @@ local NATIVE_UNIT_GROUPS = {
     ["wh3_main_ogr_rhinox_cavalry"] = { group = "cavalry", parent = "cavalry_chariots", name = "怪物骑兵" },
     ["wh3_main_ogr_throwing_dagger_infantry"] = { group = "shooter", parent = "missile_infantry", name = "Missile Infantry" },
     ["wh3_main_sla_daemonettes"] = { group = "inf_short", parent = "infantry", name = "Melee Infantry" },
-    ["wh3_main_sla_exalted_seeker_chariot"] = { group = "cavalry", parent = "cavalry_chariots", name = "战车" },
-    ["wh3_main_sla_seeker_chariot"] = { group = "cavalry", parent = "cavalry_chariots", name = "Chariots" },
+    ["wh3_main_sla_exalted_seeker_chariot"] = { group = "chariot", parent = "cavalry_chariots", name = "战车" },
+    ["wh3_main_sla_seeker_chariot"] = { group = "chariot", parent = "cavalry_chariots", name = "Chariots" },
     ["wh3_main_sla_steed_daemonette"] = { group = "cavalry", parent = "cavalry_chariots", name = "wh3_main_sla_steed_daemonette" },
     ["wh3_main_sla_steed_spear"] = { group = "cavalry", parent = "cavalry_chariots", name = "Spear Cavalry" },
     ["wh3_main_sla_steed_whip"] = { group = "cavalry", parent = "cavalry_chariots", name = "近战骑兵" },
     ["wh3_main_tze_blue_horror"] = { group = "inf_medium", parent = "infantry", name = "Melee Infantry" },
-    ["wh3_main_tze_burning_chariot"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "飞行远程战车" },
+    ["wh3_main_tze_burning_chariot"] = { group = "missile_chariot", parent = "missile_cavalry_chariots", name = "飞行远程战车" },
     ["wh3_main_tze_pink_horror"] = { group = "shooter", parent = "missile_infantry", name = "Missile Infantry" },
     ["wh_dlc03_bst_centigor"] = { group = "cavalry", parent = "cavalry_chariots", name = "wh_dlc03_bst_centigor" },
     ["wh_dlc03_bst_centigor_great_weapon"] = { group = "cavalry", parent = "cavalry_chariots", name = "Bestial Cavalry Great Weapons" },
     ["wh_dlc03_bst_centigor_missile"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "野兽远程骑兵" },
     ["wh_dlc04_emp_flagelllents"] = { group = "inf_medium", parent = "infantry", name = "Mace Infantry" },
-    ["wh_dlc05_wef_dryad"] = { group = "inf_special", parent = "infantry", name = "生物步兵" },
+    ["wh_dlc05_wef_dryad"] = { group = "other", parent = "infantry", name = "生物步兵" },
     ["wh_dlc05_wef_glaive_infantry"] = { group = "inf_long", parent = "infantry", name = "阔剑步兵" },
     ["wh_dlc05_wef_hawk_riders"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "飞行远程骑兵" },
     ["wh_dlc05_wef_sisters_thorn"] = { group = "missile_cavalry", parent = "missile_cavalry_chariots", name = "魔法骑兵" },
@@ -485,7 +495,7 @@ local NATIVE_UNIT_GROUPS = {
     ["wh_dlc06_bolt_thrower"] = { group = "artillery", parent = "artillery_war_machines", name = "野战炮兵" },
     ["wh_dlc06_grn_nasty_skulker"] = { group = "inf_short", parent = "infantry", name = "wh_dlc06_grn_nasty_skulker" },
     ["wh_dlc06_grn_squig_sword"] = { group = "cavalry", parent = "cavalry_chariots", name = "wh_dlc06_grn_squig_sword" },
-    ["wh_dlc07_brt_grail_relique"] = { group = "inf_special", parent = "infantry", name = "Support Infantry" },
+    ["wh_dlc07_brt_grail_relique"] = { group = "other", parent = "infantry", name = "Support Infantry" },
     ["wh_dlc08_nor_hunters_javelin"] = { group = "shooter", parent = "missile_infantry", name = "远程步兵" },
 }
 local NATIVE_CATEGORY_GROUPS = {
@@ -498,13 +508,13 @@ local NATIVE_CATEGORY_GROUPS = {
     ["cavalry_griffon_halberd"] = "cavalry",
     ["cavalry_spider"] = "cavalry",
     ["cavalry_wolf"] = "cavalry",
-    ["dwf_gyrocopter"] = "artillery",
+    ["dwf_gyrocopter"] = "war_machine",
     ["dwf_irondrakes"] = "shooter",
     ["dwf_irondrakes_torpedo"] = "shooter",
-    ["dwf_thunderbarge"] = "artillery",
-    ["emp_marienburg_land_ship"] = "artillery",
+    ["dwf_thunderbarge"] = "war_machine",
+    ["emp_marienburg_land_ship"] = "war_machine",
     ["emp_rocket_battery"] = "artillery",
-    ["emp_steam_tank"] = "artillery",
+    ["emp_steam_tank"] = "war_machine",
     ["flame_cannon"] = "artillery",
     ["grn_doomdiver"] = "artillery",
     ["infantry_axe"] = "inf_medium",
@@ -518,7 +528,7 @@ local NATIVE_CATEGORY_GROUPS = {
     ["infantry_spear_halberd"] = "inf_long",
     ["infantry_sword"] = "inf_medium",
     ["infantry_sword_grn"] = "inf_medium",
-    ["magic_chariot"] = "artillery",
+    ["magic_chariot"] = "chariot",
     ["missile_cavalry_bow"] = "missile_cavalry",
     ["missile_cavalry_bow_spider"] = "missile_cavalry",
     ["missile_cavalry_bow_wolf"] = "missile_cavalry",
@@ -526,10 +536,10 @@ local NATIVE_CATEGORY_GROUPS = {
     ["missile_cavalry_javelin"] = "missile_cavalry",
     ["missile_cavalry_pistol"] = "missile_cavalry",
     ["missile_cavalry_rifle"] = "missile_cavalry",
-    ["missile_chariot"] = "missile_cavalry",
-    ["missile_chariot_field_gun"] = "missile_cavalry",
-    ["missile_chariot_mortar"] = "missile_cavalry",
-    ["missile_chariot_rifle"] = "missile_cavalry",
+    ["missile_chariot"] = "missile_chariot",
+    ["missile_chariot_field_gun"] = "missile_chariot",
+    ["missile_chariot_mortar"] = "missile_chariot",
+    ["missile_chariot_rifle"] = "missile_chariot",
     ["missile_infantry_bow"] = "shooter",
     ["missile_infantry_bow_dwf"] = "shooter",
     ["missile_infantry_bow_grn"] = "shooter",
@@ -549,7 +559,7 @@ local NATIVE_CATEGORY_GROUPS = {
     ["wh2_dlc09_tmb_dual_sword"] = "inf_medium",
     ["wh2_dlc09_tmb_necroserpent_halberd"] = "cavalry",
     ["wh2_dlc09_tmb_necroserpent_spear"] = "cavalry",
-    ["wh2_dlc09_tmb_whip_infantry"] = "inf_special",
+    ["wh2_dlc09_tmb_whip_infantry"] = "other",
     ["wh2_dlc10_magic_cav"] = "cavalry",
     ["wh2_dlc11_cst_close_quarters_missile_infantry"] = "shooter",
     ["wh2_dlc11_cst_explosives_infantry"] = "shooter",
@@ -559,13 +569,13 @@ local NATIVE_CATEGORY_GROUPS = {
     ["wh2_dlc14_skv_infantry_guandao"] = "inf_long",
     ["wh2_dlc14_skv_missile_infantry_death_globe_mortar"] = "shooter",
     ["wh2_dlc14_skv_missile_infantry_poisoned_wind_mortar"] = "shooter",
-    ["wh2_dlc14_skv_warp_grinder"] = "inf_special",
+    ["wh2_dlc14_skv_warp_grinder"] = "other",
     ["wh2_dlc15_griffon_knights"] = "cavalry",
-    ["wh2_dlc15_lion_chariot"] = "cavalry",
-    ["wh2_dlc15_snotling_pump_wagons"] = "artillery",
-    ["wh2_dlc15_snotling_pump_wagons_flappas"] = "artillery",
-    ["wh2_dlc15_snotling_pump_wagons_spiky_rolla"] = "artillery",
-    ["wh2_dlc17_chameleon_stalkers"] = "inf_special",
+    ["wh2_dlc15_lion_chariot"] = "chariot",
+    ["wh2_dlc15_snotling_pump_wagons"] = "war_machine",
+    ["wh2_dlc15_snotling_pump_wagons_flappas"] = "war_machine",
+    ["wh2_dlc15_snotling_pump_wagons_spiky_rolla"] = "war_machine",
+    ["wh2_dlc17_chameleon_stalkers"] = "other",
     ["wh2_dlc17_lzd_horned_ones"] = "cavalry",
     ["wh2_dlc17_lzd_ripperdactyl_riders"] = "cavalry",
     ["wh2_main_cold_one"] = "cavalry",
@@ -580,7 +590,7 @@ local NATIVE_CATEGORY_GROUPS = {
     ["wh2_main_lzd_missile_infantry_blowpipe"] = "shooter",
     ["wh2_main_missile_infantry_javelin"] = "shooter",
     ["wh2_main_missile_infantry_sling"] = "shooter",
-    ["wh2_main_skv_infantry_censer"] = "inf_special",
+    ["wh2_main_skv_infantry_censer"] = "other",
     ["wh2_main_skv_infantry_halberd"] = "inf_long",
     ["wh2_main_skv_infantry_sword_stormvermin"] = "inf_medium",
     ["wh2_main_skv_missile_infantry_globe"] = "shooter",
@@ -589,7 +599,7 @@ local NATIVE_CATEGORY_GROUPS = {
     ["wh3_bear_cavalry"] = "cavalry",
     ["wh3_cp1_inf_guandao"] = "inf_long",
     ["wh3_cp1_inf_throwing_disc"] = "shooter",
-    ["wh3_cth_balloon"] = "artillery",
+    ["wh3_cth_balloon"] = "war_machine",
     ["wh3_dlc20_chs_forsaken"] = "inf_medium",
     ["wh3_dlc20_kho_bloodcrushers"] = "cavalry",
     ["wh3_dlc20_kho_skullcrushers_axe"] = "cavalry",
@@ -606,10 +616,10 @@ local NATIVE_CATEGORY_GROUPS = {
     ["wh3_dlc23_chd_fireglaive"] = "hybrid",
     ["wh3_dlc23_chd_hobgoblins_dual_sword"] = "inf_short",
     ["wh3_dlc23_chd_hobgoblins_sword"] = "inf_medium",
-    ["wh3_dlc23_chd_iron_daemon"] = "artillery",
-    ["wh3_dlc23_chd_skullcracker"] = "artillery",
+    ["wh3_dlc23_chd_iron_daemon"] = "war_machine",
+    ["wh3_dlc23_chd_skullcracker"] = "war_machine",
     ["wh3_dlc23_infantry_axe_magical"] = "inf_medium",
-    ["wh3_dlc24_veh_zhangu_war_drum"] = "artillery",
+    ["wh3_dlc24_veh_zhangu_war_drum"] = "chariot",
     ["wh3_dlc25_nur_cav_rot_knights"] = "cavalry",
     ["wh3_dlc25_nur_inf_plague_ogres"] = "inf_medium",
     ["wh3_dlc26_grn_art_bolt_throwa"] = "artillery",
@@ -621,39 +631,39 @@ local NATIVE_CATEGORY_GROUPS = {
     ["wh3_dlc26_grn_infantry_dual_swords"] = "inf_medium",
     ["wh3_dlc26_inf_dual_kataras"] = "inf_short",
     ["wh3_dlc26_kho_infantry_skullreapers"] = "inf_short",
-    ["wh3_dlc26_kho_infantry_wrathmongers"] = "inf_special",
+    ["wh3_dlc26_kho_infantry_wrathmongers"] = "other",
     ["wh3_dlc26_ogr_cavalry_mournfang_club"] = "cavalry",
     ["wh3_dlc26_ogr_cavalry_mournfang_great_weapon"] = "cavalry",
     ["wh3_dlc26_ogr_cavalry_rhinox_club"] = "cavalry",
     ["wh3_dlc26_ogr_cavalry_rhinox_great_weapon"] = "cavalry",
     ["wh3_dlc26_ogr_inf_eshin_maneater_ror"] = "inf_medium",
     ["wh3_dlc26_ogr_inf_golgfags_maneaters"] = "inf_medium",
-    ["wh3_dlc27_hef_sky_cutter"] = "missile_cavalry",
+    ["wh3_dlc27_hef_sky_cutter"] = "missile_chariot",
     ["wh3_dlc27_sla_inf_devotees_of_slaanesh_crossbows"] = "shooter",
     ["wh3_dlc27_sla_pleasureseekers"] = "cavalry",
     ["wh3_dlc29_chs_flayerkin"] = "inf_medium",
-    ["wh3_dlc29_skv_cauldron_of_a_thousand_poxes"] = "artillery",
+    ["wh3_dlc29_skv_cauldron_of_a_thousand_poxes"] = "war_machine",
     ["wh3_dlc29_vmp_lahmian_handmaidens_death"] = "inf_medium",
     ["wh3_dlc29_vmp_lahmian_handmaidens_shadow"] = "inf_short",
     ["wh3_dlc29_vmp_spirit_host"] = "inf_short",
     ["wh3_ksl_bow_axe_infantry"] = "hybrid",
     ["wh3_ksl_bow_dual_swords_infantry"] = "hybrid",
     ["wh3_ksl_bow_glaive_infantry"] = "hybrid",
-    ["wh3_ksl_pistol_axe_infantry"] = "inf_special",
-    ["wh3_ksl_pistol_great_weapon_infantry"] = "inf_special",
+    ["wh3_ksl_pistol_axe_infantry"] = "other",
+    ["wh3_ksl_pistol_great_weapon_infantry"] = "other",
     ["wh3_ksl_streltsi"] = "hybrid",
-    ["wh3_main_ksl_sled_rifle"] = "missile_cavalry",
-    ["wh3_main_sla_exalted_seeker_chariot"] = "cavalry",
-    ["wh3_main_sla_seeker_chariot"] = "cavalry",
+    ["wh3_main_ksl_sled_rifle"] = "missile_chariot",
+    ["wh3_main_sla_exalted_seeker_chariot"] = "chariot",
+    ["wh3_main_sla_seeker_chariot"] = "chariot",
     ["wh3_main_sla_steed_daemonette"] = "cavalry",
     ["wh3_main_sla_steed_spear"] = "cavalry",
     ["wh3_main_sla_steed_whip"] = "cavalry",
-    ["wh3_main_tze_burning_chariot"] = "missile_cavalry",
+    ["wh3_main_tze_burning_chariot"] = "missile_chariot",
     ["wh3_main_tze_horror"] = "shooter",
     ["wh3_main_tze_horror_melee"] = "inf_medium",
-    ["wh3_nur_nurglings"] = "inf_special",
+    ["wh3_nur_nurglings"] = "other",
     ["wh3_nur_plaguebearers"] = "inf_medium",
-    ["wh3_nur_plaguebearers_deaths_head"] = "inf_special",
+    ["wh3_nur_plaguebearers_deaths_head"] = "other",
     ["wh3_ogr_gnoblar_throwing_knives"] = "shooter",
     ["wh3_ogr_monstrous"] = "inf_medium",
     ["wh3_ogr_monstrous_cannon"] = "shooter",
@@ -668,14 +678,14 @@ local NATIVE_CATEGORY_GROUPS = {
     ["wh_dlc03_bst_centigor_great_weapon"] = "cavalry",
     ["wh_dlc03_bst_centigor_missile"] = "missile_cavalry",
     ["wh_dlc04_flagellant"] = "inf_medium",
-    ["wh_dlc05_wef_dryad"] = "inf_special",
+    ["wh_dlc05_wef_dryad"] = "other",
     ["wh_dlc05_wef_hawk_riders"] = "missile_cavalry",
     ["wh_dlc05_wef_sisters_thorn"] = "missile_cavalry",
     ["wh_dlc05_wef_wild_riders"] = "cavalry",
     ["wh_dlc06_dwf_bolt_thrower"] = "artillery",
     ["wh_dlc06_grn_nasty_skulker"] = "inf_short",
     ["wh_dlc06_grn_squig_cavalry"] = "cavalry",
-    ["wh_dlc07_brt_grail_relique"] = "inf_special",
+    ["wh_dlc07_brt_grail_relique"] = "other",
 }
 
 local function classify_fine_group(cat_key, cat_name)
@@ -688,16 +698,13 @@ local function classify_fine_group(cat_key, cat_name)
     if g then
         return g
     end
-    if key ~= "" then
-        return "fine:" .. key
-    end
-    local name = tostring(cat_name or "")
-    if name ~= "" then
-        return "fine_name:" .. name
-    end
-    return "fine:unknown"
+    -- 未出现在预定义分组表里的类型（含 Mod 新增 key）统一归入「其他」
+    return "other"
 end
 -- END NATIVE GROUPS
+
+
+
 
 
 
@@ -983,6 +990,7 @@ local function build_options(source)
     local opts = {}
     local entry = catalog.units[source.key]
     if not entry then return opts, "not_in_catalog", nil end
+    local ignore_groups = panel_state.ignore_groups == true
     local by_tier = catalog.groups[entry.class] or {}
     for diff = 0, 2 do
         local tgt_tier = entry.tier + diff
@@ -990,7 +998,7 @@ local function build_options(source)
         if tgt_grp and #tgt_grp.units > 0 then
             local rule = TIER_STEP[diff]
             for _, tu in ipairs(tgt_grp.units) do
-                if tu.key ~= source.key and tu.fine_group == entry.fine_group then
+                if tu.key ~= source.key and (ignore_groups or tu.fine_group == entry.fine_group) then
                     local cost = calc_cost(entry.cost or 0, tu.cost or 0, entry.tier)
                     opts[#opts + 1] = {
                         target = tu,
@@ -1050,6 +1058,8 @@ local function close_panel()
     panel_state.active_class = "infantry"
     panel_state.page = 1
     panel_state.selected_key = nil
+    panel_state.scroll_x = 0
+    panel_state.reset_scroll = true
     panel_state.status = ""
 end
 
@@ -1102,19 +1112,22 @@ local GROUP_LABELS = {
     inf_long = { zh = "长兵器", en = "Long Weapons" },
     inf_medium = { zh = "中等兵器", en = "Medium Weapons" },
     inf_short = { zh = "短兵器", en = "Short Weapons" },
-    inf_special = { zh = "特殊兵器", en = "Special Weapons" },
+    other = { zh = "其他", en = "Other" },
     shooter = { zh = "普通射手", en = "Missile Infantry" },
     hybrid = { zh = "混合武器", en = "Hybrid Weapons" },
-    cavalry = { zh = "骑兵与战车", en = "Cavalry & Chariots" },
-    missile_cavalry = { zh = "骑射与远程战车", en = "Missile Cavalry & Chariots" },
-    artillery = { zh = "炮兵与战争机器", en = "Artillery & War Machines" },
+    cavalry = { zh = "骑兵", en = "Cavalry" },
+    chariot = { zh = "战车", en = "Chariots" },
+    missile_cavalry = { zh = "骑射", en = "Missile Cavalry" },
+    missile_chariot = { zh = "远程战车", en = "Missile Chariots" },
+    artillery = { zh = "炮兵", en = "Artillery" },
+    war_machine = { zh = "战争机器", en = "War Machines" },
 }
 local GROUP_ORDER = {
-    infantry = { "inf_long", "inf_medium", "inf_short", "inf_special" },
+    infantry = { "inf_long", "inf_medium", "inf_short", "other" },
     missile_infantry = { "shooter", "hybrid" },
-    cavalry_chariots = { "cavalry" },
-    missile_cavalry_chariots = { "missile_cavalry" },
-    artillery_war_machines = { "artillery" },
+    cavalry_chariots = { "cavalry", "chariot" },
+    missile_cavalry_chariots = { "missile_cavalry", "missile_chariot" },
+    artillery_war_machines = { "artillery", "war_machine", "chariot" },
 }
 
 local function fine_group_label(g)
@@ -1126,8 +1139,25 @@ end
 
 local function render_panel()
     local root = core:get_ui_root()
+    if panel_state.open and not panel_state.reset_scroll then
+        local old_dlg = find_uicomponent(root, PANEL_ID)
+        if old_dlg then
+            local old_lb = find_uicomponent(old_dlg, "list_box")
+            local old_clip = find_uicomponent(old_dlg, "list_clip")
+            if old_lb and old_clip then
+                local ok1, x1 = pcall(function() local x, _ = old_lb:Position(); return x end)
+                local ok2, x2 = pcall(function() local x, _ = old_clip:Position(); return x end)
+                if ok1 and ok2 and x1 and x2 then
+                    panel_state.scroll_x = math.max(0, x1 - x2)
+                end
+            end
+        end
+    end
+    panel_state.reset_scroll = false
     destroy_by_id(root, PANEL_ID)
     if not panel_state.open then return end
+    panel_state.render_id = (panel_state.render_id or 0) + 1
+    local render_id = panel_state.render_id
 
     local dlg_w, dlg_h = 1500, 900
     local dlg = UIComponent(root:CreateComponent(PANEL_ID, PANEL_TEMPLATE))
@@ -1143,10 +1173,11 @@ local function render_panel()
     end)
 
     local interactive = {}
+    local ignore_groups = panel_state.ignore_groups == true
 
     local rule_tip = T(
-        "战帮升级标准化规则：\n• 同大类同小分组内可转换\n• 同阶转换：无等级要求，不扣级\n• 跨 1 阶升级：需 7 级，升级后扣 3 级\n• 跨 2 阶升级：需 9 级，升级后扣 5 级\n• 悬停任意兵牌查看详情，点击彩色红框兵牌在左侧确认升级",
-        "Warband Standardization Rules:\n• Convert within same class & fine group\n• Same tier: no rank required, 0 rank cost\n• +1 tier: requires rank 7 (-3 ranks)\n• +2 tiers: requires rank 9 (-5 ranks)\n• Hover any card for details; click highlighted cards to upgrade on the left"
+        "战帮升级标准化规则：\n• 同大类同小分组内可转换\n• 同阶转换：无等级要求，不扣级\n• 跨 1 阶升级：需 6 级，升级后扣 3 级\n• 跨 2 阶升级：需 9 级，升级后扣 5 级\n• 悬停任意兵牌查看详情，点击彩色红框兵牌在左侧确认升级",
+        "Warband Standardization Rules:\n• Convert within same class & fine group\n• Same tier: no rank required, 0 rank cost\n• +1 tier: requires rank 6 (-3 ranks)\n• +2 tiers: requires rank 9 (-5 ranks)\n• Hover any card for details; click highlighted cards to upgrade on the left"
     )
     local btn_help = UIComponent(dlg:CreateComponent("wstd_btn_help", BTN_ROUND_XS))
     if btn_help then
@@ -1157,6 +1188,22 @@ local function render_panel()
             btn_help:SetDockOffset(-46, 12)
             btn_help:SetTooltipText(rule_tip, true)
         end)
+    end
+
+    local btn_group = UIComponent(dlg:CreateComponent(BTN_GROUP_ID, BTN_ROUND_XS))
+    if btn_group then
+        set_fixed_size(btn_group, 28, 28)
+        pcall(function()
+            btn_group:SetImagePath(ignore_groups and ICON_GROUP_OFF or ICON_GROUP_ON, 0)
+            btn_group:SetDockingPoint(3) -- Top Right
+            btn_group:SetDockOffset(-80, 12)
+            btn_group:SetTooltipText(ignore_groups and T(
+                "当前：不区分小组（点击恢复区分小组）",
+                "Current: groups ignored (click to separate groups)") or T(
+                "当前：区分小组（点击后不再区分小组，同大类内可任意互转）",
+                "Current: groups separated (click to allow any conversion within the class)"), true)
+        end)
+        table.insert(interactive, btn_group)
     end
 
     local btn_close = UIComponent(dlg:CreateComponent(BTN_CLOSE_ID, BTN_ROUND_XS))
@@ -1173,6 +1220,7 @@ local function render_panel()
     local src = panel_state.source
     local entry = src and catalog.units[src.key] or nil
     local source_valid = (src ~= nil and entry ~= nil)
+    local source_count = (src and src.units and #src.units) or 1
     local active_class = panel_state.active_class or "infantry"
     if not CLASS_DEFS[active_class] then
         active_class = "infantry"
@@ -1188,51 +1236,36 @@ local function render_panel()
         treasury = tonumber(safe(function() return faction:treasury() end)) or 0
     end
 
-    -- 左侧极简源兵种区（对齐图 2：居中竖长源兵牌 + 金边名称横幅 + 选择一项升级）
+    -- 左侧极简源兵种区：仅选中有效源兵种时显示，未选/无效时整块隐藏
     local left_x, left_w = 34, 286
-    local sc_w, sc_h = 82, 148
-    local sc = UIComponent(dlg:CreateComponent("wstd_source_card", PANEL_TEMPLATE))
-    if sc then
-        pcall(function() sc:SetState(source_valid and "source" or "card_locked") end)
-        set_fixed_size(sc, sc_w, sc_h)
-        pcall(function()
-            sc:SetDockingPoint(1)
-            sc:SetDockOffset(left_x + math.floor((left_w - sc_w) / 2), 84)
-        end)
-        if source_valid then
+    if source_valid then
+        local sc_w, sc_h = 82, 148
+        local sc = UIComponent(dlg:CreateComponent("wstd_source_card", PANEL_TEMPLATE))
+        if sc then
+            pcall(function() sc:SetState("source") end)
+            set_fixed_size(sc, sc_w, sc_h)
+            pcall(function()
+                sc:SetDockingPoint(1)
+                sc:SetDockOffset(left_x + math.floor((left_w - sc_w) / 2), 84)
+            end)
             create_image(sc, "wstd_src_icon", 2, 2, sc_w - 4, sc_h - 4,
                 entry.icon or ("ui/units/icons/" .. tostring(src.key) .. ".png"))
-        else
-            create_label(sc, "wstd_src_empty", "center", 4, 58, sc_w - 8, 28, T("未选", "None"))
         end
-    end
 
-    local plaque = UIComponent(dlg:CreateComponent("wstd_plaque", PANEL_TEMPLATE))
-    if plaque then
-        pcall(function() plaque:SetState("plaque") end)
-        set_fixed_size(plaque, left_w, 38)
-        pcall(function()
-            plaque:SetDockingPoint(1)
-            plaque:SetDockOffset(left_x, 248)
-        end)
-    end
+        local plaque = UIComponent(dlg:CreateComponent("wstd_plaque", PANEL_TEMPLATE))
+        if plaque then
+            pcall(function() plaque:SetState("plaque") end)
+            set_fixed_size(plaque, left_w, 38)
+            pcall(function()
+                plaque:SetDockingPoint(1)
+                plaque:SetDockOffset(left_x, 248)
+            end)
+        end
 
-    local head_text, hint_text
-    if source_valid then
-        head_text = src.name
-        hint_text = T("选择一项升级", "Choose an upgrade")
-    elseif src and src.is_character then
-        head_text = src.name
-        hint_text = T("领主/英雄不可升级", "Lords/heroes cannot upgrade")
-    elseif src then
-        head_text = src.name
-        hint_text = T("该兵种不在升级范围", "Not eligible for upgrade")
-    else
-        head_text = T("未选中源兵种", "No unit selected")
-        hint_text = T(string.format("当前浏览：%s", active_name), string.format("Browsing: %s", active_name))
+        create_label(dlg, "wstd_src_name", "center", left_x + 8, 252, left_w - 16, 30, src.name)
+        create_label(dlg, "wstd_src_hint", "center", left_x, 294, left_w, 24,
+            T("选择一项升级", "Choose an upgrade"))
     end
-    create_label(dlg, "wstd_src_name", "center", left_x + 8, 252, left_w - 16, 30, head_text)
-    create_label(dlg, "wstd_src_hint", "center", left_x, 294, left_w, 24, hint_text)
 
     -- 左侧选中目标确认区（彻底移除底部大横栏）
     local sel_key = panel_state.selected_key
@@ -1267,32 +1300,29 @@ local function render_panel()
 
         if sel_opt then
             local so = sel_opt
-            local rank_line
-            if so.diff == 0 then
-                rank_line = T(string.format("同阶转换 ｜ 保持 %d 级", src.rank),
-                    string.format("Same-tier | Keeps rank %d", src.rank))
-            else
-                rank_line = T(string.format("需 %d 级 ｜ 升级后 %d 级",
+            if so.diff ~= 0 then
+                local rank_line = T(string.format("需 %d 级 ｜ 升级后 %d 级",
                     so.required_rank, math.max(0, src.rank - so.subtracted_rank)),
                     string.format("Needs %d | After: %d",
                     so.required_rank, math.max(0, src.rank - so.subtracted_rank)))
+                create_label(dlg, "wstd_sel_l2", "muted", left_x + 14, box_y + 112, left_w - 28, 22, rank_line)
             end
-            create_label(dlg, "wstd_sel_l2", "muted", left_x + 14, box_y + 112, left_w - 28, 22, rank_line)
 
             local can_rank = src.rank >= so.required_rank
-            local can_gold = treasury >= so.cost
+            local total_cost = (so.cost or 0) * source_count
+            local can_gold = treasury >= total_cost
             local cost_state, cost_text
             if not can_rank then
                 cost_state = "left_bad"
-                cost_text = T(string.format("费用：%d 金币（等级不足）", so.cost),
-                    string.format("Cost: %d gold (low rank)", so.cost))
+                cost_text = T(string.format("费用：%d 金币（等级不足）", total_cost),
+                    string.format("Cost: %d gold (low rank)", total_cost))
             elseif not can_gold then
                 cost_state = "left_bad"
-                cost_text = T(string.format("费用：%d 金币（现有 %d）", so.cost, treasury),
-                    string.format("Cost: %d gold (have %d)", so.cost, treasury))
+                cost_text = T(string.format("费用：%d 金币（现有 %d）", total_cost, treasury),
+                    string.format("Cost: %d gold (have %d)", total_cost, treasury))
             else
                 cost_state = "left_cost"
-                cost_text = T(string.format("所需金币：%d", so.cost), string.format("Cost: %d gold", so.cost))
+                cost_text = T(string.format("所需金币：%d", total_cost), string.format("Cost: %d gold", total_cost))
             end
             create_label(dlg, "wstd_sel_l3", cost_state, left_x + 14, box_y + 138, left_w - 28, 24, cost_text)
 
@@ -1342,10 +1372,33 @@ local function render_panel()
     local tree_x, tree_right = 346, 1388
     local tree_top, tree_bottom = 58, 848
     local tree_w = tree_right - tree_x
+    local tree_h = tree_bottom - tree_top
+    local tree_scroll = UIComponent(dlg:CreateComponent("wstd_tree_scroll", "ui/campaign ui/warband_std_tree_scroll.twui.xml"))
+    local tree_list_box = nil
+    if tree_scroll then
+        set_fixed_size(tree_scroll, tree_w, tree_h + 34)
+        pcall(function()
+            tree_scroll:SetDockingPoint(1)
+            tree_scroll:SetDockOffset(tree_x, tree_top)
+        end)
+        local tree_clip_widget = find_uicomponent(tree_scroll, "list_clip")
+        if tree_clip_widget then
+            set_fixed_size(tree_clip_widget, tree_w, tree_h)
+        end
+        tree_list_box = find_uicomponent(tree_scroll, "list_box")
+    end
+    local tree_parent = tree_list_box or tree_scroll or dlg
+    local tree_local = (tree_list_box ~= nil)
+    local function add_tree_image(id, ax, ay, w, h, path, state)
+        local lx = tree_local and (ax - tree_x) or ax
+        local ly = tree_local and (ay - tree_top) or ay
+        return create_image(tree_parent, id, lx, ly, w, h, path, state)
+    end
 
     local by_group = {}
     for _, item in ipairs(cards) do
-        local g = item.fine_group or "fine:unknown"
+        -- 不区分小组时整大类合并为单一簇
+        local g = ignore_groups and "__all" or (item.fine_group or "other")
         if not by_group[g] then by_group[g] = {} end
         table.insert(by_group[g], item)
     end
@@ -1394,9 +1447,8 @@ local function render_panel()
     else
         local cluster_gap = 28
         local card_gap = 6
-        local avail_w = tree_w - math.max(0, #clusters - 1) * cluster_gap
-        local max_card_w = math.floor((avail_w - math.max(0, total_slots - #clusters) * card_gap) / math.max(1, total_slots))
-        local card_w = math.max(36, math.min(58, max_card_w))
+        -- 兵牌保持固定尺寸，不随数量缩小；放不下时由横向滚动条滚动
+        local card_w = 58
         local row_h = math.floor((tree_bottom - tree_top) / 5)
         local card_h = math.min(row_h - 34, math.floor(card_w * 2.02))
         if card_h < 68 then card_h = 68 end
@@ -1407,7 +1459,19 @@ local function render_panel()
             cl.width = cl.max_cols * card_w + math.max(0, cl.max_cols - 1) * card_gap
             total_draw_w = total_draw_w + cl.width
         end
-        local cur_x = tree_x + math.max(0, math.floor((tree_w - total_draw_w) / 2))
+        local overflow_w = math.max(0, total_draw_w - tree_w)
+        local content_w = math.max(tree_w, total_draw_w)
+        local scroll_x = math.max(0, math.min(panel_state.scroll_x or 0, overflow_w))
+        panel_state.scroll_x = scroll_x
+        if tree_list_box then
+            pcall(function()
+                tree_list_box:SetCanResizeWidth(true)
+                tree_list_box:Resize(content_w, tree_h)
+                tree_list_box:SetCanResizeWidth(false)
+            end)
+        end
+        local cur_x = (overflow_w > 0) and tree_x
+            or (tree_x + math.max(0, math.floor((tree_w - total_draw_w) / 2)))
         for _, cl in ipairs(clusters) do
             cl.x = cur_x
             cur_x = cur_x + cl.width + cluster_gap
@@ -1422,7 +1486,7 @@ local function render_panel()
         local function draw_seg(x, y, w, h, tex)
             if w <= 0 or h <= 0 then return end
             line_seq = line_seq + 1
-            create_image(dlg, "wstd_ln_" .. tostring(line_seq), x, y, w, h, tex)
+            add_tree_image("wstd_ln_" .. tostring(line_seq), x, y, w, h, tex)
         end
 
         local function tier_y(tier)
@@ -1433,7 +1497,7 @@ local function render_panel()
 
         -- 先画树状连线（置于兵牌底层）
         for ci, cl in ipairs(clusters) do
-            local is_src_group = (source_key ~= nil and entry.fine_group == cl.group)
+            local is_src_group = (source_key ~= nil and (ignore_groups or entry.fine_group == cl.group))
             local present = {}
             local centers = {}
             for tier = 1, 5 do
@@ -1514,66 +1578,104 @@ local function render_panel()
                         end
                         local state = is_source and "source"
                             or (selected and "card_sel" or (locked and "card_locked" or "card"))
-                        local card = UIComponent(dlg:CreateComponent(CARD_PREFIX .. item.key, PANEL_TEMPLATE))
+                        local card = UIComponent(tree_parent:CreateComponent(CARD_PREFIX .. item.key, PANEL_TEMPLATE))
                         if card then
                             pcall(function() card:SetState(state) end)
                             set_fixed_size(card, card_w, card_h)
+                            local lx = tree_local and (gx - tree_x) or gx
+                            local ly = tree_local and (cy - tree_top) or cy
                             pcall(function()
                                 card:SetDockingPoint(1)
-                                card:SetDockOffset(gx, cy)
+                                card:SetDockOffset(lx, ly)
                             end)
 
                             create_image(card, "wstd_ic_" .. item.key, 2, 2, card_w - 4, card_h - 4,
                                 item.icon or ("ui/units/icons/" .. tostring(item.key) .. ".png"),
                                 locked and "icon_gray" or "icon")
 
-                            -- 完整悬停提示
-                            local tip_lines = {
-                                item.name,
-                                T(string.format("阶级 %d ｜ %s", item.tier, fine_group_label(item.fine_group)),
-                                  string.format("Tier %d | %s", item.tier, fine_group_label(item.fine_group))),
-                            }
-                            if is_source then
-                                tip_lines[#tip_lines + 1] = T("当前源兵种", "Current source unit")
-                            elseif opt then
-                                if opt.diff == 0 then
-                                    tip_lines[#tip_lines + 1] = T("同阶转换（无等级要求，不扣级）", "Same-tier conversion (no rank cost)")
-                                else
-                                    tip_lines[#tip_lines + 1] = T(
-                                        string.format("需 %d 级（升级后扣 %d 级）", opt.required_rank, opt.subtracted_rank),
-                                        string.format("Requires rank %d (-%d ranks)", opt.required_rank, opt.subtracted_rank)
-                                    )
-                                end
-                                tip_lines[#tip_lines + 1] = T(string.format("所需金币：%d", opt.cost), string.format("Cost: %d gold", opt.cost))
-                                if src.rank < opt.required_rank then
-                                    tip_lines[#tip_lines + 1] = T("等级不足，暂不可升级", "Rank too low")
-                                elseif treasury < opt.cost then
-                                    tip_lines[#tip_lines + 1] = T("金币不足", "Insufficient gold")
-                                else
-                                    tip_lines[#tip_lines + 1] = T("点击选中，在左侧确认升级", "Click to select and upgrade on the left")
-                                end
-                            elseif has_source then
-                                tip_lines[#tip_lines + 1] = T("不可转换（非同小分组或阶级超出 +0~+2 范围）", "Not convertible (different group or tier out of +0..+2)")
-                            else
-                                tip_lines[#tip_lines + 1] = T(string.format("征募价格：%d 金币", item.cost or 0),
-                                    string.format("Recruit cost: %d gold", item.cost or 0))
-                            end
-                            pcall(function() card:SetTooltipText(table.concat(tip_lines, "\n"), true) end)
+                            -- 悬停提示仅显示：名字 | 类别
+                            pcall(function()
+                                card:SetTooltipText(T(
+                                    string.format("%s | %s", item.name, fine_group_label(item.fine_group)),
+                                    string.format("%s | %s", item.name, fine_group_label(item.fine_group))), true)
+                            end)
                             table.insert(interactive, card)
                         end
                     end
                 end
             end
         end
+
+        -- 原生 HorizontalListView 滚动：同步内容宽度、滚动范围与恢复滚动位置
+        if tree_scroll then
+            local hs = find_uicomponent(tree_scroll, "hslider")
+            if hs then
+                if overflow_w > 0 then
+                    pcall(function() hs:SetProperty("maxValue", overflow_w) end)
+                    pcall(function() hs:SetProperty("minValue", 0) end)
+                    pcall(function() hs:SetProperty("step_size", 60) end)
+                    pcall(function() hs:SetProperty("Value", scroll_x) end)
+                else
+                    pcall(function() hs:SetVisible(false) end)
+                end
+            end
+            pcall(function()
+                tree_scroll:SetCanResizeWidth(true)
+                tree_scroll:Resize(tree_w - 1, tree_h)
+                tree_scroll:Resize(tree_w, tree_h)
+                tree_scroll:Layout()
+            end)
+            if overflow_w > 0 and scroll_x > 0 and tree_list_box then
+                pcall(function()
+                    tree_list_box:MoveTo(tree_x - scroll_x, tree_top)
+                end)
+            end
+        end
     end
 
-    create_label(dlg, STATUS_ID, "muted", 34, 868, dlg_w - 68, 22, panel_state.status or "")
+    create_label(dlg, STATUS_ID, "muted", 34, 878, dlg_w - 68, 20, panel_state.status or "")
 
     -- 所有控件创建完后再传播优先级
     pcall(function() dlg:PropagatePriority(150) end)
     for _, b in ipairs(interactive) do
         pcall(function() b:PropagatePriority(160) end)
     end
+end
+
+-- 将兵牌栏选中项归一为源兵种组：多个兵牌必须是相同普通兵种
+local function make_source_group(selected)
+    if not selected or #selected == 0 then return nil, "" end
+    local first = selected[1]
+    local key = tostring(first.key or "")
+    local min_rank = nil
+    local units = {}
+    for _, s in ipairs(selected) do
+        if s.is_character then
+            return nil, T("领主与英雄不参与战帮升级，请选择普通兵种。",
+                "Lords and heroes cannot be upgraded. Select a regular unit.")
+        end
+        if tostring(s.key or "") ~= key then
+            return nil, T("请只选中相同兵种。", "Select identical units only.")
+        end
+        local r = tonumber(s.rank) or 0
+        if min_rank == nil or r < min_rank then min_rank = r end
+        units[#units + 1] = { cqi = s.cqi, rank = r, force_cqi = s.force_cqi }
+    end
+    if not catalog.units[key] then
+        return nil, T("该兵种不在当前派系的战帮升级范围内（可能为英雄/怪兽/精英或无法招募）。",
+            "This unit is not eligible for warband upgrades in your faction.")
+    end
+    local src = {}
+    for k, v in pairs(first) do src[k] = v end
+    src.units = units
+    src.unit_count = #units
+    src.rank = min_rank or 0
+    return src, ""
+end
+
+local function source_signature(src)
+    if not src then return "" end
+    return tostring(src.key) .. "|" .. tostring(src.rank) .. "|" .. tostring(src.unit_count or 1)
 end
 
 local function open_panel()
@@ -1595,30 +1697,25 @@ local function open_panel()
     panel_state.active_class = "infantry"
     panel_state.page = 1
     panel_state.selected_key = nil
+    panel_state.scroll_x = 0
+    panel_state.reset_scroll = true
     panel_state.status = ""
     if #selected == 0 then
         panel_state.source = nil
         panel_state.options = {}
-    elseif #selected > 1 then
-        panel_state.source = nil
-        panel_state.options = {}
-        panel_state.status = T("已选多个兵牌，请只选中一个兵种。", "Multiple units selected; select only one.")
     else
-        local src = selected[1]
-        panel_state.source = src
-        if src.is_character then
+        local src, err = make_source_group(selected)
+        if not src then
+            panel_state.source = nil
             panel_state.options = {}
-            panel_state.status = T("领主与英雄不参与战帮升级，请选择普通兵种。",
-                "Lords and heroes cannot be upgraded. Select a regular unit.")
+            panel_state.status = err
         else
-            local entry = catalog.units[src.key]
+            panel_state.source = src
             panel_state.options = build_options(src) or {}
+            local entry = catalog.units[src.key]
             if entry then
                 panel_state.active_class = entry.class
                 panel_state.page = page_of_unit_in_class(entry.class, src.key)
-            else
-                panel_state.status = T("该兵种不在当前派系的战帮升级范围内（可能为英雄/怪兽/精英或无法招募）。",
-                    "This unit is not eligible for warband upgrades in your faction.")
             end
         end
     end
@@ -1654,101 +1751,182 @@ local function perform_upgrade(opt_index)
         refresh_panel_status(T("找不到当前派系。", "Local faction not found."))
         return
     end
-    local mf = src.force_cqi > 0 and safe(function() return cm:get_military_force_by_cqi(src.force_cqi) end) or nil
-    if not mf or mf:is_null_interface() then
-        local _, ch_mf = get_selected_char_force()
-        mf = ch_mf
+    local units = src.units
+    if not units or #units == 0 then
+        units = { { cqi = src.cqi, rank = src.rank, force_cqi = src.force_cqi } }
     end
-    local unit = mf and find_unit_in_force(mf, src.cqi) or nil
-    if not unit then
-        refresh_panel_status(T("源兵种已不存在，请重新选择。", "Source unit no longer exists."))
-        return
-    end
-    local cur_rank = tonumber(safe(function() return unit:experience_level() end)) or 0
-    if cur_rank < opt.required_rank then
-        refresh_panel_status(T(string.format("等级不足：需要 %d 级，当前 %d 级。", opt.required_rank, cur_rank),
-            string.format("Rank too low: need %d, have %d.", opt.required_rank, cur_rank)))
-        return
+    local target_key = opt.target.key
+    local total_cost = (opt.cost or 0) * #units
+
+    -- 原子前置校验：任意一个单位不满足，整批不执行
+    local prepared = {}
+    for _, uinfo in ipairs(units) do
+        local mf = (uinfo.force_cqi and uinfo.force_cqi > 0)
+            and safe(function() return cm:get_military_force_by_cqi(uinfo.force_cqi) end) or nil
+        if not mf or mf:is_null_interface() then
+            local _, ch_mf = get_selected_char_force()
+            mf = ch_mf
+        end
+        local unit = mf and find_unit_in_force(mf, uinfo.cqi) or nil
+        if not unit then
+            refresh_panel_status(T("源兵种已不存在，请重新选择。", "Source unit no longer exists."))
+            return
+        end
+        local cur_rank = tonumber(safe(function() return unit:experience_level() end)) or 0
+        if cur_rank < opt.required_rank then
+            refresh_panel_status(T(
+                string.format("等级不足：需要 %d 级，当前 %d 级。", opt.required_rank, cur_rank),
+                string.format("Rank too low: need %d, have %d.", opt.required_rank, cur_rank)))
+            return
+        end
+        prepared[#prepared + 1] = {
+            cqi = uinfo.cqi,
+            mf = mf,
+            force_cqi = uinfo.force_cqi and uinfo.force_cqi or src.force_cqi,
+            cur_rank = cur_rank,
+            desired_rank = math.max(0, cur_rank - opt.subtracted_rank),
+            hp_ratio = tonumber(safe(function() return unit:percentage_proportion_of_full_strength() end)) or 100,
+        }
     end
     local treasury = tonumber(safe(function() return faction:treasury() end)) or 0
-    if treasury < opt.cost then
-        refresh_panel_status(T(string.format("金币不足：需要 %d，当前 %d。", opt.cost, treasury),
-            string.format("Not enough gold: need %d, have %d.", opt.cost, treasury)))
+    if treasury < total_cost then
+        refresh_panel_status(T(
+            string.format("金币不足：需要 %d，当前 %d。", total_cost, treasury),
+            string.format("Not enough gold: need %d, have %d.", total_cost, treasury)))
         return
     end
 
-    local desired_rank = math.max(0, cur_rank - opt.subtracted_rank)
-    local target_key = opt.target.key
-    local old_cqi = src.cqi
-
-    -- 记录原部队单位 CQI，转换后据此定位新单位
-    local before = {}
-    local ul_before = safe(function() return mf:unit_list() end)
-    if ul_before then
-        for i = 0, ul_before:num_items() - 1 do
-            local u = ul_before:item_at(i)
-            if u then before[u:command_queue_index()] = true end
-        end
+    if total_cost > 0 then
+        cm:treasury_mod(faction_key, -total_cost)
     end
 
-    if opt.cost > 0 then
-        cm:treasury_mod(faction_key, -opt.cost)
-    end
+    local converted = 0
+    local next_index = 1
+    local process_next
 
-    local ok, err = pcall(function() cm:convert_unit(old_cqi, target_key) end)
-    log(string.format("perform_upgrade cqi=%d key=%s -> %s cost=%d rank=%d->%d convert_ok=%s err=%s",
-        old_cqi, tostring(src.key), tostring(target_key), opt.cost, cur_rank, desired_rank,
-        tostring(ok), tostring(err)))
-    if not ok then
-        if opt.cost > 0 then
-            pcall(function() cm:treasury_mod(faction_key, opt.cost) end)
-        end
-        refresh_panel_status(T("升级失败，请查看日志。", "Upgrade failed, see log."))
-        return
-    end
-
-    -- 定位转换后的新单位并设置等级
-    local new_mf = safe(function() return cm:get_military_force_by_cqi(src.force_cqi) end) or mf
-    local new_unit = nil
-    local ul_after = safe(function() return new_mf:unit_list() end)
-    if ul_after then
-        for i = 0, ul_after:num_items() - 1 do
-            local u = ul_after:item_at(i)
-            if u and not before[u:command_queue_index()] then
-                new_unit = u
-                break
-            end
-        end
-    end
-    if not new_unit then
-        new_unit = find_unit_in_force_by_key(new_mf, target_key)
-    end
-    if new_unit then
-        local new_cqi = new_unit:command_queue_index()
-        local cur_after = tonumber(safe(function() return new_unit:experience_level() end)) or 0
-        local delta = desired_rank - cur_after
-        log(string.format("after convert: new_cqi=%s cur_rank=%d desired=%d delta=%d",
-            tostring(new_cqi), cur_after, desired_rank, delta))
-        if delta > 0 then
-            pcall(function() cm:add_experience_to_unit(new_unit, delta) end)
-        elseif delta < 0 then
+    -- 换兵采用同类成熟 Mod（SFAI / Fuyuanshan 升级）同一套接口：
+    -- grant_unit_to_character(4参) 返回新增单位列表 → add_experience_to_unit 正向补到目标等级
+    -- → common.call_context_command("CcoCampaignUnit", cqi, "Disband") 精确解散原单位。
+    -- 原因：cm:convert_unit 会保留原等级，且 add_experience_to_unit 负值无效、无法降级。
+    local function list_to_units(list)
+        local units_out = {}
+        if list == nil then return units_out end
+        local t = type(list)
+        if t == "table" then
+            for _, u in ipairs(list) do units_out[#units_out + 1] = u end
+        elseif t == "userdata" then
             pcall(function()
-                cco("CcoCampaignUnit", tostring(new_cqi)):Call("DevLevelUp(" .. tostring(delta) .. ")")
+                local n = list:num_items()
+                for i = 0, n - 1 do
+                    units_out[#units_out + 1] = list:item_at(i)
+                end
             end)
         end
-        local final_rank = tonumber(safe(function() return new_unit:experience_level() end)) or -1
-        log("final_rank=" .. tostring(final_rank))
-    else
-        log("after convert: new unit not found in force")
+        return units_out
     end
 
-    local done_msg = T(
-        string.format("已升级为 %s（费用 %d 金币，等级 %d）", opt.target.name, opt.cost, desired_rank),
-        string.format("Upgraded to %s (cost %d gold, rank %d)", opt.target.name, opt.cost, desired_rank))
-    -- 关闭面板并刷新按钮
-    close_panel()
-    cm:callback(create_button, 0.3)
-    log(done_msg)
+    local function apply_rank_and_hp(new_unit, p)
+        if p.desired_rank and p.desired_rank > 0 then
+            pcall(function() cm:add_experience_to_unit(new_unit, p.desired_rank) end)
+        end
+        if p.hp_ratio and p.hp_ratio < 100 then
+            pcall(function()
+                cm:set_unit_hp_to_unary_of_maximum(new_unit, math.max(0.01, p.hp_ratio / 100))
+            end)
+        end
+    end
+
+    local function refund_cost()
+        if (opt.cost or 0) > 0 then
+            pcall(function() cm:treasury_mod(faction_key, opt.cost) end)
+        end
+    end
+
+    local function finish_upgrade()
+        local done_msg = T(
+            string.format("已升级为 %s（费用 %d 金币）", opt.target.name, (opt.cost or 0) * converted),
+            string.format("Upgraded to %s (cost %d gold)", opt.target.name, (opt.cost or 0) * converted))
+        close_panel()
+        cm:callback(create_button, 0.3)
+        log(done_msg)
+    end
+
+    local function get_force(p)
+        local mf = (p.force_cqi and p.force_cqi > 0)
+            and safe(function() return cm:get_military_force_by_cqi(p.force_cqi) end) or p.mf
+        if not mf or mf:is_null_interface() then return nil end
+        return mf
+    end
+
+    process_next = function()
+        local p = prepared[next_index]
+        if not p then
+            finish_upgrade()
+            return
+        end
+        next_index = next_index + 1
+        local mf = get_force(p)
+        local unit = mf and find_unit_in_force(mf, p.cqi) or nil
+        if not unit then
+            refund_cost()
+            log("perform_upgrade source missing cqi=" .. tostring(p.cqi))
+            process_next()
+            return
+        end
+        local char_lookup = safe(function() return cm:char_lookup_str(mf:general_character()) end)
+        if not char_lookup or char_lookup == "" then
+            refund_cost()
+            log("perform_upgrade no char_lookup cqi=" .. tostring(p.cqi))
+            process_next()
+            return
+        end
+        -- 先授予新单位：军队满员时 grant 返回空列表，再走"先解散腾位 + 延迟补授"
+        local granted = safe(function()
+            return cm:grant_unit_to_character(char_lookup, target_key, true, 1)
+        end)
+        local created = list_to_units(granted)
+        if #created > 0 then
+            for _, u in ipairs(created) do apply_rank_and_hp(u, p) end
+            pcall(function()
+                common.call_context_command("CcoCampaignUnit", tostring(p.cqi), "Disband")
+            end)
+            converted = converted + 1
+            log(string.format("perform_upgrade cqi=%d key=%s -> %s rank=%d->%d",
+                p.cqi, tostring(src.key), tostring(target_key), p.cur_rank, p.desired_rank))
+            process_next()
+            return
+        end
+        -- 满员：精确解散原单位后延迟补授
+        pcall(function()
+            common.call_context_command("CcoCampaignUnit", tostring(p.cqi), "Disband")
+        end)
+        cm:callback(function()
+            local mf2 = (p.force_cqi and p.force_cqi > 0)
+                and safe(function() return cm:get_military_force_by_cqi(p.force_cqi) end) or nil
+            if not mf2 or mf2:is_null_interface() then
+                refund_cost()
+                process_next()
+                return
+            end
+            local lookup2 = safe(function() return cm:char_lookup_str(mf2:general_character()) end)
+            local granted2 = lookup2 and safe(function()
+                return cm:grant_unit_to_character(lookup2, target_key, true, 1)
+            end) or nil
+            local created2 = list_to_units(granted2)
+            if #created2 > 0 then
+                for _, u in ipairs(created2) do apply_rank_and_hp(u, p) end
+                converted = converted + 1
+                log(string.format("perform_upgrade retry ok cqi=%d -> %s rank=%d->%d",
+                    p.cqi, tostring(target_key), p.cur_rank, p.desired_rank))
+            else
+                refund_cost()
+                log("perform_upgrade retry failed cqi=" .. tostring(p.cqi))
+            end
+            process_next()
+        end, 0.5)
+    end
+
+    process_next()
 end
 
 -- ---------------------------------------------------------------------------
@@ -1777,29 +1955,11 @@ end
 create_button = function()
     local parent = find_parent()
     if not parent then return end
-    local tooltip
-    local selected = read_selected_cards()
-    if #selected == 1 then
-        local s = selected[1]
-        if s.is_character then
-            tooltip = T("战帮升级（领主/英雄不参与，请选中普通兵种）",
-                "Warband Upgrade (select a regular unit)")
-        else
-            tooltip = T(
-                string.format("战帮升级标准化：%s（等级 %d）", s.name, s.rank),
-                string.format("Warband Standardization: %s (rank %d)", s.name, s.rank))
-        end
-    elseif #selected > 1 then
-        tooltip = T("战帮升级（请只选中一个兵种）", "Warband Upgrade (select one unit)")
-    else
-        tooltip = T("战帮升级标准化（请先在兵牌栏选中一个普通兵种）",
-            "Warband Standardization (select a regular unit first)")
-    end
     local btn = core:get_or_create_component(BUTTON_ID, BUTTON_TEMPLATE, parent)
     if not btn then return end
     btn:SetVisible(true)
     pcall(function() btn:SetImagePath(BUTTON_ICON, 0) end)
-    pcall(function() btn:SetTooltipText(tooltip, true) end)
+    pcall(function() btn:SetTooltipText("", true) end)
 end
 
 local function refresh_button_soon()
@@ -1813,6 +1973,60 @@ end
 -- ---------------------------------------------------------------------------
 -- 点击分发
 -- ---------------------------------------------------------------------------
+local function refresh_source_from_selection(selected)
+    local cur = panel_state.source
+    local new_src, new_status = nil, ""
+    if selected and #selected > 0 then
+        new_src, new_status = make_source_group(selected)
+    end
+    local cur_sig = source_signature(cur)
+    local new_sig = source_signature(new_src)
+    local entry = new_src and catalog.units[new_src.key] or nil
+    local target_class = entry and entry.class or panel_state.active_class
+    local changed_source = (new_sig ~= cur_sig) or (new_status ~= (panel_state.status or ""))
+    local changed_class = (entry ~= nil) and (panel_state.active_class ~= target_class)
+    if not changed_source and not changed_class then return end
+    panel_state.source = new_src
+    panel_state.status = new_status
+    if changed_source then
+        panel_state.selected_key = nil
+        panel_state.scroll_x = 0
+        panel_state.reset_scroll = true
+        if new_src then
+            panel_state.options = build_options(new_src) or {}
+        else
+            panel_state.options = {}
+        end
+    end
+    if entry then
+        panel_state.active_class = target_class
+        if changed_class then
+            panel_state.selected_key = nil
+            panel_state.scroll_x = 0
+            panel_state.reset_scroll = true
+        end
+    end
+    render_panel()
+end
+
+local function schedule_source_refresh()
+    if not panel_state.open then return end
+    if not ensure_catalog() then return end
+    panel_state.refresh_seq = (panel_state.refresh_seq or 0) + 1
+    local seq = panel_state.refresh_seq
+    local function cb()
+        if not panel_state.open or panel_state.refresh_seq ~= seq then return end
+        refresh_source_from_selection(read_selected_cards())
+    end
+    if cm.real_callback then
+        cm:real_callback(cb, 70)
+        cm:real_callback(cb, 200)
+    else
+        cm:callback(cb, 0.07)
+        cm:callback(cb, 0.2)
+    end
+end
+
 local function handle_click(comp_id)
     if type(comp_id) ~= "string" then return end
     if comp_id == BUTTON_ID then
@@ -1827,11 +2041,25 @@ local function handle_click(comp_id)
         close_panel()
         return
     end
+    if comp_id == BTN_GROUP_ID then
+        panel_state.ignore_groups = not panel_state.ignore_groups
+        panel_state.selected_key = nil
+        panel_state.status = ""
+        panel_state.scroll_x = 0
+        panel_state.reset_scroll = true
+        if panel_state.source then
+            panel_state.options = build_options(panel_state.source) or {}
+        end
+        render_panel()
+        return
+    end
     local cls = comp_id:match("^" .. TAB_PREFIX .. "(.+)$")
     if cls then
         if CLASS_DEFS[cls] then
             panel_state.active_class = cls
             panel_state.selected_key = nil
+            panel_state.scroll_x = 0
+            panel_state.reset_scroll = true
             panel_state.status = ""
             local src = panel_state.source
             local entry = src and catalog.units[src.key] or nil
@@ -1868,7 +2096,10 @@ local function handle_click(comp_id)
                 panel_state.status = ""
             else
                 panel_state.selected_key = nil
-                panel_state.status = T(
+                panel_state.status = panel_state.ignore_groups and T(
+                    "该兵牌不可转换（阶级超出 +0~+2 范围）。",
+                    "This card cannot be converted (tier out of +0..+2 range).")
+                    or T(
                     "该兵牌不可转换（不在同一细分小组或阶级超出 +0~+2 范围）。",
                     "This card cannot be converted (different fine group or tier out of +0..+2 range).")
             end
@@ -1886,15 +2117,32 @@ local function handle_click(comp_id)
         end
         return
     end
-    -- 其他点击：延迟刷新按钮（等待兵牌多选状态更新）
+    -- 其他点击：面板打开时尝试同步源兵种选择（点击兵牌栏卡片后自动更新源兵种）
+    if panel_state.open then
+        schedule_source_refresh()
+    end
     refresh_button_soon()
 end
 
 -- ---------------------------------------------------------------------------
 -- 入口
 -- ---------------------------------------------------------------------------
+-- 「不区分小组」开关随存档保存
+cm:add_saving_game_callback(function(context)
+    cm:save_named_value(SAVE_KEY, panel_state.ignore_groups and "1" or "0", context)
+end)
+
+cm:add_loading_game_callback(function(context)
+    local raw = cm:load_named_value(SAVE_KEY, "", context)
+    pending_ignore_groups = (raw == "1")
+end)
+
 cm:add_first_tick_callback(function()
     if not core:is_campaign() then return end
+    if pending_ignore_groups ~= nil then
+        panel_state.ignore_groups = pending_ignore_groups
+        pending_ignore_groups = nil
+    end
     log("first tick: campaign active, listeners registered (catalog waits for button click)")
     core:add_listener(
         "warband_std_components_click",

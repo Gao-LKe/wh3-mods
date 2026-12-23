@@ -1,0 +1,294 @@
+<?xml version="1.0"?>
+<layout
+	version="142"
+	comment=""
+	precache_condition="">
+	<hierarchy>
+		<root this="B51D0004-4B1C-4E8A-9000112233440001">
+			<warband_std_tree_scroll this="B51D0004-4B1C-4E8A-9000112233440002">
+				<list_clip this="B51D0004-4B1C-4E8A-9000112233440003">
+					<list_box this="B51D0004-4B1C-4E8A-9000112233440004"/>
+				</list_clip>
+				<hslider this="B51D0004-4B1C-4E8A-9000112233440005">
+					<handle this="B51D0004-4B1C-4E8A-9000112233440006"/>
+					<left this="B51D0004-4B1C-4E8A-9000112233440007"/>
+					<right this="B51D0004-4B1C-4E8A-9000112233440008"/>
+				</hslider>
+			</warband_std_tree_scroll>
+		</root>
+	</hierarchy>
+	<components>
+		<root
+			this="B51D0004-4B1C-4E8A-9000112233440001"
+			id="root"
+			tooltipslocalised="true"
+			uniqueguid="B51D0004-4B1C-4E8A-9000112233440001"
+			currentstate="B51D0004-4B1C-4E8A-9000112233440009"
+			defaultstate="B51D0004-4B1C-4E8A-9000112233440009">
+			<states>
+				<default
+					this="B51D0004-4B1C-4E8A-9000112233440009"
+					name="default"
+					width="1600"
+					height="900"
+					uniqueguid="B51D0004-4B1C-4E8A-9000112233440009"/>
+			</states>
+		</root>
+		<warband_std_tree_scroll
+			this="B51D0004-4B1C-4E8A-9000112233440002"
+			id="warband_std_tree_scroll"
+			priority="120"
+			tooltipslocalised="true"
+			uniqueguid="B51D0004-4B1C-4E8A-9000112233440002"
+			currentstate="B51D0004-4B1C-4E8A-9000112233440011"
+			defaultstate="B51D0004-4B1C-4E8A-9000112233440011">
+			<callbackwithcontextlist>
+				<callback_with_context callback_id="HorizontalListView"/>
+			</callbackwithcontextlist>
+			<userproperties>
+				<property name="drag_speed" value="4"/>
+				<property name="draggable" value="1"/>
+			</userproperties>
+			<states>
+				<frame
+					this="B51D0004-4B1C-4E8A-9000112233440011"
+					name="frame"
+					width="1042"
+					height="790"
+					interactive="true"
+					uniqueguid="B51D0004-4B1C-4E8A-9000112233440011"/>
+			</states>
+		</warband_std_tree_scroll>
+		<list_clip
+			this="B51D0004-4B1C-4E8A-9000112233440003"
+			id="list_clip"
+			clipchildren="true"
+			priority="120"
+			tooltipslocalised="true"
+			uniqueguid="B51D0004-4B1C-4E8A-9000112233440003"
+			currentstate="B51D0004-4B1C-4E8A-9000112233440013"
+			defaultstate="B51D0004-4B1C-4E8A-9000112233440013">
+			<states>
+				<newstate
+					this="B51D0004-4B1C-4E8A-9000112233440013"
+					name="NewState"
+					width="1042"
+					height="790"
+					interactive="true"
+					uniqueguid="B51D0004-4B1C-4E8A-9000112233440013"/>
+			</states>
+		</list_clip>
+		<list_box
+			this="B51D0004-4B1C-4E8A-9000112233440004"
+			id="list_box"
+			priority="120"
+			tooltipslocalised="true"
+			uniqueguid="B51D0004-4B1C-4E8A-9000112233440004"
+			currentstate="B51D0004-4B1C-4E8A-9000112233440014"
+			defaultstate="B51D0004-4B1C-4E8A-9000112233440014">
+			<callbackwithcontextlist>
+				<callback_with_context callback_id="List"/>
+			</callbackwithcontextlist>
+			<states>
+				<newstate
+					this="B51D0004-4B1C-4E8A-9000112233440014"
+					name="NewState"
+					width="1042"
+					height="790"
+					interactive="true"
+					uniqueguid="B51D0004-4B1C-4E8A-9000112233440014"/>
+			</states>
+		</list_box>
+		<hslider
+			this="B51D0004-4B1C-4E8A-9000112233440005"
+			id="hslider"
+			docking="Bottom Center"
+			dock_offset="0.00,-4.00"
+			component_anchor_point="0.50,1.00"
+			priority="123"
+			tooltipslocalised="true"
+			uniqueguid="B51D0004-4B1C-4E8A-9000112233440005"
+			currentstate="B51D0004-4B1C-4E8A-9000112233440015"
+			defaultstate="B51D0004-4B1C-4E8A-9000112233440015">
+			<callbackwithcontextlist>
+				<callback_with_context callback_id="HSlider"/>
+			</callbackwithcontextlist>
+			<userproperties>
+				<property name="Notify" value=""/>
+				<property name="Value" value="0"/>
+				<property name="maxValue" value="100"/>
+				<property name="minValue" value="0"/>
+				<property name="step_size" value="80"/>
+			</userproperties>
+			<componentimages>
+				<component_image
+					this="B51D0004-4B1C-4E8A-9000112233440021"
+					uniqueguid="B51D0004-4B1C-4E8A-9000112233440021"
+					imagepath="ui/skins/default/warband_std_scroll_track.png"/>
+			</componentimages>
+			<states>
+				<active
+					this="B51D0004-4B1C-4E8A-9000112233440015"
+					name="active"
+					width="1042"
+					height="20"
+					interactive="true"
+					uniqueguid="B51D0004-4B1C-4E8A-9000112233440015">
+					<imagemetrics>
+						<image
+							this="B51D0004-4B1C-4E8A-9000112233440031"
+							uniqueguid="B51D0004-4B1C-4E8A-9000112233440031"
+							componentimage="B51D0004-4B1C-4E8A-9000112233440021"
+							width="1042"
+							height="10"
+							tile="true"
+							dockpoint="Center"
+							canresizeheight="true"
+							canresizewidth="true"/>
+					</imagemetrics>
+				</active>
+				<inactive
+					this="B51D0004-4B1C-4E8A-9000112233440016"
+					name="inactive"
+					width="1042"
+					height="20"
+					uniqueguid="B51D0004-4B1C-4E8A-9000112233440016"/>
+			</states>
+		</hslider>
+		<handle
+			this="B51D0004-4B1C-4E8A-9000112233440006"
+			id="handle"
+			allowhorizontalresize="false"
+			allowverticalresize="false"
+			priority="124"
+			tooltipslocalised="true"
+			uniqueguid="B51D0004-4B1C-4E8A-9000112233440006"
+			currentstate="B51D0004-4B1C-4E8A-9000112233440017"
+			defaultstate="B51D0004-4B1C-4E8A-9000112233440017">
+			<callbackwithcontextlist>
+				<callback_with_context callback_id="HSliderHandle"/>
+				<callback_with_context callback_id="TopmostWhenDraggingCallback"/>
+			</callbackwithcontextlist>
+			<userproperties>
+				<property name="min_size" value="39"/>
+			</userproperties>
+			<componentimages>
+				<component_image
+					this="B51D0004-4B1C-4E8A-9000112233440022"
+					uniqueguid="B51D0004-4B1C-4E8A-9000112233440022"
+					imagepath="ui/skins/default/warband_std_scroll_thumb.png"/>
+			</componentimages>
+			<states>
+				<active
+					this="B51D0004-4B1C-4E8A-9000112233440017"
+					name="active"
+					width="48"
+					height="16"
+					interactive="true"
+					uniqueguid="B51D0004-4B1C-4E8A-9000112233440017">
+					<imagemetrics>
+						<image
+							this="B51D0004-4B1C-4E8A-9000112233440032"
+							uniqueguid="B51D0004-4B1C-4E8A-9000112233440032"
+							componentimage="B51D0004-4B1C-4E8A-9000112233440022"
+							width="48"
+							height="16"
+							dockpoint="Center"/>
+					</imagemetrics>
+				</active>
+			</states>
+		</handle>
+		<left
+			this="B51D0004-4B1C-4E8A-9000112233440007"
+			id="left"
+			allowhorizontalresize="false"
+			allowverticalresize="false"
+			docking="Center Left"
+			component_anchor_point="0.00,0.50"
+			priority="124"
+			tooltipslocalised="true"
+			uniqueguid="B51D0004-4B1C-4E8A-9000112233440007"
+			currentstate="B51D0004-4B1C-4E8A-9000112233440018"
+			defaultstate="B51D0004-4B1C-4E8A-9000112233440018">
+			<callbackwithcontextlist>
+				<callback_with_context callback_id="SliderDecrementButton"/>
+			</callbackwithcontextlist>
+			<userproperties>
+				<property name="disable_override" value="position"/>
+				<property name="disable_override0" value="resizable"/>
+				<property name="stepSize" value="60"/>
+			</userproperties>
+			<componentimages>
+				<component_image
+					this="B51D0004-4B1C-4E8A-9000112233440023"
+					uniqueguid="B51D0004-4B1C-4E8A-9000112233440023"
+					imagepath="ui/skins/default/warband_std_scroll_left.png"/>
+			</componentimages>
+			<states>
+				<active
+					this="B51D0004-4B1C-4E8A-9000112233440018"
+					name="active"
+					width="18"
+					height="14"
+					interactive="true"
+					uniqueguid="B51D0004-4B1C-4E8A-9000112233440018">
+					<imagemetrics>
+						<image
+							this="B51D0004-4B1C-4E8A-9000112233440033"
+							uniqueguid="B51D0004-4B1C-4E8A-9000112233440033"
+							componentimage="B51D0004-4B1C-4E8A-9000112233440023"
+							width="18"
+							height="14"
+							dockpoint="Center"/>
+					</imagemetrics>
+				</active>
+			</states>
+		</left>
+		<right
+			this="B51D0004-4B1C-4E8A-9000112233440008"
+			id="right"
+			allowhorizontalresize="false"
+			allowverticalresize="false"
+			docking="Center Right"
+			component_anchor_point="1.00,0.50"
+			priority="124"
+			tooltipslocalised="true"
+			uniqueguid="B51D0004-4B1C-4E8A-9000112233440008"
+			currentstate="B51D0004-4B1C-4E8A-9000112233440019"
+			defaultstate="B51D0004-4B1C-4E8A-9000112233440019">
+			<callbackwithcontextlist>
+				<callback_with_context callback_id="SliderIncrementButton"/>
+			</callbackwithcontextlist>
+			<userproperties>
+				<property name="disable_override" value="position"/>
+				<property name="disable_override0" value="resizable"/>
+				<property name="stepSize" value="60"/>
+			</userproperties>
+			<componentimages>
+				<component_image
+					this="B51D0004-4B1C-4E8A-9000112233440024"
+					uniqueguid="B51D0004-4B1C-4E8A-9000112233440024"
+					imagepath="ui/skins/default/warband_std_scroll_right.png"/>
+			</componentimages>
+			<states>
+				<active
+					this="B51D0004-4B1C-4E8A-9000112233440019"
+					name="active"
+					width="18"
+					height="14"
+					interactive="true"
+					uniqueguid="B51D0004-4B1C-4E8A-9000112233440019">
+					<imagemetrics>
+						<image
+							this="B51D0004-4B1C-4E8A-9000112233440034"
+							uniqueguid="B51D0004-4B1C-4E8A-9000112233440034"
+							componentimage="B51D0004-4B1C-4E8A-9000112233440024"
+							width="18"
+							height="14"
+							dockpoint="Center"/>
+					</imagemetrics>
+				</active>
+			</states>
+		</right>
+	</components>
+</layout>

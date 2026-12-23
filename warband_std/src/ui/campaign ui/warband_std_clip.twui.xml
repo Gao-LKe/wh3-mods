@@ -1,0 +1,48 @@
+<?xml version="1.0"?>
+<layout
+	version="142"
+	comment=""
+	precache_condition="">
+	<hierarchy>
+		<root this="B51D0003-4B1C-4E8A-9000112233440001">
+			<warband_std_clip this="B51D0003-4B1C-4E8A-9000112233440002"/>
+		</root>
+	</hierarchy>
+	<components>
+		<root
+			this="B51D0003-4B1C-4E8A-9000112233440001"
+			id="root"
+			tooltipslocalised="true"
+			uniqueguid="B51D0003-4B1C-4E8A-9000112233440001"
+			currentstate="B51D0003-4B1C-4E8A-9000112233440003"
+			defaultstate="B51D0003-4B1C-4E8A-9000112233440003">
+			<states>
+				<default
+					this="B51D0003-4B1C-4E8A-9000112233440003"
+					name="default"
+					width="1600"
+					height="900"
+					uniqueguid="B51D0003-4B1C-4E8A-9000112233440003"/>
+			</states>
+		</root>
+		<warband_std_clip
+			this="B51D0003-4B1C-4E8A-9000112233440002"
+			id="warband_std_clip"
+			clipchildren="true"
+			priority="120"
+			tooltipslocalised="true"
+			uniqueguid="B51D0003-4B1C-4E8A-9000112233440002"
+			currentstate="B51D0003-4B1C-4E8A-9000112233440004"
+			defaultstate="B51D0003-4B1C-4E8A-9000112233440004">
+			<states>
+				<default
+					this="B51D0003-4B1C-4E8A-9000112233440004"
+					name="default"
+					width="1042"
+					height="790"
+					interactive="false"
+					uniqueguid="B51D0003-4B1C-4E8A-9000112233440004"/>
+			</states>
+		</warband_std_clip>
+	</components>
+</layout>

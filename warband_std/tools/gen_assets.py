@@ -4,6 +4,7 @@
 - src/ui/skins/default/warband_std_panel_bg.png       （1500×900 面板底纹）
 - src/ui/skins/default/warband_std_tab.png / _sel.png   （72×72 圆形大类按钮）
 - src/ui/skins/default/warband_std_line_h.png          （64×2 金色连接线）
+- src/ui/skins/default/warband_std_scroll_track/thumb/left/right.png（横向滚动条暗金皮肤）
 - src/ui/skins/default/warband_std_arrow.png          （48×16 升级指向暗金箭头）
 - src/ui/skins/default/warband_std_lock.png           （36×36 等级不足锁定图标）
 - dist/warband_std.png                                （512×512 封面）
@@ -287,6 +288,44 @@ def build_arrow_up(w=12, h=10, rgba=(72, 186, 224, 240)):
     return im.resize((w, h), Image.LANCZOS)
 
 
+def build_scroll_skin():
+    """暗金横向滚动条皮肤：轨道、滑块、左右箭头。"""
+    tw, th = 64, 10
+    track = Image.new("RGBA", (tw, th), (0, 0, 0, 0))
+    d = ImageDraw.Draw(track)
+    d.rectangle((0, 1, tw, th - 2), fill=(26, 19, 14, 235))
+    d.line([(0, 0), (tw, 0)], fill=(122, 100, 62, 230), width=1)
+    d.line([(0, th - 1), (tw, th - 1)], fill=(122, 100, 62, 230), width=1)
+    d.line([(0, 2), (tw, 2)], fill=(60, 46, 30, 180), width=1)
+
+    w, h = 48, 16
+    ss = 4
+    S = (w * ss, h * ss)
+    thumb = Image.new("RGBA", S, (0, 0, 0, 0))
+    td = ImageDraw.Draw(thumb)
+    td.rounded_rectangle((2 * ss, 2 * ss, (w - 2) * ss, (h - 2) * ss), radius=5 * ss,
+                         fill=(58, 43, 26, 250), outline=(184, 148, 82, 255), width=2 * ss)
+    td.rounded_rectangle((6 * ss, 4 * ss, (w - 6) * ss, 7 * ss), radius=3 * ss,
+                         fill=(232, 200, 128, 190))
+    td.line([(6 * ss, (h - 5) * ss), ((w - 6) * ss, (h - 5) * ss)], fill=(112, 78, 36, 220), width=ss)
+    thumb = thumb.resize((w, h), Image.LANCZOS)
+
+    def arrow(direction):
+        aw, ah = 18, 14
+        S2 = (aw * ss, ah * ss)
+        im = Image.new("RGBA", S2, (0, 0, 0, 0))
+        ad = ImageDraw.Draw(im)
+        cy = ah * ss // 2
+        if direction == "left":
+            pts = [(5 * ss, cy), (13 * ss, 3 * ss), (13 * ss, (ah - 3) * ss)]
+        else:
+            pts = [(aw * ss - 5 * ss, cy), (aw * ss - 13 * ss, 3 * ss), (aw * ss - 13 * ss, (ah - 3) * ss)]
+        ad.polygon(pts, fill=(232, 200, 128, 255), outline=(28, 16, 8, 255))
+        return im.resize((aw, ah), Image.LANCZOS)
+
+    return track, thumb, arrow("left"), arrow("right")
+
+
 def build_lock(size=36):
     """等级不足时覆盖在兵牌上的暗金锁图标。"""
     ss = 4
@@ -316,6 +355,44 @@ def build_lock(size=36):
     glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     glow.paste(Image.new("RGBA", (size, size), (0, 0, 0, 170)), (0, 0), alpha)
     glow = glow.filter(ImageFilter.GaussianBlur(1.4))
+    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    out.alpha_composite(glow, (0, 1))
+    out.alpha_composite(im)
+    return out
+
+
+def build_group_icon(size=28, off=False):
+    """右上角「小组」切换图标：分组开=三圆点成组套环，分组关=同形加斜杠。"""
+    ss = 4
+    S = size * ss
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    cx = cy = S / 2
+    ring_r = S * 0.36
+    ring_w = max(2, int(S * 0.075))
+    d.ellipse((cx - ring_r, cy - ring_r, cx + ring_r, cy + ring_r), outline=OUTLINE, width=ring_w + 2 * ss)
+    d.ellipse((cx - ring_r, cy - ring_r, cx + ring_r, cy + ring_r), outline=GOLD_LIGHT, width=ring_w)
+    dot_r = S * 0.10
+    dot_pts = [
+        (cx, cy - S * 0.16),
+        (cx - S * 0.17, cy + S * 0.11),
+        (cx + S * 0.17, cy + S * 0.11),
+    ]
+    for px, py in dot_pts:
+        d.ellipse((px - dot_r - ss, py - dot_r - ss, px + dot_r + ss, py + dot_r + ss), fill=OUTLINE)
+        d.ellipse((px - dot_r, py - dot_r, px + dot_r, py + dot_r), fill=GOLD)
+    if off:
+        # 暗红斜杠：不区分小组
+        x0, y0 = S * 0.16, S * 0.16
+        x1, y1 = S - S * 0.16, S - S * 0.16
+        sw = max(3, int(S * 0.13))
+        d.line([(x0, y0), (x1, y1)], fill=OUTLINE, width=sw + 2 * ss)
+        d.line([(x0, y0), (x1, y1)], fill=(226, 74, 58, 255), width=sw)
+    im = im.resize((size, size), Image.LANCZOS)
+    alpha = im.split()[3]
+    glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    glow.paste(Image.new("RGBA", (size, size), (0, 0, 0, 140)), (0, 0), alpha)
+    glow = glow.filter(ImageFilter.GaussianBlur(1.0))
     out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     out.alpha_composite(glow, (0, 1))
     out.alpha_composite(im)
@@ -353,6 +430,11 @@ def main():
     build_lock().save(lock_path, "PNG", optimize=True)
     print("Wrote", lock_path, os.path.getsize(lock_path), "bytes")
 
+    for name, off in (("warband_std_group_on.png", False), ("warband_std_group_off.png", True)):
+        gp = os.path.join(SKIN_DIR, name)
+        build_group_icon(28, off).save(gp, "PNG", optimize=True)
+        print("Wrote", gp, os.path.getsize(gp), "bytes")
+
     for name, sel in (("warband_std_tab.png", False), ("warband_std_tab_sel.png", True)):
         tp = os.path.join(SKIN_DIR, name)
         build_tab_frame(72, sel).save(tp, "PNG", optimize=True)
@@ -361,6 +443,13 @@ def main():
     lp = os.path.join(SKIN_DIR, "warband_std_line_h.png")
     build_line().save(lp, "PNG", optimize=True)
     print("Wrote", lp, os.path.getsize(lp), "bytes")
+
+    track, thumb, left, right = build_scroll_skin()
+    for name, im in (("warband_std_scroll_track.png", track), ("warband_std_scroll_thumb.png", thumb),
+                     ("warband_std_scroll_left.png", left), ("warband_std_scroll_right.png", right)):
+        sp = os.path.join(SKIN_DIR, name)
+        im.save(sp, "PNG", optimize=True)
+        print("Wrote", sp, os.path.getsize(sp), "bytes")
 
     for fname, rgba in (
         ("warband_std_line_blue.png", (62, 178, 218, 230)),
