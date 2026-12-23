@@ -39,6 +39,7 @@ local BTN_CLOSE_ID = "wstd_close"
 local BTN_GROUP_ID = "wstd_toggle_group"
 local STATUS_ID = "wstd_status"
 local SAVE_KEY = "warband_std_ignore_groups"
+local UPGRADE_TRIGGER_PREFIX = "warband_std_upgrade|"
 local pending_ignore_groups = nil
 local PAGE_LBL_ID = "wstd_page_lbl"
 local GRID_COLS = 5
@@ -221,7 +222,8 @@ local function ctx_value(context_type, context_id, expr)
 end
 
 local function get_player_culture_key()
-    local faction = safe(function() return cm:get_local_faction() end)
+    -- 联机下必须传 force=true，否则原生 get_local_faction() 会报 script_error 并返回 false
+    local faction = safe(function() return cm:get_local_faction(true) end)
     if not faction or faction:is_null_interface() then return nil end
     local cqi = tonumber(safe(function() return faction:command_queue_index() end))
     if not cqi then return nil end
@@ -1738,64 +1740,83 @@ local function find_unit_in_force_by_key(mf, key)
     return nil
 end
 
-local function perform_upgrade(opt_index)
-    local src = panel_state.source
-    local opt = panel_state.options[tonumber(opt_index) or 0]
-    if not src or not opt then return end
-    if src.is_character then
-        refresh_panel_status(T("领主与英雄不参与战帮升级。", "Characters cannot be upgraded."))
-        return
+-- 换兵动作在联机下必须由所有机器在同一时序执行：
+-- 发起机器只做本地校验并广播 UITrigger，各机在 UITrigger 监听里按 payload 执行同一套换兵流程。
+local function list_to_units(list)
+    local units_out = {}
+    if list == nil then return units_out end
+    local t = type(list)
+    if t == "table" then
+        for _, u in ipairs(list) do units_out[#units_out + 1] = u end
+    elseif t == "userdata" then
+        pcall(function()
+            local n = list:num_items()
+            for i = 0, n - 1 do
+                units_out[#units_out + 1] = list:item_at(i)
+            end
+        end)
     end
-    local faction, faction_key = find_local_faction()
-    if not faction or faction:is_null_interface() then
-        refresh_panel_status(T("找不到当前派系。", "Local faction not found."))
-        return
-    end
-    local units = src.units
-    if not units or #units == 0 then
-        units = { { cqi = src.cqi, rank = src.rank, force_cqi = src.force_cqi } }
-    end
-    local target_key = opt.target.key
-    local total_cost = (opt.cost or 0) * #units
+    return units_out
+end
 
-    -- 原子前置校验：任意一个单位不满足，整批不执行
-    local prepared = {}
-    for _, uinfo in ipairs(units) do
-        local mf = (uinfo.force_cqi and uinfo.force_cqi > 0)
-            and safe(function() return cm:get_military_force_by_cqi(uinfo.force_cqi) end) or nil
-        if not mf or mf:is_null_interface() then
-            local _, ch_mf = get_selected_char_force()
-            mf = ch_mf
-        end
-        local unit = mf and find_unit_in_force(mf, uinfo.cqi) or nil
-        if not unit then
-            refresh_panel_status(T("源兵种已不存在，请重新选择。", "Source unit no longer exists."))
-            return
-        end
-        local cur_rank = tonumber(safe(function() return unit:experience_level() end)) or 0
-        if cur_rank < opt.required_rank then
-            refresh_panel_status(T(
-                string.format("等级不足：需要 %d 级，当前 %d 级。", opt.required_rank, cur_rank),
-                string.format("Rank too low: need %d, have %d.", opt.required_rank, cur_rank)))
-            return
-        end
-        prepared[#prepared + 1] = {
-            cqi = uinfo.cqi,
-            mf = mf,
-            force_cqi = uinfo.force_cqi and uinfo.force_cqi or src.force_cqi,
-            cur_rank = cur_rank,
-            desired_rank = math.max(0, cur_rank - opt.subtracted_rank),
-            hp_ratio = tonumber(safe(function() return unit:percentage_proportion_of_full_strength() end)) or 100,
+local function apply_rank_and_hp(new_unit, p)
+    if p.desired_rank and p.desired_rank > 0 then
+        pcall(function() cm:add_experience_to_unit(new_unit, p.desired_rank) end)
+    end
+    if p.hp_ratio and p.hp_ratio < 100 then
+        pcall(function()
+            cm:set_unit_hp_to_unary_of_maximum(new_unit, math.max(0.01, p.hp_ratio / 100))
+        end)
+    end
+end
+
+local function parse_upgrade_payload(trigger)
+    local rest = tostring(trigger or ""):sub(#UPGRADE_TRIGGER_PREFIX + 1)
+    local target_key, cost_str, units_str = rest:match("^([^|]*)|([^|]*)|(.*)$")
+    if not target_key or target_key == "" then return nil end
+    local per_unit_cost = tonumber(cost_str) or 0
+    local units = {}
+    for token in (units_str or ""):gmatch("[^;]+") do
+        local cqi_s, force_s, rank_s, hp_s = token:match("^(%d+),(%d+),(%d+),(%d+)$")
+        if not cqi_s then return nil end
+        units[#units + 1] = {
+            cqi = tonumber(cqi_s),
+            force_cqi = tonumber(force_s) or 0,
+            desired_rank = tonumber(rank_s) or 0,
+            hp_ratio = tonumber(hp_s) or 100,
         }
     end
-    local treasury = tonumber(safe(function() return faction:treasury() end)) or 0
-    if treasury < total_cost then
-        refresh_panel_status(T(
-            string.format("金币不足：需要 %d，当前 %d。", total_cost, treasury),
-            string.format("Not enough gold: need %d, have %d.", total_cost, treasury)))
+    if #units == 0 then return nil end
+    return target_key, per_unit_cost, units
+end
+
+local function execute_upgrade_broadcast(trigger, faction_cqi)
+    local target_key, per_unit_cost, units = parse_upgrade_payload(trigger)
+    if not target_key then
+        log("upgrade broadcast: bad payload " .. tostring(trigger))
         return
     end
+    if not tonumber(faction_cqi) or tonumber(faction_cqi) <= 0 then
+        local lf0 = safe(function() return cm:get_local_faction(true) end)
+        faction_cqi = lf0 and safe(function() return lf0:command_queue_index() end) or faction_cqi
+    end
+    local faction = safe(function() return cm:model():faction_for_command_queue_index(faction_cqi) end)
+    if not faction or faction:is_null_interface() then
+        log("upgrade broadcast: faction not found cqi=" .. tostring(faction_cqi))
+        return
+    end
+    local faction_key = safe(function() return faction:name() end)
+    if not faction_key or faction_key == "" then return end
 
+    -- 只有发起玩家本机负责面板收尾与文案
+    local local_is_actor = false
+    local lf = safe(function() return cm:get_local_faction(true) end)
+    local lf_cqi = lf and safe(function() return lf:command_queue_index() end) or nil
+    if lf_cqi ~= nil and tonumber(lf_cqi) == tonumber(faction_cqi) then
+        local_is_actor = true
+    end
+
+    local total_cost = per_unit_cost * #units
     if total_cost > 0 then
         cm:treasury_mod(faction_key, -total_cost)
     end
@@ -1804,62 +1825,38 @@ local function perform_upgrade(opt_index)
     local next_index = 1
     local process_next
 
-    -- 换兵采用同类成熟 Mod（SFAI / Fuyuanshan 升级）同一套接口：
-    -- grant_unit_to_character(4参) 返回新增单位列表 → add_experience_to_unit 正向补到目标等级
-    -- → common.call_context_command("CcoCampaignUnit", cqi, "Disband") 精确解散原单位。
-    -- 原因：cm:convert_unit 会保留原等级，且 add_experience_to_unit 负值无效、无法降级。
-    local function list_to_units(list)
-        local units_out = {}
-        if list == nil then return units_out end
-        local t = type(list)
-        if t == "table" then
-            for _, u in ipairs(list) do units_out[#units_out + 1] = u end
-        elseif t == "userdata" then
-            pcall(function()
-                local n = list:num_items()
-                for i = 0, n - 1 do
-                    units_out[#units_out + 1] = list:item_at(i)
-                end
-            end)
-        end
-        return units_out
-    end
-
-    local function apply_rank_and_hp(new_unit, p)
-        if p.desired_rank and p.desired_rank > 0 then
-            pcall(function() cm:add_experience_to_unit(new_unit, p.desired_rank) end)
-        end
-        if p.hp_ratio and p.hp_ratio < 100 then
-            pcall(function()
-                cm:set_unit_hp_to_unary_of_maximum(new_unit, math.max(0.01, p.hp_ratio / 100))
-            end)
-        end
-    end
-
     local function refund_cost()
-        if (opt.cost or 0) > 0 then
-            pcall(function() cm:treasury_mod(faction_key, opt.cost) end)
+        if per_unit_cost > 0 then
+            pcall(function() cm:treasury_mod(faction_key, per_unit_cost) end)
         end
     end
 
     local function finish_upgrade()
+        if not local_is_actor then return end
+        local target_name = target_key
+        local entry = catalog.units[target_key]
+        if entry and entry.name then target_name = entry.name end
         local done_msg = T(
-            string.format("已升级为 %s（费用 %d 金币）", opt.target.name, (opt.cost or 0) * converted),
-            string.format("Upgraded to %s (cost %d gold)", opt.target.name, (opt.cost or 0) * converted))
+            string.format("已升级为 %s（费用 %d 金币）", target_name, per_unit_cost * converted),
+            string.format("Upgraded to %s (cost %d gold)", target_name, per_unit_cost * converted))
         close_panel()
-        cm:callback(create_button, 0.3)
+        if cm.real_callback then
+            cm:real_callback(create_button, 300)
+        else
+            cm:callback(create_button, 0.3)
+        end
         log(done_msg)
     end
 
     local function get_force(p)
         local mf = (p.force_cqi and p.force_cqi > 0)
-            and safe(function() return cm:get_military_force_by_cqi(p.force_cqi) end) or p.mf
+            and safe(function() return cm:get_military_force_by_cqi(p.force_cqi) end) or nil
         if not mf or mf:is_null_interface() then return nil end
         return mf
     end
 
     process_next = function()
-        local p = prepared[next_index]
+        local p = units[next_index]
         if not p then
             finish_upgrade()
             return
@@ -1881,6 +1878,8 @@ local function perform_upgrade(opt_index)
             return
         end
         -- 先授予新单位：军队满员时 grant 返回空列表，再走"先解散腾位 + 延迟补授"
+        -- 接口：grant_unit_to_character(4参) 返回新增单位列表 → add_experience_to_unit 正向补到目标等级
+        -- → common.call_context_command("CcoCampaignUnit", cqi, "Disband") 精确解散原单位。
         local granted = safe(function()
             return cm:grant_unit_to_character(char_lookup, target_key, true, 1)
         end)
@@ -1891,8 +1890,8 @@ local function perform_upgrade(opt_index)
                 common.call_context_command("CcoCampaignUnit", tostring(p.cqi), "Disband")
             end)
             converted = converted + 1
-            log(string.format("perform_upgrade cqi=%d key=%s -> %s rank=%d->%d",
-                p.cqi, tostring(src.key), tostring(target_key), p.cur_rank, p.desired_rank))
+            log(string.format("perform_upgrade cqi=%d -> %s rank->%d",
+                p.cqi, tostring(target_key), p.desired_rank))
             process_next()
             return
         end
@@ -1901,9 +1900,8 @@ local function perform_upgrade(opt_index)
             common.call_context_command("CcoCampaignUnit", tostring(p.cqi), "Disband")
         end)
         cm:callback(function()
-            local mf2 = (p.force_cqi and p.force_cqi > 0)
-                and safe(function() return cm:get_military_force_by_cqi(p.force_cqi) end) or nil
-            if not mf2 or mf2:is_null_interface() then
+            local mf2 = get_force(p)
+            if not mf2 then
                 refund_cost()
                 process_next()
                 return
@@ -1916,8 +1914,8 @@ local function perform_upgrade(opt_index)
             if #created2 > 0 then
                 for _, u in ipairs(created2) do apply_rank_and_hp(u, p) end
                 converted = converted + 1
-                log(string.format("perform_upgrade retry ok cqi=%d -> %s rank=%d->%d",
-                    p.cqi, tostring(target_key), p.cur_rank, p.desired_rank))
+                log(string.format("perform_upgrade retry ok cqi=%d -> %s rank->%d",
+                    p.cqi, tostring(target_key), p.desired_rank))
             else
                 refund_cost()
                 log("perform_upgrade retry failed cqi=" .. tostring(p.cqi))
@@ -1927,6 +1925,83 @@ local function perform_upgrade(opt_index)
     end
 
     process_next()
+end
+
+local function perform_upgrade(opt_index)
+    local src = panel_state.source
+    local opt = panel_state.options[tonumber(opt_index) or 0]
+    if not src or not opt then return end
+    if src.is_character then
+        refresh_panel_status(T("领主与英雄不参与战帮升级。", "Characters cannot be upgraded."))
+        return
+    end
+    local faction, faction_key = find_local_faction()
+    if not faction or faction:is_null_interface() then
+        refresh_panel_status(T("找不到当前派系。", "Local faction not found."))
+        return
+    end
+    local units = src.units
+    if not units or #units == 0 then
+        units = { { cqi = src.cqi, rank = src.rank, force_cqi = src.force_cqi } }
+    end
+    local target_key = opt.target.key
+    local total_cost = (opt.cost or 0) * #units
+
+    -- 原子前置校验（本地）：任意一个单位不满足，整批不执行
+    local payload_units = {}
+    for _, uinfo in ipairs(units) do
+        local mf = (uinfo.force_cqi and uinfo.force_cqi > 0)
+            and safe(function() return cm:get_military_force_by_cqi(uinfo.force_cqi) end) or nil
+        if not mf or mf:is_null_interface() then
+            local _, ch_mf = get_selected_char_force()
+            mf = ch_mf
+        end
+        local unit = mf and find_unit_in_force(mf, uinfo.cqi) or nil
+        if not unit then
+            refresh_panel_status(T("源兵种已不存在，请重新选择。", "Source unit no longer exists."))
+            return
+        end
+        local cur_rank = tonumber(safe(function() return unit:experience_level() end)) or 0
+        if cur_rank < opt.required_rank then
+            refresh_panel_status(T(
+                string.format("等级不足：需要 %d 级，当前 %d 级。", opt.required_rank, cur_rank),
+                string.format("Rank too low: need %d, have %d.", opt.required_rank, cur_rank)))
+            return
+        end
+        local force_cqi = tonumber(safe(function() return mf:command_queue_index() end)) or 0
+        if force_cqi <= 0 then
+            refresh_panel_status(T("找不到源兵种所在军队。", "Source military force not found."))
+            return
+        end
+        local hp_ratio = tonumber(safe(function() return unit:percentage_proportion_of_full_strength() end)) or 100
+        local hp_pct = math.floor(math.max(1, math.min(100, hp_ratio)) + 0.5)
+        payload_units[#payload_units + 1] = string.format("%d,%d,%d,%d",
+            uinfo.cqi, force_cqi, math.max(0, cur_rank - opt.subtracted_rank), hp_pct)
+    end
+    local treasury = tonumber(safe(function() return faction:treasury() end)) or 0
+    if treasury < total_cost then
+        refresh_panel_status(T(
+            string.format("金币不足：需要 %d，当前 %d。", total_cost, treasury),
+            string.format("Not enough gold: need %d, have %d.", total_cost, treasury)))
+        return
+    end
+    local faction_cqi = tonumber(safe(function() return faction:command_queue_index() end)) or 0
+    if faction_cqi <= 0 then
+        refresh_panel_status(T("找不到当前派系。", "Local faction not found."))
+        return
+    end
+
+    -- 联机同步：不在本机直接改模型，广播 UITrigger，由所有机器执行同一份换兵流程
+    local trigger = UPGRADE_TRIGGER_PREFIX .. tostring(target_key) .. "|"
+        .. tostring(opt.cost or 0) .. "|" .. table.concat(payload_units, ";")
+    local ok = pcall(function()
+        CampaignUI.TriggerCampaignScriptEvent(faction_cqi, trigger)
+    end)
+    if not ok then
+        refresh_panel_status(T("发送升级请求失败。", "Failed to send upgrade request."))
+        return
+    end
+    log("perform_upgrade broadcast faction_cqi=" .. tostring(faction_cqi) .. " trigger=" .. trigger)
 end
 
 -- ---------------------------------------------------------------------------
@@ -2178,6 +2253,19 @@ cm:add_first_tick_callback(function()
         true,
         function()
             create_button()
+        end,
+        true
+    )
+    -- 联机同步：所有机器监听升级广播事件并执行同一套换兵流程
+    core:add_listener(
+        "warband_std_uitrigger",
+        "UITrigger",
+        function(context)
+            local trig = safe(function() return context:trigger() end) or ""
+            return string.sub(trig, 1, #UPGRADE_TRIGGER_PREFIX) == UPGRADE_TRIGGER_PREFIX
+        end,
+        function(context)
+            execute_upgrade_broadcast(context:trigger(), context:faction_cqi())
         end,
         true
     )
