@@ -17,3 +17,6 @@ desktop.ini
 
 # Agent workspace docs (local only)
 .Agent/
+
+# CodeGraph index
+.codegraph/
