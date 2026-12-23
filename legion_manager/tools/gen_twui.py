@@ -241,22 +241,78 @@ def gen_row():
 
 
 def gen_subrow():
-    """普通军队/散列卡片：暖黑底 #1B1712 + 2px 暗红外框 #580D0B；悬停提亮至 #221D16 + #8A1D19。"""
-    gen_stateful(
-        "subrow.twui.xml", "legion_mg_subrow", 944, 126,
-        [
-            ("active", "#580D0BFF", "#1B1712FF", "#E8DEC8FF", False),
-            ("hover", "#8A1D19FF", "#221D16FF", "#F4EBD6FF", False),
-            ("down", "#580D0BFF", "#1B1712FF", "#E8DEC8FF", False),
-            ("down_off", "#580D0BFF", "#1B1712FF", "#E8DEC8FF", False),
-            ("inactive", "#3D0A08FF", "#17130FFF", "#817969FF", True),
-            ("selected", "#8A1D19FF", "#221D16FF", "#F4EBD6FF", False),
-            ("selected_hover", "#A82822FF", "#282219FF", "#FFF4DCFF", False),
-            ("selected_down", "#8A1D19FF", "#221D16FF", "#F4EBD6FF", False),
-            ("selected_down_off", "#8A1D19FF", "#221D16FF", "#F4EBD6FF", False),
-        ],
-        align="Left", offset="8.00,8.00", border_px=2,
-    )
+    """军队/散列卡片：9-slice 贴图 + transitionmap 悬停淡入淡出（四边血红内晕染）。"""
+    root, _, root_xml = root_block()
+    comp = uid()
+    ci_norm = uid()
+    ci_hov = uid()
+    st_active = uid()
+    st_hover = uid()
+    st_down = uid()
+    st_down_off = uid()
+    st_inactive = uid()
+    st_selected = uid()
+    st_sel_hover = uid()
+    st_sel_down = uid()
+    st_sel_down_off = uid()
+
+    def make_state(name, st_id, hov_col, tc, disabled=False, trans_xml=""):
+        img_n = uid()
+        img_h = uid()
+        dis = ' disabled="true"' if disabled else ""
+        return (
+            '\t\t\t\t<{name} this="{st}" name="{name}" uniqueguid="{st}" width="944" height="126" interactive="true"{dis}>\n'
+            '\t\t\t\t\t<imagemetrics>\n'
+            '\t\t\t\t\t\t<image this="{inm}" uniqueguid="{inm}" componentimage="{cn}" width="944" height="126" colour="#FFFFFFFF" dockpoint="Center" canresizeheight="true" canresizewidth="true" tile="false" margin="34.00,34.00,34.00,34.00"/>\n'
+            '\t\t\t\t\t\t<image this="{ihv}" uniqueguid="{ihv}" componentimage="{ch}" width="944" height="126" colour="{hc}" dockpoint="Center" canresizeheight="true" canresizewidth="true" tile="false" margin="34.00,34.00,34.00,34.00"/>\n'
+            '\t\t\t\t\t</imagemetrics>\n'
+            '{trans}'
+            '{text}\n'
+            '\t\t\t\t</{name}>'
+        ).format(
+            name=name, st=st_id, dis=dis, inm=img_n, ihv=img_h,
+            cn=ci_norm, ch=ci_hov, hc=hov_col, trans=trans_xml,
+            text=component_text(12, tc, "Left", "body_12", "8.00,8.00"),
+        )
+
+    t_to_hover = (
+        '\t\t\t\t\t<transitionmap>\n'
+        '\t\t\t\t\t\t<transition transition_m_target_state="{tgt}" transition_m_transition_time="100" transition_m_interpolation_property_mask="64"/>\n'
+        '\t\t\t\t\t</transitionmap>\n'
+    ).format(tgt=st_hover)
+    t_to_active = (
+        '\t\t\t\t\t<transitionmap>\n'
+        '\t\t\t\t\t\t<transition index="1" transition_m_target_state="{tgt}" transition_m_transition_time="150" transition_m_interpolation_property_mask="64"/>\n'
+        '\t\t\t\t\t</transitionmap>\n'
+    ).format(tgt=st_active)
+
+    parts = [
+        make_state("active", st_active, "#FFFFFF00", "#E8DEC8FF", False, t_to_hover),
+        make_state("hover", st_hover, "#FFFFFFFF", "#F4EBD6FF", False, t_to_active),
+        make_state("down", st_down, "#FFFFFFFF", "#E8DEC8FF", False),
+        make_state("down_off", st_down_off, "#FFFFFF00", "#E8DEC8FF", False),
+        make_state("inactive", st_inactive, "#FFFFFF00", "#817969FF", True),
+        make_state("selected", st_selected, "#FFFFFFFF", "#F4EBD6FF", False),
+        make_state("selected_hover", st_sel_hover, "#FFFFFFFF", "#FFF4DCFF", False),
+        make_state("selected_down", st_sel_down, "#FFFFFFFF", "#F4EBD6FF", False),
+        make_state("selected_down_off", st_sel_down_off, "#FFFFFFFF", "#F4EBD6FF", False),
+    ]
+    comp_xml = (
+        '\t\t<legion_mg_subrow this="{comp}" id="legion_mg_subrow" priority="122" tooltipslocalised="true"\n'
+        '\t\t\tuniqueguid="{comp}" currentstate="{first}" defaultstate="{first}">\n'
+        '\t\t\t<callbackwithcontextlist>\n'
+        '\t\t\t\t<callback_with_context callback_id="Button"/>\n'
+        '\t\t\t</callbackwithcontextlist>\n'
+        '\t\t\t<componentimages>\n'
+        '\t\t\t\t<component_image this="{cn}" uniqueguid="{cn}" imagepath="ui/skins/default/legion_manager_subrow.png"/>\n'
+        '\t\t\t\t<component_image this="{ch}" uniqueguid="{ch}" imagepath="ui/skins/default/legion_manager_subrow_hover.png"/>\n'
+        '\t\t\t</componentimages>\n'
+        '\t\t\t<states>\n'
+        '{states}\n'
+        '\t\t\t</states>\n'
+        '\t\t</legion_mg_subrow>'
+    ).format(comp=comp, first=st_active, cn=ci_norm, ch=ci_hov, states="\n".join(parts))
+    write("subrow.twui.xml", wrap_layout(root, "legion_mg_subrow", comp, comp_xml, root_xml))
 
 
 def gen_smoke_top():
@@ -757,6 +813,97 @@ def gen_text_only(filename, elem_id, width, height, size, colour, fontcat, offse
     write(filename, wrap_layout(root, elem_id, comp, comp_xml, root_xml))
 
 
+def gen_unit_card():
+    """兵牌槽位模板（26×54）：active 普通态 / queued 正在招募态（压暗半透明）。"""
+    root, _, root_xml = root_block()
+    comp = uid()
+    st_active = uid()
+    st_queued = uid()
+    ci_icon = uid()
+    img_a = uid()
+    img_q_icon = uid()
+    comp_xml = (
+        '\t\t<legion_mg_unit_card this="{comp}" id="legion_mg_unit_card" priority="123" tooltipslocalised="true"\n'
+        '\t\t\tuniqueguid="{comp}" currentstate="{sa}" defaultstate="{sa}">\n'
+        '\t\t\t<componentimages>\n'
+        '\t\t\t\t<component_image this="{ci0}" uniqueguid="{ci0}" imagepath="ui/skins/default/1x1_blank_white.png"/>\n'
+        '\t\t\t</componentimages>\n'
+        '\t\t\t<states>\n'
+        '\t\t\t\t<active this="{sa}" name="active" uniqueguid="{sa}" width="26" height="54" interactive="false">\n'
+        '\t\t\t\t\t<imagemetrics>\n'
+        '\t\t\t\t\t\t<image this="{ia}" uniqueguid="{ia}" componentimage="{ci0}" width="26" height="54" colour="#FFFFFFFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>\n'
+        '\t\t\t\t\t</imagemetrics>\n'
+        '\t\t\t\t</active>\n'
+        '\t\t\t\t<queued this="{sq}" name="queued" uniqueguid="{sq}" width="26" height="54" interactive="false">\n'
+        '\t\t\t\t\t<imagemetrics>\n'
+        '\t\t\t\t\t\t<image this="{iqi}" uniqueguid="{iqi}" componentimage="{ci0}" width="26" height="54" colour="#A0A0A085" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>\n'
+        '\t\t\t\t\t</imagemetrics>\n'
+        '\t\t\t\t</queued>\n'
+        '\t\t\t</states>\n'
+        '\t\t</legion_mg_unit_card>'
+    ).format(
+        comp=comp, sa=st_active, sq=st_queued, ci0=ci_icon,
+        ia=img_a, iqi=img_q_icon,
+    )
+    write("unit_card.twui.xml", wrap_layout(root, "legion_mg_unit_card", comp, comp_xml, root_xml))
+
+
+def gen_unit_card_turns():
+    """兵牌招募回合角标（26×18）：复用原版 icon_hourglass.png + 暗绿/暗棕金框横条 + 描边回合数字。"""
+    root, _, root_xml = root_block()
+    comp = uid()
+    ci_white = uid()
+    ci_hg = uid()
+    first_state = uid()
+    state_defs = [
+        ("queued", "#8C6738FF", "#143612EE"),
+        ("not_queued", "#8C6738FF", "#36210AEE"),
+    ]
+    parts = []
+    for idx, (name, border_col, fill_col) in enumerate(state_defs):
+        st = first_state if idx == 0 else uid()
+        img_border = uid()
+        img_fill = uid()
+        img_hg = uid()
+        parts.append(
+            '\t\t\t\t<{name} this="{st}" name="{name}" uniqueguid="{st}" width="26" height="18" interactive="false">\n'
+            '\t\t\t\t\t<imagemetrics>\n'
+            '\t\t\t\t\t\t<image this="{ib}" uniqueguid="{ib}" componentimage="{cw}" offset="4.00,2.00" width="22" height="14" colour="{bc}" dockpoint="Top Left" canresizeheight="false" canresizewidth="false"/>\n'
+            '\t\t\t\t\t\t<image this="{ifl}" uniqueguid="{ifl}" componentimage="{cw}" offset="5.00,3.00" width="20" height="12" colour="{fc}" dockpoint="Top Left" canresizeheight="false" canresizewidth="false"/>\n'
+            '\t\t\t\t\t\t<image this="{ihg}" uniqueguid="{ihg}" componentimage="{chg}" offset="0.00,1.00" width="11" height="16" colour="#FFFFFFFF" dockpoint="Top Left" canresizeheight="false" canresizewidth="false"/>\n'
+            '\t\t\t\t\t</imagemetrics>\n'
+            '\t\t\t\t\t<component_text\n'
+            '\t\t\t\t\t\ttext=""\n'
+            '\t\t\t\t\t\ttextvalign="Center"\n'
+            '\t\t\t\t\t\ttexthalign="Center"\n'
+            '\t\t\t\t\t\ttextxoffset="9.00,1.00"\n'
+            '\t\t\t\t\t\ttexthbehaviour="Never split"\n'
+            '\t\t\t\t\t\tfont_m_size="10"\n'
+            '\t\t\t\t\t\tfont_m_colour="#FFF8D7FF"\n'
+            '\t\t\t\t\t\tfont_m_leading="3"\n'
+            '\t\t\t\t\t\tfontcat_name="body_10"\n'
+            '\t\t\t\t\t\ttext_shader_name="text_outline_t0"\n'
+            '\t\t\t\t\t\ttextshadervars="0.00,0.00,0.00,1.00"/>\n'
+            '\t\t\t\t</{name}>'.format(
+                name=name, st=st, ib=img_border, ifl=img_fill, ihg=img_hg,
+                cw=ci_white, chg=ci_hg, bc=border_col, fc=fill_col,
+            )
+        )
+    comp_xml = (
+        '\t\t<legion_mg_unit_card_turns this="{comp}" id="legion_mg_unit_card_turns" priority="124" tooltipslocalised="true"\n'
+        '\t\t\tuniqueguid="{comp}" currentstate="{first}" defaultstate="{first}">\n'
+        '\t\t\t<componentimages>\n'
+        '\t\t\t\t<component_image this="{cw}" uniqueguid="{cw}" imagepath="ui/skins/default/1x1_blank_white.png"/>\n'
+        '\t\t\t\t<component_image this="{chg}" uniqueguid="{chg}" imagepath="ui/skins/default/icon_hourglass.png"/>\n'
+        '\t\t\t</componentimages>\n'
+        '\t\t\t<states>\n'
+        '{states}\n'
+        '\t\t\t</states>\n'
+        '\t\t</legion_mg_unit_card_turns>'
+    ).format(comp=comp, first=first_state, cw=ci_white, chg=ci_hg, states="\n".join(parts))
+    write("unit_card_turns.twui.xml", wrap_layout(root, "legion_mg_unit_card_turns", comp, comp_xml, root_xml))
+
+
 def main():
     # 1. 容器背景
     gen_image_static("panel.twui.xml", "legion_mg_panel", 1000, 680,
@@ -819,6 +966,8 @@ def main():
                      "ui/skins/default/legion_manager_vdivider.png")
     gen_image_static("icon.twui.xml", "legion_mg_icon", 32, 32,
                      "ui/skins/default/1x1_blank_white.png")
+    gen_unit_card()
+    gen_unit_card_turns()
 
     gen_text_only("label.twui.xml", "legion_mg_label", 360, 24,
                   13, "#BFA77AFF", "body_12", "2.00,2.00")
@@ -829,7 +978,7 @@ def main():
     gen_text_only("muted_label.twui.xml", "legion_mg_muted_label", 320, 20,
                   11, "#8E7D60FF", "body_12", "2.00,2.00")
 
-    print("Generated 31 twui templates in", OUT_DIR)
+    print("Generated 33 twui templates in", OUT_DIR)
 
 
 if __name__ == "__main__":

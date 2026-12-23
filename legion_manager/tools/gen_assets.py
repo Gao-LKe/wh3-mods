@@ -217,6 +217,39 @@ def gen_sort_icon():
     save_skin(img.resize((64, 64), Image.LANCZOS), "legion_manager_sort.png")
 
 
+def gen_debug_icons():
+    """纤细线性经典甲虫（Bug）图标（顶栏调试开关：关闭暗金 / 开启亮绿）。"""
+    def make_bug(filename, colour):
+        img, draw, s = _new_icon_canvas()
+
+        def draw_it(col, dy):
+            w = max(1, int(round(4.0 * s)))
+            # 虫体椭圆翅鞘
+            draw.ellipse([19.5 * s, (23.0 + dy) * s, 44.5 * s, (53.0 + dy) * s], outline=col, width=w)
+            # 头部半圆/小椭圆
+            draw.ellipse([24.5 * s, (14.0 + dy) * s, 39.5 * s, (27.0 + dy) * s], outline=col, width=w)
+            # 背部中缝与前胸横线
+            _stroke_polyline(draw, [(32, 24.5 + dy), (32, 52 + dy)], 3.4, col, s)
+            _stroke_polyline(draw, [(20.5, 25 + dy), (43.5, 25 + dy)], 3.4, col, s)
+            # 两根触角
+            _stroke_polyline(draw, [(27.5, 15.5 + dy), (21, 9 + dy)], 3.6, col, s)
+            _stroke_polyline(draw, [(36.5, 15.5 + dy), (43, 9 + dy)], 3.6, col, s)
+            # 左右各 3 条对称虫足
+            _stroke_polyline(draw, [(20.5, 30 + dy), (11, 26 + dy)], 3.6, col, s)
+            _stroke_polyline(draw, [(43.5, 30 + dy), (53, 26 + dy)], 3.6, col, s)
+            _stroke_polyline(draw, [(19.5, 38 + dy), (10, 38 + dy)], 3.6, col, s)
+            _stroke_polyline(draw, [(44.5, 38 + dy), (54, 38 + dy)], 3.6, col, s)
+            _stroke_polyline(draw, [(21.5, 46 + dy), (12, 51 + dy)], 3.6, col, s)
+            _stroke_polyline(draw, [(42.5, 46 + dy), (52, 51 + dy)], 3.6, col, s)
+
+        draw_it(LINE_SHADOW, 1.4)
+        draw_it(colour, 0.0)
+        save_skin(img.resize((64, 64), Image.LANCZOS), filename)
+
+    make_bug("legion_manager_debug.png", LINE_GOLD)
+    make_bug("legion_manager_debug_on.png", (146, 206, 118, 255))
+
+
 def gen_command_icon():
     """纤细线性燕尾令旗（军团行指令按钮）。"""
     img, draw, s = _new_icon_canvas()
@@ -552,27 +585,61 @@ def gen_legion_bars():
         save_skin(img, fname)
 
 
+def gen_subrow_cards():
+    """128×128 军队/散列卡片 9-slice 底图（普通态无晕染 / 悬停态四边血红内晕染）。"""
+    w, h = 128, 128
+    base = (27, 23, 18)
+
+    # 普通态：暖黑底 #1B1712 + 2px 暗红外框 #580D0B
+    norm = Image.new("RGBA", (w, h), base + (255,))
+    draw_n = ImageDraw.Draw(norm)
+    draw_n.rectangle([0, 0, w - 1, h - 1], outline=(88, 13, 11, 255), width=2)
+    save_skin(norm, "legion_manager_subrow.png")
+
+    # 悬停态：暗黑底 + 紧贴四条红边内侧的鲜明血红内晕染（带细腻暗红云雾肌理）
+    hov = Image.new("RGBA", (w, h), base + (255,))
+    px = hov.load()
+    glow_w = 32.0
+    border_c = (200, 43, 36)
+    glow_c = (168, 24, 22)
+    for y in range(h):
+        for x in range(w):
+            # 2px 外框
+            if x < 2 or x >= w - 2 or y < 2 or y >= h - 2:
+                px[x, y] = border_c + (255,)
+                continue
+            dx = min(x - 2, w - 3 - x)
+            dy = min(y - 2, h - 3 - y)
+            tx = max(0.0, 1.0 - dx / glow_w)
+            ty = max(0.0, 1.0 - dy / glow_w)
+            # 柔和衰减，四角自然叠加更深
+            edge = 1.0 - (1.0 - (tx ** 1.35)) * (1.0 - (ty ** 1.35))
+            if edge > 0.001:
+                tex = 0.88 + 0.12 * math.sin(x * 0.27 + y * 0.19) * math.cos(x * 0.13 - y * 0.31)
+                a = min(0.88, edge * 0.85 * tex)
+                r = int(round(base[0] * (1.0 - a) + glow_c[0] * a))
+                g = int(round(base[1] * (1.0 - a) + glow_c[1] * a))
+                b = int(round(base[2] * (1.0 - a) + glow_c[2] * a))
+                px[x, y] = (r, g, b, 255)
+    save_skin(hov, "legion_manager_subrow_hover.png")
+
+
 def gen_commander_cards():
-    """256×64 主帅卡片暖金微光底图 + 2px 暗红外框 #580D0B（普通态 & 悬停态）。"""
-    specs = [
-        ("legion_manager_card_commander.png",
-         (27, 23, 18, 255), (201, 160, 78), 0.14, (88, 13, 11, 255)),
-        ("legion_manager_card_commander_hover.png",
-         (34, 29, 22, 255), (201, 160, 78), 0.19, (138, 29, 25, 255)),
-    ]
+    """256×64 主帅卡片透明底暖金微光叠层（不遮挡下层 subrow 悬停红边晕染）。"""
     w, h = 256, 64
-    for fname, base, glow, max_alpha, border in specs:
-        img = Image.new("RGBA", (w, h), base)
+    glow = (201, 160, 78)
+    for fname, max_alpha in (
+        ("legion_manager_card_commander.png", 0.20),
+        ("legion_manager_card_commander_hover.png", 0.26),
+    ):
+        img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         draw = ImageDraw.Draw(img)
         glow_end = int(w * 0.38)
-        for x in range(glow_end):
-            t = 1.0 - (x / float(glow_end))
-            a = max_alpha * (t ** 1.3)
-            r = int(round(base[0] * (1 - a) + glow[0] * a))
-            g = int(round(base[1] * (1 - a) + glow[1] * a))
-            b = int(round(base[2] * (1 - a) + glow[2] * a))
-            draw.line([(x, 0), (x, h - 1)], fill=(r, g, b, 255))
-        draw.rectangle([0, 0, w - 1, h - 1], outline=border, width=2)
+        for x in range(2, glow_end):
+            t = 1.0 - ((x - 2) / float(max(1, glow_end - 2)))
+            a = int(round(255 * max_alpha * (t ** 1.35)))
+            if a > 0:
+                draw.line([(x, 2), (x, h - 3)], fill=(glow[0], glow[1], glow[2], a))
         save_skin(img, fname)
 
 
@@ -652,11 +719,11 @@ def gen_dividers_and_tree():
 
 
 def gen_bar_fills():
-    """8px 细进度条横向渐变填充贴图（HP 绿 / HP 中黄绿 / AP 青蓝）。"""
+    """8px 细进度条横向渐变填充贴图（HP 绿 / HP 中黄绿 / AP 金黄）。"""
     specs = [
         ("legion_manager_bar_hp_fill.png", (75, 120, 66, 255), (116, 166, 91, 255)),
         ("legion_manager_bar_hp_mid.png", (111, 130, 62, 255), (155, 179, 82, 255)),
-        ("legion_manager_bar_ap_fill.png", (75, 121, 144, 255), (123, 177, 202, 255)),
+        ("legion_manager_bar_ap_fill.png", (178, 148, 0, 255), (212, 177, 0, 255)),
     ]
     w, h = 128, 8
     for fname, left_c, right_c in specs:
@@ -793,6 +860,7 @@ if __name__ == "__main__":
     gen_new_legion_icon()
     gen_close_icon()
     gen_refresh_icon()
+    gen_debug_icons()
     gen_sort_icon()
     gen_command_icon()
     gen_banner_line_icon()
@@ -816,6 +884,7 @@ if __name__ == "__main__":
     gen_header_bg()
     gen_footer_bg()
     gen_legion_bars()
+    gen_subrow_cards()
     gen_commander_cards()
     gen_unit_tray()
     gen_dividers_and_tree()

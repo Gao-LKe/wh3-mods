@@ -1,0 +1,35 @@
+<?xml version="1.0"?>
+<layout version="142" comment="" precache_condition="">
+	<hierarchy>
+		<root this="E90B46BA-42FB-4B61-95B7A5BD087CCF8C">
+			<legion_mg_unit_card this="D85A4AD7-0C41-42BA-8FC4DD3064980D8D"/>
+		</root>
+	</hierarchy>
+	<components>
+		<legion_mg_unit_card this="D85A4AD7-0C41-42BA-8FC4DD3064980D8D" id="legion_mg_unit_card" priority="123" tooltipslocalised="true"
+			uniqueguid="D85A4AD7-0C41-42BA-8FC4DD3064980D8D" currentstate="3287C4CC-15B9-4978-BE4F90F0349B4B2C" defaultstate="3287C4CC-15B9-4978-BE4F90F0349B4B2C">
+			<componentimages>
+				<component_image this="DD0DBA93-9B7D-4046-88A9BCE2A5B6597E" uniqueguid="DD0DBA93-9B7D-4046-88A9BCE2A5B6597E" imagepath="ui/skins/default/1x1_blank_white.png"/>
+			</componentimages>
+			<states>
+				<active this="3287C4CC-15B9-4978-BE4F90F0349B4B2C" name="active" uniqueguid="3287C4CC-15B9-4978-BE4F90F0349B4B2C" width="26" height="54" interactive="false">
+					<imagemetrics>
+						<image this="7D88B84C-E439-4CED-B460674538FB2B7B" uniqueguid="7D88B84C-E439-4CED-B460674538FB2B7B" componentimage="DD0DBA93-9B7D-4046-88A9BCE2A5B6597E" width="26" height="54" colour="#FFFFFFFF" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+					</imagemetrics>
+				</active>
+				<queued this="27CBAE56-FCC1-4FE1-A32F2783D1E70351" name="queued" uniqueguid="27CBAE56-FCC1-4FE1-A32F2783D1E70351" width="26" height="54" interactive="false">
+					<imagemetrics>
+						<image this="0DB7464A-C0B3-4F9E-90A751BA9AEAC789" uniqueguid="0DB7464A-C0B3-4F9E-90A751BA9AEAC789" componentimage="DD0DBA93-9B7D-4046-88A9BCE2A5B6597E" width="26" height="54" colour="#A0A0A085" dockpoint="Center" canresizeheight="true" canresizewidth="true"/>
+					</imagemetrics>
+				</queued>
+			</states>
+		</legion_mg_unit_card>
+		<root this="E90B46BA-42FB-4B61-95B7A5BD087CCF8C" id="root" uniqueguid="E90B46BA-42FB-4B61-95B7A5BD087CCF8C" tooltipslocalised="true"
+			currentstate="50BC9392-316C-4463-B2B2CD825F304946" defaultstate="50BC9392-316C-4463-B2B2CD825F304946">
+			<states>
+				<newstate this="50BC9392-316C-4463-B2B2CD825F304946" name="NewState" uniqueguid="50BC9392-316C-4463-B2B2CD825F304946"
+					width="1600" height="900" interactive="false"/>
+			</states>
+		</root>
+	</components>
+</layout>

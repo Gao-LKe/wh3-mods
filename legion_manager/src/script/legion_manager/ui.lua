@@ -147,12 +147,15 @@ local function rebuild_snapshot()
   end
   snapshot_dirty = false
 end
--- 兵牌展示配置与图片路径缓存（cache: mf_cqi -> { count = unit_count, paths = { path... } }）
+-- 兵牌展示配置与缓存（cache: mf_cqi -> { count = unit_count, pending_sig = string, cards = { { path, recruiting, turns }... } }）
 local UNIT_CARD = {
   cache = {},
   MAX = 20,
   CELL_W = 26,
   CELL_H = 54,
+  TURNS_W = 26,
+  TURNS_H = 18,
+  TURNS_Y_OFF = 18,
   GAP = 3,
   COLS = 10,
   PAD_X = 6,
@@ -213,6 +216,8 @@ local TPL = {
   ACCENT = TPL_DIR .. "accent.twui.xml",
   INPUT = TPL_DIR .. "input.twui.xml",
   ICON = TPL_DIR .. "icon.twui.xml",
+  UNIT_CARD = TPL_DIR .. "unit_card.twui.xml",
+  UNIT_CARD_TURNS = TPL_DIR .. "unit_card_turns.twui.xml",
   PORTRAIT = TPL_DIR .. "portrait_frame.twui.xml",
   PORTRAIT_GOLD = TPL_DIR .. "portrait_frame_gold.twui.xml",
   PILL_STANCE = TPL_DIR .. "pill_stance.twui.xml",
@@ -249,6 +254,8 @@ local ICON = {
   DELETE = "ui/skins/default/legion_manager_delete.png",
   NEW_LEGION = "ui/skins/default/legion_manager_new_legion.png",
   REFRESH = "ui/skins/default/legion_manager_refresh.png",
+  DEBUG = "ui/skins/default/legion_manager_debug.png",
+  DEBUG_ON = "ui/skins/default/legion_manager_debug_on.png",
   SORT = "ui/skins/default/legion_manager_sort.png",
   CLOSE = "ui/skins/default/legion_manager_close.png",
   HP = "ui/skins/default/legion_manager_hp.png",
@@ -1494,8 +1501,143 @@ local function set_image(uic, path)
   end)
 end
 
--- 查询一支军队的兵牌图片路径列表（最多 20 张；优先 CCO IconPath，回退 ui/units/icons/<unit_key>.png）
-local function resolve_unit_icon_paths(force)
+-- 查询一支军队正在招募队列中的兵牌（优先由 CcoCampaignCharacter.MilitaryForceContext 获取 CcoCampaignMilitaryForce）
+local function read_pending_recruitment_cards(mf_cqi, char_cqi)
+  local pending = {}
+  local sig_parts = {}
+  if (mf_cqi == nil and char_cqi == nil) or env.cco == nil then
+    return pending, ""
+  end
+  local mf_id = tostring(mf_cqi or 0)
+  local mf_ctx = nil
+  if char_cqi ~= nil and tonumber(char_cqi) ~= nil and tonumber(char_cqi) > 0 then
+    local ok_ch, ch_ctx = pcall(function()
+      return env.cco("CcoCampaignCharacter", tostring(char_cqi))
+    end)
+    if ok_ch and ch_ctx ~= nil then
+      local ok_f, fctx = pcall(function()
+        return ch_ctx:Call("MilitaryForceContext")
+      end)
+      if ok_f and fctx ~= nil then
+        mf_ctx = fctx
+      end
+    end
+  end
+  if mf_ctx == nil and mf_cqi ~= nil then
+    local ok_mf, fctx = pcall(function()
+      return env.cco("CcoCampaignMilitaryForce", mf_id)
+    end)
+    if ok_mf and fctx ~= nil then
+      mf_ctx = fctx
+    end
+  end
+  if mf_ctx == nil then
+    return pending, ""
+  end
+
+  local ok_sz, sz_val = pcall(function()
+    return mf_ctx:Call("PendingRecruitmentUnitList.Size")
+  end)
+  local size_num = (ok_sz and tonumber(sz_val)) or 0
+
+  -- 优先通过 CCO 索引表达式 PendingRecruitmentUnitList.At(idx) 读取
+  if size_num > 0 then
+    for idx = 0, size_num - 1 do
+      local prefix = "PendingRecruitmentUnitList.At(" .. tostring(idx) .. ")"
+      local path = nil
+      local ok_p1, p1 = pcall(function()
+        return mf_ctx:Call(prefix .. ".First.UnitRecordContext.IconPath")
+      end)
+      if ok_p1 and type(p1) == "string" and p1 ~= "" then
+        path = p1
+      end
+      if path == nil then
+        local ok_p2, p2 = pcall(function()
+          return mf_ctx:Call(prefix .. ".First.IconPath")
+        end)
+        if ok_p2 and type(p2) == "string" and p2 ~= "" then
+          path = p2
+        end
+      end
+      if path == nil then
+        local ok_k, k = pcall(function()
+          return mf_ctx:Call(prefix .. ".First.UnitRecordContext.Key")
+        end)
+        if ok_k and type(k) == "string" and k ~= "" then
+          path = "ui/units/icons/" .. k .. ".png"
+        end
+      end
+      local turns = 1
+      local ok_t, t = pcall(function()
+        return mf_ctx:Call(prefix .. ".Second")
+      end)
+      if ok_t and tonumber(t) ~= nil then
+        turns = math.max(1, math.floor(tonumber(t)))
+      end
+      if path ~= nil then
+        pending[#pending + 1] = {
+          path = path,
+          recruiting = true,
+          turns = turns,
+        }
+        sig_parts[#sig_parts + 1] = path .. ":" .. tostring(turns)
+      end
+    end
+  end
+
+  -- 回退：若 At(idx) 未拿到，尝试直接遍历 PendingRecruitmentUnitList
+  if #pending == 0 then
+    local ok_list, list_val = pcall(function()
+      return mf_ctx:Call("PendingRecruitmentUnitList")
+    end)
+    if ok_list and type(list_val) == "table" and #list_val > 0 then
+      for i = 1, #list_val do
+        local pair_ctx = list_val[i]
+        if pair_ctx ~= nil then
+          local path = nil
+          local ok_p1, p1 = pcall(function()
+            return pair_ctx:Call("First.UnitRecordContext.IconPath")
+          end)
+          if ok_p1 and type(p1) == "string" and p1 ~= "" then
+            path = p1
+          else
+            local ok_d, details = pcall(function()
+              return pair_ctx:Call("First")
+            end)
+            if ok_d and details ~= nil then
+              local ok_p2, p2 = pcall(function()
+                return details:Call("UnitRecordContext.IconPath")
+              end)
+              if ok_p2 and type(p2) == "string" and p2 ~= "" then
+                path = p2
+              end
+            end
+          end
+          local turns = 1
+          local ok_t, t = pcall(function()
+            return pair_ctx:Call("Second")
+          end)
+          if ok_t and tonumber(t) ~= nil then
+            turns = math.max(1, math.floor(tonumber(t)))
+          end
+          if path ~= nil then
+            pending[#pending + 1] = {
+              path = path,
+              recruiting = true,
+              turns = turns,
+            }
+            sig_parts[#sig_parts + 1] = path .. ":" .. tostring(turns)
+          end
+        end
+      end
+    end
+  end
+
+  return pending, table.concat(sig_parts, "|")
+end
+
+-- 查询一支军队的兵牌列表（最多 20 张：先已招募兵牌，再追加正在招募兵牌）
+local function resolve_unit_cards(force)
   local mf_cqi = tonumber(force ~= nil and force.mf_cqi or nil)
   if mf_cqi == nil then
     return {}
@@ -1505,11 +1647,12 @@ local function resolve_unit_icon_paths(force)
     return {}
   end
   local count = tonumber(force.unit_count) or 0
+  local pending_cards, pending_sig = read_pending_recruitment_cards(mf_cqi, tonumber(force.char_cqi))
   local cached = UNIT_CARD.cache[mf_cqi]
-  if cached ~= nil and cached.count == count then
-    return cached.paths
+  if cached ~= nil and cached.count == count and cached.pending_sig == pending_sig then
+    return cached.cards
   end
-  local paths = {}
+  local cards = {}
   local ok_f, mf = pcall(function()
     return cm_ref:get_military_force_by_cqi(mf_cqi)
   end)
@@ -1607,8 +1750,12 @@ local function resolve_unit_icon_paths(force)
             path = "ui/units/icons/" .. key .. ".png"
           end
           if path ~= nil then
-            paths[#paths + 1] = path
-            if #paths >= UNIT_CARD.MAX then
+            cards[#cards + 1] = {
+              path = path,
+              recruiting = false,
+              turns = 0,
+            }
+            if #cards >= UNIT_CARD.MAX then
               break
             end
           end
@@ -1616,8 +1763,14 @@ local function resolve_unit_icon_paths(force)
       end
     end
   end
-  UNIT_CARD.cache[mf_cqi] = { count = count, paths = paths }
-  return paths
+  for i = 1, #pending_cards do
+    if #cards >= UNIT_CARD.MAX then
+      break
+    end
+    cards[#cards + 1] = pending_cards[i]
+  end
+  UNIT_CARD.cache[mf_cqi] = { count = count, pending_sig = pending_sig, cards = cards }
+  return cards
 end
 
 local function estimate_text_px(text, font_size)
@@ -1859,10 +2012,10 @@ local function ensure_row_slot(pool, prefix, row_template, max_buttons, index, b
     bump_priority(container, 121)
     set_visible(container, false)
     local host = valid(container) and container or list_parent()
-    slot = { container = container, buttons = {}, button_ids = {}, button_icons = {}, button_count = max_buttons, decor = {}, unit_icons = {}, prefix = prefix, index = index }
+    slot = { container = container, buttons = {}, button_ids = {}, button_icons = {}, button_count = max_buttons, decor = {}, unit_icons = {}, unit_turns = {}, prefix = prefix, index = index }
     slot.row = make(host, prefix .. "_row_" .. index, row_template)
     slot.row_id = read_method(slot.row, "Id", "")
-    bump_priority(slot.row, 121)
+    bump_priority(slot.row, 122)
     if prefix == "legion" then
       slot.arrow = make_row_child(host, prefix, index, "arrow", TPL.ICON, 122)
       slot.banner_box = make_row_child(host, prefix, index, "banner_box", TPL.ICON, 122)
@@ -1881,8 +2034,8 @@ local function ensure_row_slot(pool, prefix, row_template, max_buttons, index, b
         slot.ic_army, slot.lbl_army, slot.ic_units, slot.lbl_units, slot.ic_upkeep, slot.lbl_upkeep,
       }
     else
-      slot.tree_line = make_row_child(host, prefix, index, "tree_line", TPL.ICON, 121)
-      slot.leader_bg = make_row_child(host, prefix, index, "leader_bg", TPL.SUBROW_COMMANDER, 121)
+      slot.tree_line = make_row_child(host, prefix, index, "tree_line", TPL.ICON, 122)
+      slot.leader_bg = make_row_child(host, prefix, index, "leader_bg", TPL.SUBROW_COMMANDER, 122)
       slot.pframe = make_row_child(host, prefix, index, "pframe", TPL.PORTRAIT, 122)
       slot.portrait = make(slot.pframe, prefix .. "_row_" .. index .. "_portrait", TPL.ICON)
       bump_priority(slot.portrait, 123)
@@ -2012,6 +2165,11 @@ local function hide_panel_slots()
           set_visible(uc, false)
         end
       end
+      if type(slot.unit_turns) == "table" then
+        for _, ut in pairs(slot.unit_turns) do
+          set_visible(ut, false)
+        end
+      end
     end
   end
   for _, sec in pairs(widgets.sections) do
@@ -2066,7 +2224,8 @@ local function create_panel(h)
   widgets.stop_btn = make(panel, "stop_btn", TPL.BUTTON)
   widgets.refresh_btn = make(panel, "refresh_btn", TPL.HEADER_ICON_BTN)
   widgets.refresh_btn_icon = make(panel, "refresh_btn_icon", TPL.ICON)
-  widgets.debug_btn = make(panel, "debug_btn", TPL.BUTTON)
+  widgets.debug_btn = make(panel, "debug_btn", TPL.HEADER_ICON_BTN)
+  widgets.debug_btn_icon = make(panel, "debug_btn_icon", TPL.ICON)
   widgets.close_btn = make(panel, "close_btn", TPL.CLOSE_ICON_BTN)
   widgets.close_btn_icon = make(panel, "close_btn_icon", TPL.ICON)
   widgets.footer_bg = make(panel, "footer_bg", TPL.FOOTER)
@@ -2097,6 +2256,7 @@ local function create_panel(h)
   bump_priority(widgets.refresh_btn, 122)
   bump_priority(widgets.refresh_btn_icon, 123)
   bump_priority(widgets.debug_btn, 122)
+  bump_priority(widgets.debug_btn_icon, 123)
   bump_priority(widgets.close_btn, 122)
   bump_priority(widgets.close_btn_icon, 123)
   bump_priority(widgets.footer_bg, 121)
@@ -2246,6 +2406,10 @@ function RENDER.render_member_card(slot, force, card_x, card_y, card_w, card_h, 
   local char_cqi = tonumber(force.char_cqi) or 0
 
   place(slot.row, card_x, card_y, card_w, card_h)
+  bump_priority(slot.row, 122)
+  pcall(function()
+    slot.row:SetInteractive(true)
+  end)
   set_text(slot.row, "")
   set_tooltip(slot.row, "")
   set_visible(slot.row, true)
@@ -2443,17 +2607,23 @@ function RENDER.render_member_card(slot, force, card_x, card_y, card_w, card_h, 
   end
   local unit_area_x = tray_x + UNIT_CARD.PAD_X
   local unit_area_y = tray_y + UNIT_CARD.PAD_Y
-  local unit_paths = resolve_unit_icon_paths(force)
+  local unit_cards = resolve_unit_cards(force)
   local unit_icons = slot.unit_icons
   if type(unit_icons) ~= "table" then
     unit_icons = {}
     slot.unit_icons = unit_icons
   end
+  local unit_turns = slot.unit_turns
+  if type(unit_turns) ~= "table" then
+    unit_turns = {}
+    slot.unit_turns = unit_turns
+  end
   local shown_units = 0
-  for i = 1, #unit_paths do
+  for i = 1, #unit_cards do
     if i > UNIT_CARD.MAX then
       break
     end
+    local card = unit_cards[i]
     local col = (i - 1) % UNIT_CARD.COLS
     local row = math.floor((i - 1) / UNIT_CARD.COLS)
     local ux = unit_area_x + col * (UNIT_CARD.CELL_W + UNIT_CARD.GAP)
@@ -2463,21 +2633,53 @@ function RENDER.render_member_card(slot, force, card_x, card_y, card_w, card_h, 
       local prefix = slot.prefix or "member"
       local index = slot.index or 0
       local uc_parent = valid(slot.container) and slot.container or list_parent()
-      comp = make(uc_parent, prefix .. "_row_" .. index .. "_uc_" .. i, TPL.ICON)
+      comp = make(uc_parent, prefix .. "_row_" .. index .. "_uc_" .. i, TPL.UNIT_CARD)
       bump_priority(comp, 123)
       set_visible(comp, false)
       unit_icons[i] = comp
     end
     if valid(comp) then
+      pcall(function()
+        comp:SetState(card.recruiting and "queued" or "active")
+      end)
       place(comp, ux, uy, UNIT_CARD.CELL_W, UNIT_CARD.CELL_H)
-      set_image(comp, unit_paths[i])
+      set_image(comp, card.path)
       set_visible(comp, true)
+    end
+    local tcomp = unit_turns[i]
+    if card.recruiting then
+      if tcomp == nil then
+        local prefix = slot.prefix or "member"
+        local index = slot.index or 0
+        local uc_parent = valid(slot.container) and slot.container or list_parent()
+        tcomp = make(uc_parent, prefix .. "_row_" .. index .. "_ut_" .. i, TPL.UNIT_CARD_TURNS)
+        bump_priority(tcomp, 124)
+        set_visible(tcomp, false)
+        unit_turns[i] = tcomp
+      end
+      if valid(tcomp) then
+        local turns_num = tonumber(card.turns) or 1
+        local tstate = (turns_num <= 1) and "queued" or "not_queued"
+        pcall(function()
+          tcomp:SetState(tstate)
+        end)
+        place(tcomp, ux, uy + UNIT_CARD.TURNS_Y_OFF, UNIT_CARD.TURNS_W, UNIT_CARD.TURNS_H)
+        set_text(tcomp, tostring(turns_num))
+        set_visible(tcomp, true)
+      end
+    elseif valid(tcomp) then
+      set_visible(tcomp, false)
     end
     shown_units = i
   end
   for i = shown_units + 1, #unit_icons do
     if valid(unit_icons[i]) then
       set_visible(unit_icons[i], false)
+    end
+  end
+  for i = shown_units + 1, #unit_turns do
+    if valid(unit_turns[i]) then
+      set_visible(unit_turns[i], false)
     end
   end
 
@@ -2829,8 +3031,31 @@ function RENDER.log_runtime_geometry(tag)
     local w = read_method(uic, "Width", nil)
     local h = read_method(uic, "Height", nil)
     local v = read_method(uic, "Visible", nil)
-    file_log("  geo " .. name .. " pos=" .. tostring(px) .. "," .. tostring(py)
-      .. " size=" .. tostring(w) .. "x" .. tostring(h) .. " vis=" .. tostring(v))
+    local uid_str = read_method(uic, "Id", nil)
+    local pri = read_method(uic, "Priority", nil)
+    local st = read_method(uic, "CurrentState", nil)
+    local img0 = nil
+    local ok_i0, p0 = pcall(function()
+      return uic:GetImagePath(0)
+    end)
+    if ok_i0 and type(p0) == "string" and p0 ~= "" then
+      img0 = p0
+    end
+    local img1 = nil
+    local ok_i1, p1 = pcall(function()
+      return uic:GetImagePath(1)
+    end)
+    if ok_i1 and type(p1) == "string" and p1 ~= "" then
+      img1 = p1
+    end
+    file_log("  geo " .. name .. " id=" .. tostring(uid_str)
+      .. " pos=" .. tostring(px) .. "," .. tostring(py)
+      .. " size=" .. tostring(w) .. "x" .. tostring(h)
+      .. " vis=" .. tostring(v)
+      .. " pri=" .. tostring(pri)
+      .. " st=" .. tostring(st)
+      .. (img0 ~= nil and (" img0=" .. img0) or "")
+      .. (img1 ~= nil and (" img1=" .. img1) or ""))
   end
   local rx, ry, rw, rh = get_root_geometry()
   file_log("  geo [" .. tostring(tag) .. "] root_geo=" .. tostring(rx) .. "," .. tostring(ry)
@@ -3115,13 +3340,18 @@ local function render_panel()
     set_visible(widgets.refresh_btn_icon, true)
   end
 
-  local debug_w = 60
+  local debug_w = 30
   local debug_x = refresh_x - 8 - debug_w
   place(widgets.debug_btn, debug_x, top_y, debug_w, top_h)
-  set_text(widgets.debug_btn, debug_enabled() and T("debug_btn_on") or T("debug_btn_off"))
+  set_text(widgets.debug_btn, "")
   set_tooltip(widgets.debug_btn, T("debug_tip"))
   set_btn_disabled(widgets.debug_btn, false)
   set_visible(widgets.debug_btn, true)
+  if valid(widgets.debug_btn_icon) then
+    place(widgets.debug_btn_icon, debug_x + 7, top_y + 7, 16, 16)
+    set_image(widgets.debug_btn_icon, debug_enabled() and ICON.DEBUG_ON or ICON.DEBUG)
+    set_visible(widgets.debug_btn_icon, true)
+  end
 
   local sort_w = 30
   local sort_x = debug_x - 8 - sort_w

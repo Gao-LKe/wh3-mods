@@ -1,0 +1,64 @@
+<?xml version="1.0"?>
+<layout version="142" comment="" precache_condition="">
+	<hierarchy>
+		<root this="DDD56304-5A03-4A89-ADFF755A9FA60902">
+			<legion_mg_unit_card_turns this="6779FDB4-92E4-4933-932299EDADCEE391"/>
+		</root>
+	</hierarchy>
+	<components>
+		<legion_mg_unit_card_turns this="6779FDB4-92E4-4933-932299EDADCEE391" id="legion_mg_unit_card_turns" priority="124" tooltipslocalised="true"
+			uniqueguid="6779FDB4-92E4-4933-932299EDADCEE391" currentstate="F0E4743D-C372-4893-9D247E745A50B014" defaultstate="F0E4743D-C372-4893-9D247E745A50B014">
+			<componentimages>
+				<component_image this="378EFFE2-0C4A-49DD-8B5CC6EA389152EE" uniqueguid="378EFFE2-0C4A-49DD-8B5CC6EA389152EE" imagepath="ui/skins/default/1x1_blank_white.png"/>
+				<component_image this="7A2FDCAE-3A1B-49ED-9EC50FAF2085766D" uniqueguid="7A2FDCAE-3A1B-49ED-9EC50FAF2085766D" imagepath="ui/skins/default/icon_hourglass.png"/>
+			</componentimages>
+			<states>
+				<queued this="F0E4743D-C372-4893-9D247E745A50B014" name="queued" uniqueguid="F0E4743D-C372-4893-9D247E745A50B014" width="26" height="18" interactive="false">
+					<imagemetrics>
+						<image this="5C3485FB-03FC-46B1-85DA6BFBD6269F3A" uniqueguid="5C3485FB-03FC-46B1-85DA6BFBD6269F3A" componentimage="378EFFE2-0C4A-49DD-8B5CC6EA389152EE" offset="4.00,2.00" width="22" height="14" colour="#8C6738FF" dockpoint="Top Left" canresizeheight="false" canresizewidth="false"/>
+						<image this="53D9AE4C-D603-47A4-91E244F0B148253F" uniqueguid="53D9AE4C-D603-47A4-91E244F0B148253F" componentimage="378EFFE2-0C4A-49DD-8B5CC6EA389152EE" offset="5.00,3.00" width="20" height="12" colour="#143612EE" dockpoint="Top Left" canresizeheight="false" canresizewidth="false"/>
+						<image this="58C1F04E-463D-4BCD-B477EE1A19EF72C8" uniqueguid="58C1F04E-463D-4BCD-B477EE1A19EF72C8" componentimage="7A2FDCAE-3A1B-49ED-9EC50FAF2085766D" offset="0.00,1.00" width="11" height="16" colour="#FFFFFFFF" dockpoint="Top Left" canresizeheight="false" canresizewidth="false"/>
+					</imagemetrics>
+					<component_text
+						text=""
+						textvalign="Center"
+						texthalign="Center"
+						textxoffset="9.00,1.00"
+						texthbehaviour="Never split"
+						font_m_size="10"
+						font_m_colour="#FFF8D7FF"
+						font_m_leading="3"
+						fontcat_name="body_10"
+						text_shader_name="text_outline_t0"
+						textshadervars="0.00,0.00,0.00,1.00"/>
+				</queued>
+				<not_queued this="6F882380-4B55-4F55-A1C83080011AF969" name="not_queued" uniqueguid="6F882380-4B55-4F55-A1C83080011AF969" width="26" height="18" interactive="false">
+					<imagemetrics>
+						<image this="107F068B-1BF6-4E02-B05061DFD3194A2A" uniqueguid="107F068B-1BF6-4E02-B05061DFD3194A2A" componentimage="378EFFE2-0C4A-49DD-8B5CC6EA389152EE" offset="4.00,2.00" width="22" height="14" colour="#8C6738FF" dockpoint="Top Left" canresizeheight="false" canresizewidth="false"/>
+						<image this="B3FF6A3E-2B20-4E01-9995D6E4FE06EB58" uniqueguid="B3FF6A3E-2B20-4E01-9995D6E4FE06EB58" componentimage="378EFFE2-0C4A-49DD-8B5CC6EA389152EE" offset="5.00,3.00" width="20" height="12" colour="#36210AEE" dockpoint="Top Left" canresizeheight="false" canresizewidth="false"/>
+						<image this="6ED27CC3-30FA-47C5-8AF3EA9DA29C8AFC" uniqueguid="6ED27CC3-30FA-47C5-8AF3EA9DA29C8AFC" componentimage="7A2FDCAE-3A1B-49ED-9EC50FAF2085766D" offset="0.00,1.00" width="11" height="16" colour="#FFFFFFFF" dockpoint="Top Left" canresizeheight="false" canresizewidth="false"/>
+					</imagemetrics>
+					<component_text
+						text=""
+						textvalign="Center"
+						texthalign="Center"
+						textxoffset="9.00,1.00"
+						texthbehaviour="Never split"
+						font_m_size="10"
+						font_m_colour="#FFF8D7FF"
+						font_m_leading="3"
+						fontcat_name="body_10"
+						text_shader_name="text_outline_t0"
+						textshadervars="0.00,0.00,0.00,1.00"/>
+				</not_queued>
+			</states>
+		</legion_mg_unit_card_turns>
+		<root this="DDD56304-5A03-4A89-ADFF755A9FA60902" id="root" uniqueguid="DDD56304-5A03-4A89-ADFF755A9FA60902" tooltipslocalised="true"
+			currentstate="CDF222C1-6B32-43D8-BB9EF04239135DAC" defaultstate="CDF222C1-6B32-43D8-BB9EF04239135DAC">
+			<states>
+				<newstate this="CDF222C1-6B32-43D8-BB9EF04239135DAC" name="NewState" uniqueguid="CDF222C1-6B32-43D8-BB9EF04239135DAC"
+					width="1600" height="900" interactive="false"/>
+			</states>
+		</root>
+	</components>
+</layout>
