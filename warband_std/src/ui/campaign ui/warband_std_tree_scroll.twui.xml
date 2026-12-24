@@ -118,7 +118,7 @@
 				<property name="Value" value="0"/>
 				<property name="maxValue" value="100"/>
 				<property name="minValue" value="0"/>
-				<property name="step_size" value="80"/>
+				<property name="stepSize" value="80"/>
 			</userproperties>
 			<componentimages>
 				<component_image

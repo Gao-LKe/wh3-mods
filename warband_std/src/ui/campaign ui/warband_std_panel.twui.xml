@@ -222,7 +222,7 @@
 					name="source"
 					width="124"
 					height="180"
-					interactive="false"
+					interactive="true"
 					uniqueguid="B51D0001-4B1C-4E8A-900011223344000A">
 					<imagemetrics>
 						<image

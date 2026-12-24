@@ -232,9 +232,9 @@ end
         e = lua.index(end_marker) + len(end_marker)
         lua = lua[:s] + block + lua[e:]
     else:
-        a = lua.index("-- 细分兵种类型分组")
-        b = lua.index("local function build_catalog()")
-        lua = lua[:a] + block + "\n" + lua[b:]
+        raise SystemExit(
+            "warband_std.lua 缺少 -- BEGIN NATIVE GROUPS / -- END NATIVE GROUPS 标记，无法更新分组表"
+        )
     LUA_PATH.write_text(lua, encoding="utf-8", newline="")
     print(f"native grouping rows: {len(entries)}; TSV -> {TSV_PATH}; Lua table updated")
 

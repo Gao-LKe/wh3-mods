@@ -93,6 +93,7 @@ local panel_state = {
     render_id = 0,
     refresh_seq = 0,
     status = "",
+    source_err = "",
     ignore_groups = false, -- true = 不区分细分小组，同大类内可任意互转
 }
 local cached_force_cqi = 0
@@ -925,7 +926,7 @@ local function find_unit_in_force(military_force, cqi)
 end
 
 local function get_selected_char_force()
-    local cqi = safe(function() return common.get_context_value("SelectedOrContainedCharacter.CQI") end)
+    local cqi = tonumber(safe(function() return common.get_context_value("SelectedOrContainedCharacter.CQI") end))
     if not cqi or cqi <= 0 then return nil, nil end
     local character = safe(function() return cm:get_character_by_cqi(cqi) end)
     if not character or character:is_null_interface() then return nil, nil end
@@ -1063,6 +1064,7 @@ local function close_panel()
     panel_state.scroll_x = 0
     panel_state.reset_scroll = true
     panel_state.status = ""
+    panel_state.source_err = ""
 end
 
 local function refresh_panel_status(msg)
@@ -1150,7 +1152,7 @@ local function render_panel()
                 local ok1, x1 = pcall(function() local x, _ = old_lb:Position(); return x end)
                 local ok2, x2 = pcall(function() local x, _ = old_clip:Position(); return x end)
                 if ok1 and ok2 and x1 and x2 then
-                    panel_state.scroll_x = math.max(0, x1 - x2)
+                    panel_state.scroll_x = math.max(0, x2 - x1)
                 end
             end
         end
@@ -1615,7 +1617,7 @@ local function render_panel()
                 if overflow_w > 0 then
                     pcall(function() hs:SetProperty("maxValue", overflow_w) end)
                     pcall(function() hs:SetProperty("minValue", 0) end)
-                    pcall(function() hs:SetProperty("step_size", 60) end)
+                    pcall(function() hs:SetProperty("stepSize", 60) end)
                     pcall(function() hs:SetProperty("Value", scroll_x) end)
                 else
                     pcall(function() hs:SetVisible(false) end)
@@ -1691,6 +1693,7 @@ local function source_signature(src)
 end
 
 local function open_panel()
+    panel_state.source_err = ""
     if not ensure_catalog() then
         log("open_panel: catalog not ready")
         panel_state.open = true
@@ -1712,6 +1715,7 @@ local function open_panel()
     panel_state.scroll_x = 0
     panel_state.reset_scroll = true
     panel_state.status = ""
+    panel_state.source_err = ""
     if #selected == 0 then
         panel_state.source = nil
         panel_state.options = {}
@@ -1720,7 +1724,8 @@ local function open_panel()
         if not src then
             panel_state.source = nil
             panel_state.options = {}
-            panel_state.status = err
+            panel_state.source_err = err or ""
+            panel_state.status = err or ""
         else
             panel_state.source = src
             panel_state.options = build_options(src) or {}
@@ -1737,36 +1742,40 @@ end
 -- ---------------------------------------------------------------------------
 -- 升级执行
 -- ---------------------------------------------------------------------------
-local function find_unit_in_force_by_key(mf, key)
-    if not mf or mf:is_null_interface() then return nil end
-    local ul = safe(function() return mf:unit_list() end)
-    if not ul then return nil end
-    for i = 0, ul:num_items() - 1 do
-        local u = ul:item_at(i)
-        if u and not u:is_null_interface() and u:unit_key() == key then
-            return u
-        end
-    end
-    return nil
-end
-
 -- 换兵动作在联机下必须由所有机器在同一时序执行：
 -- 发起机器只做本地校验并广播 UITrigger，各机在 UITrigger 监听里按 payload 执行同一套换兵流程。
+-- 返回单位列表；输入非预期类型或提取失败返回 nil（与合法空列表区分）。
 local function list_to_units(list)
-    local units_out = {}
-    if list == nil then return units_out end
+    if list == nil then return nil end
     local t = type(list)
+    local units_out = {}
+    local ok = true
     if t == "table" then
         for _, u in ipairs(list) do units_out[#units_out + 1] = u end
     elseif t == "userdata" then
-        pcall(function()
+        ok = pcall(function()
             local n = list:num_items()
             for i = 0, n - 1 do
                 units_out[#units_out + 1] = list:item_at(i)
             end
         end)
+    else
+        return nil
     end
+    if not ok then return nil end
     return units_out
+end
+
+local function is_force_full(mf)
+    if not mf or mf:is_null_interface() then return false end
+    local n = safe(function()
+        local ul = mf:unit_list()
+        if not ul then return nil end
+        return tonumber(ul:num_items())
+    end)
+    local cap = tonumber(safe(function() return mf:unit_capacity() end))
+    if not n or not cap or cap <= 0 then return false end
+    return n >= cap
 end
 
 local function apply_rank_and_hp(new_unit, p)
@@ -1784,16 +1793,29 @@ local function parse_upgrade_payload(trigger)
     local rest = tostring(trigger or ""):sub(#UPGRADE_TRIGGER_PREFIX + 1)
     local target_key, cost_str, units_str = rest:match("^([^|]*)|([^|]*)|(.*)$")
     if not target_key or target_key == "" then return nil end
-    local per_unit_cost = tonumber(cost_str) or 0
+    local per_unit_cost = math.max(0, tonumber(cost_str) or 0)
+    local max_rank = TIER_STEP[2].required_rank
     local units = {}
     for token in (units_str or ""):gmatch("[^;]+") do
         local cqi_s, force_s, rank_s, hp_s = token:match("^(%d+),(%d+),(%d+),(%d+)$")
         if not cqi_s then return nil end
+        local desired_rank = tonumber(rank_s) or 0
+        if desired_rank < 0 then
+            desired_rank = 0
+        elseif desired_rank > max_rank then
+            desired_rank = max_rank
+        end
+        local hp_ratio = tonumber(hp_s) or 100
+        if hp_ratio < 1 then
+            hp_ratio = 1
+        elseif hp_ratio > 100 then
+            hp_ratio = 100
+        end
         units[#units + 1] = {
             cqi = tonumber(cqi_s),
             force_cqi = tonumber(force_s) or 0,
-            desired_rank = tonumber(rank_s) or 0,
-            hp_ratio = tonumber(hp_s) or 100,
+            desired_rank = desired_rank,
+            hp_ratio = hp_ratio,
         }
     end
     if #units == 0 then return nil end
@@ -1828,7 +1850,11 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
 
     local total_cost = per_unit_cost * #units
     if total_cost > 0 then
-        cm:treasury_mod(faction_key, -total_cost)
+        local ok_pay = pcall(function() cm:treasury_mod(faction_key, -total_cost) end)
+        if not ok_pay then
+            log("upgrade broadcast: treasury_mod failed cost=" .. tostring(total_cost))
+            return
+        end
     end
 
     local converted = 0
@@ -1867,6 +1893,12 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
         local mf = (p.force_cqi and p.force_cqi > 0)
             and safe(function() return cm:get_military_force_by_cqi(p.force_cqi) end) or nil
         if not mf or mf:is_null_interface() then return nil end
+        local owner_key = safe(function() return mf:faction():name() end)
+        if tostring(owner_key or "") ~= tostring(faction_key) then
+            log(string.format("upgrade broadcast: force faction mismatch force_cqi=%s owner=%s expected=%s",
+                tostring(p.force_cqi), tostring(owner_key), tostring(faction_key)))
+            return nil
+        end
         return mf
     end
 
@@ -1898,26 +1930,67 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
         local granted = safe(function()
             return cm:grant_unit_to_character(char_lookup, target_key, true, 1)
         end)
-        local created = list_to_units(granted)
-        if #created > 0 then
-            for _, u in ipairs(created) do apply_rank_and_hp(u, p) end
+        local given = list_to_units(granted)
+        local function rollback_given(list)
+            for _, u in ipairs(list) do
+                local ncqi = tonumber(safe(function() return u:command_queue_index() end))
+                if ncqi and ncqi > 0 then
+                    pcall(function()
+                        common.call_context_command("CcoCampaignUnit", tostring(ncqi), "Disband")
+                    end)
+                end
+            end
+        end
+        if not given then
+            refund_cost()
+            log("perform_upgrade grant result invalid cqi=" .. tostring(p.cqi))
+            process_next()
+            return
+        end
+        if #given > 0 then
+            for _, u in ipairs(given) do apply_rank_and_hp(u, p) end
             pcall(function()
                 common.call_context_command("CcoCampaignUnit", tostring(p.cqi), "Disband")
             end)
+            local mf_after = get_force(p)
+            if mf_after and find_unit_in_force(mf_after, p.cqi) then
+                local ncqi_list = {}
+                for _, u in ipairs(given) do ncqi_list[#ncqi_list + 1] = tostring(safe(function() return u:command_queue_index() end)) end
+                rollback_given(given)
+                refund_cost()
+                log("perform_upgrade disband original failed cqi=" .. tostring(p.cqi)
+                    .. " rollback=" .. table.concat(ncqi_list, ","))
+                process_next()
+                return
+            end
             converted = converted + 1
             log(string.format("perform_upgrade cqi=%d -> %s rank->%d",
                 p.cqi, tostring(target_key), p.desired_rank))
             process_next()
             return
         end
-        -- 满员：精确解散原单位后延迟补授
+        -- 空列表仅当确认军队已满员时才走"先解散腾位 + 延迟补授"；否则视为普通授予失败
+        if not is_force_full(mf) then
+            refund_cost()
+            log("perform_upgrade grant failed cqi=" .. tostring(p.cqi))
+            process_next()
+            return
+        end
         pcall(function()
             common.call_context_command("CcoCampaignUnit", tostring(p.cqi), "Disband")
         end)
+        local mf_disbanded = get_force(p)
+        if mf_disbanded and find_unit_in_force(mf_disbanded, p.cqi) then
+            refund_cost()
+            log("perform_upgrade disband original failed (full fallback) cqi=" .. tostring(p.cqi))
+            process_next()
+            return
+        end
         cm:callback(function()
             local mf2 = get_force(p)
             if not mf2 then
                 refund_cost()
+                log("perform_upgrade retry missing force cqi=" .. tostring(p.cqi))
                 process_next()
                 return
             end
@@ -1925,9 +1998,9 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
             local granted2 = lookup2 and safe(function()
                 return cm:grant_unit_to_character(lookup2, target_key, true, 1)
             end) or nil
-            local created2 = list_to_units(granted2)
-            if #created2 > 0 then
-                for _, u in ipairs(created2) do apply_rank_and_hp(u, p) end
+            local given2 = list_to_units(granted2)
+            if given2 and #given2 > 0 then
+                for _, u in ipairs(given2) do apply_rank_and_hp(u, p) end
                 converted = converted + 1
                 log(string.format("perform_upgrade retry ok cqi=%d -> %s rank->%d",
                     p.cqi, tostring(target_key), p.desired_rank))
@@ -1975,6 +2048,13 @@ local function perform_upgrade(opt_index)
         if not unit then
             refresh_panel_status(T("源兵种已不存在，请重新选择。", "Source unit no longer exists."))
             return
+        end
+        if src.key and src.key ~= "" then
+            local unit_key = safe(function() return unit:unit_key() end)
+            if tostring(unit_key or "") ~= tostring(src.key) then
+                refresh_panel_status(T("源兵种已变更，请重新选择。", "Source unit has changed. Please select again."))
+                return
+            end
         end
         local cur_rank = tonumber(safe(function() return unit:experience_level() end)) or 0
         if cur_rank < opt.required_rank then
@@ -2065,36 +2145,27 @@ end
 -- ---------------------------------------------------------------------------
 local function refresh_source_from_selection(selected)
     local cur = panel_state.source
-    local new_src, new_status = nil, ""
+    local new_src, new_err = nil, ""
     if selected and #selected > 0 then
-        new_src, new_status = make_source_group(selected)
+        new_src, new_err = make_source_group(selected)
     end
-    local cur_sig = source_signature(cur)
-    local new_sig = source_signature(new_src)
-    local entry = new_src and catalog.units[new_src.key] or nil
-    local target_class = entry and entry.class or panel_state.active_class
-    local changed_source = (new_sig ~= cur_sig) or (new_status ~= (panel_state.status or ""))
-    local changed_class = (entry ~= nil) and (panel_state.active_class ~= target_class)
-    if not changed_source and not changed_class then return end
+    local changed_source = (source_signature(new_src) ~= source_signature(cur))
+        or (new_err ~= (panel_state.source_err or ""))
+    if not changed_source then return end
+    panel_state.source_err = new_err
     panel_state.source = new_src
-    panel_state.status = new_status
-    if changed_source then
-        panel_state.selected_key = nil
-        panel_state.scroll_x = 0
-        panel_state.reset_scroll = true
-        if new_src then
-            panel_state.options = build_options(new_src) or {}
-        else
-            panel_state.options = {}
+    panel_state.selected_key = nil
+    panel_state.scroll_x = 0
+    panel_state.reset_scroll = true
+    panel_state.status = new_err
+    if new_src then
+        panel_state.options = build_options(new_src) or {}
+        local entry = catalog.units[new_src.key]
+        if entry then
+            panel_state.active_class = entry.class
         end
-    end
-    if entry then
-        panel_state.active_class = target_class
-        if changed_class then
-            panel_state.selected_key = nil
-            panel_state.scroll_x = 0
-            panel_state.reset_scroll = true
-        end
+    else
+        panel_state.options = {}
     end
     render_panel()
 end
@@ -2186,12 +2257,17 @@ local function handle_click(comp_id)
                 panel_state.status = ""
             else
                 panel_state.selected_key = nil
-                panel_state.status = panel_state.ignore_groups and T(
-                    "该兵牌不可转换（阶级超出 +0~+2 范围）。",
-                    "This card cannot be converted (tier out of +0..+2 range).")
-                    or T(
-                    "该兵牌不可转换（不在同一细分小组或阶级超出 +0~+2 范围）。",
-                    "This card cannot be converted (different fine group or tier out of +0..+2 range).")
+                if entry.class ~= panel_state.active_class then
+                    panel_state.status = T("不可跨大类转换。", "Cannot convert across classes.")
+                elseif panel_state.ignore_groups then
+                    panel_state.status = T(
+                        "该兵牌不可转换（阶级超出 +0~+2 范围）。",
+                        "This card cannot be converted (tier out of +0..+2 range).")
+                else
+                    panel_state.status = T(
+                        "该兵牌不可转换（不在同一细分小组或阶级超出 +0~+2 范围）。",
+                        "This card cannot be converted (different fine group or tier out of +0..+2 range).")
+                end
             end
         else
             panel_state.selected_key = key
