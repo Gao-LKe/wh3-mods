@@ -1677,7 +1677,17 @@ end
 
 local function source_signature(src)
     if not src then return "" end
-    return tostring(src.key) .. "|" .. tostring(src.rank) .. "|" .. tostring(src.unit_count or 1)
+    local parts = {
+        tostring(src.key),
+        tostring(src.rank),
+        tostring(src.unit_count or 1),
+    }
+    if type(src.units) == "table" then
+        for _, u in ipairs(src.units) do
+            parts[#parts + 1] = tostring(u.cqi) .. "@" .. tostring(u.force_cqi)
+        end
+    end
+    return table.concat(parts, "|")
 end
 
 local function open_panel()
@@ -1833,6 +1843,11 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
 
     local function finish_upgrade()
         if not local_is_actor then return end
+        if converted == 0 then
+            log("perform_upgrade failed: no unit converted target=" .. tostring(target_key))
+            refresh_panel_status(T("升级失败，请查看日志。", "Upgrade failed, see log."))
+            return
+        end
         local target_name = target_key
         local entry = catalog.units[target_key]
         if entry and entry.name then target_name = entry.name end

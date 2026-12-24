@@ -5616,6 +5616,14 @@ function M.init(state_module, orders_module, templates_module, forces_module, na
   request_ui_refresh()
 end
 
+-- 引擎侧状态变化（回合开始核对、指令规划改写入 state）后强制重建快照并刷新面板
+function M.refresh_from_engine()
+  snapshot_dirty = true
+  if panel_open then
+    request_ui_refresh()
+  end
+end
+
 -- 指令引擎状态回调：更新状态栏并刷新停止按钮可见性与队列进度展示。
 function M.on_orders_status(msg_key)
   if type(msg_key) == "string" and msg_key ~= "" then
@@ -5625,6 +5633,7 @@ function M.on_orders_status(msg_key)
     end
   end
   if panel_open then
+    snapshot_dirty = true
     request_ui_refresh()
   end
 end

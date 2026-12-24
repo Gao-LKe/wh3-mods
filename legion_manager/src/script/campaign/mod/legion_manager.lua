@@ -375,6 +375,9 @@ cm:add_first_tick_callback(function()
         end
       end
       run_orders_turn_start()
+      if ui ~= nil and type(ui.refresh_from_engine) == "function" then
+        pcall(ui.refresh_from_engine)
+      end
     end,
     true
   )

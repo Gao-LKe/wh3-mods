@@ -1705,12 +1705,12 @@ function M.on_player_turn_start()
         else
           log("turn_start attack target unavailable legion=" .. tostring(legion.id)
             .. " reason=" .. tostring(check.reason))
-          cancel_legion_orders(legion.id)
+          M.cancel_legion_orders(legion.id)
           notify_status("orders_target_" .. tostring(check.reason))
         end
       end
       if clear_reason ~= nil then
-        cancel_legion_orders(legion.id)
+        M.cancel_legion_orders(legion.id)
         clear_legion_directive_if_needed(legion.id)
         notify_status("orders_target_" .. clear_reason)
         log("turn_start clear attack legion=" .. tostring(legion.id) .. " reason=" .. clear_reason)
