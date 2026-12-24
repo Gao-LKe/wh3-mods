@@ -52,10 +52,11 @@ end
 local function build_view_snapshot()
   local forces_list = {}
   if forces_ref ~= nil and type(forces_ref.get_player_active_forces) == "function" then
-    local ok_f, list = pcall(forces_ref.get_player_active_forces)
-    if ok_f and type(list) == "table" then
-      forces_list = list
+    local ok_f, list, set, read_ok = pcall(forces_ref.get_player_active_forces)
+    if not ok_f or read_ok == false or type(list) ~= "table" then
+      return nil, "forces_read_failed"
     end
+    forces_list = list
   end
   local legions = {}
   if state_ref ~= nil and type(state_ref.get_all_legions) == "function" then
@@ -141,13 +142,16 @@ local function build_view_snapshot()
 end
 
 local function rebuild_snapshot()
-  local snap = build_view_snapshot()
+  local snap, err = build_view_snapshot()
   if type(snap) == "table" then
     snapshot = snap
+    snapshot_dirty = false
+    return true
   end
-  snapshot_dirty = false
+  snapshot_dirty = true
+  return false, err
 end
--- 兵牌展示配置与缓存（cache: mf_cqi -> { count = unit_count, pending_sig = string, cards = { { path, recruiting, turns }... } }）
+-- 兵牌展示配置与缓存（cache: mf_cqi -> { count, char_cqi, unit_sig, pending_sig, cards = { { path, recruiting, turns }... } }）
 local UNIT_CARD = {
   cache = {},
   MAX = 20,
@@ -169,8 +173,6 @@ local panel_open = false
 local expanded_legions = {}
 local unassigned_expanded = true
 local sort_mode = "none"
-local current_page = 1
-local total_page_count = 1
 local status_text = ""
 
 local panel = nil
@@ -279,8 +281,6 @@ local ID_SORT_BTN = PREFIX .. "sort_btn"
 local ID_REFRESH_BTN = PREFIX .. "refresh_btn"
 local ID_DEBUG_BTN = PREFIX .. "debug_btn"
 local ID_CLOSE_BTN = PREFIX .. "close_btn"
-local ID_PREV_BTN = PREFIX .. "prev_btn"
-local ID_NEXT_BTN = PREFIX .. "next_btn"
 local ID_MENU_PANEL = PREFIX .. "menu_panel"
 local ID_MENU_TITLE = PREFIX .. "menu_title"
 local ID_MENU_CLOSE = PREFIX .. "menu_close"
@@ -310,7 +310,7 @@ local CARD_ROW_BUTTON_TEMPLATES = {
 local STR = {
   zh = {
     title = "军团管理",
-    entry_tip = "军团管理（点击或按 F 打开/关闭）",
+    entry_tip = "军团管理（点击或按 F2 打开/关闭）",
     new_btn = "+ 新建军团",
     new_tip = "新建军团",
     stop_btn = "停止",
@@ -367,13 +367,9 @@ local STR = {
     menu_directive_force = "军队指令",
     menu_join_title = "加入军团",
     menu_close = "×",
-    menu_idle_legion = "待命（取消指令）",
     menu_follow_default = "跟随主帅（默认）",
     menu_garrison = "驻守行省...",
     menu_rally = "集结攻击...",
-    menu_single = "单独攻击...",
-    menu_follow = "跟随主帅",
-    menu_idle_force = "待命（取消指令）",
     menu_no_legion = "暂无军团，请先新建",
     menu_select_province = "选择驻守行省",
     menu_select_target = "选择攻击目标",
@@ -489,7 +485,6 @@ local STR = {
     tip_garrison = "选择当前或相邻己方行省驻守并自动迎击省内敌军",
     tip_rally = "单次指令：选择当前或相邻行省内可见敌军，集结全军进攻",
     tip_conquer_legion = "选择当前或相邻敌方行省，优先攻占最近城市，全占后待命",
-    tip_single = "选择当前或相邻行省内可见敌军单独进攻",
     tip_conquer_force = "选择当前或相邻敌方行省，优先攻占最近城市，全占后待命",
     tip_menu_prev = "上一页",
     tip_menu_next = "下一页",
@@ -543,15 +538,49 @@ local STR = {
     orders_target_peace = "目标已停战，指令已清除",
     orders_target_invisible = "目标暂不可见，等待中",
     orders_target_cleared = "目标已失效，指令已清除",
+    orders_target_invalid = "目标无效，指令已清除",
+    orders_started = "军团开始执行指令",
+    orders_done = "军团指令已执行完毕",
+    orders_interrupted_battle = "战斗爆发，军团指令已中断",
+    orders_interrupted_dilemma = "出现抉择事件，军团指令已中断",
+    orders_target_bad_target = "目标无效，指令已清除",
+    orders_target_no_player = "无法获取玩家阵营，等待重试",
+    orders_target_no_orders = "指令引擎未加载，等待重试",
+    orders_target_inspect_failed = "目标检查失败，等待重试",
+    orders_target_err_no_force = "目标军队不可用，指令已清除",
+    orders_target_err_no_actor = "军队无法行动",
+    orders_target_err_no_character = "找不到将领，指令已清除",
+    orders_target_err_no_ap = "行动力不足",
+    orders_target_err_no_lookup = "目标已失效，指令已清除",
+    orders_no_leader = "军团暂无可用主帅",
+    orders_standby = "军团原地待命",
+    orders_no_defend_target = "附近暂无可驻守目标",
+    orders_conquer_hold = "行省尚未完全攻占，暂时驻守",
+    orders_conquer_next = "当前行省已攻占，转攻下一目标",
     status_refreshed = "已刷新",
     status_located = "已定位到军队",
+    status_locate_failed = "定位失败",
+    status_snapshot_failed = "读取军队数据失败，请稍后重试",
     status_name_empty = "名称不能为空",
     status_no_elite_available = "当前没有可招募的精英部队",
     status_recruit_unavailable = "未找到原版招募按钮",
+    status_recruit_disabled = "当前无法使用原版招募按钮",
+    status_recruit_select_failed = "无法选中目标军队，请先手动选中后重试",
+    status_recruit_failed = "打开招募界面失败",
+    status_create_failed = "新建军团失败",
+    status_rename_failed = "重命名军团失败",
+    status_delete_failed = "删除军团失败",
+    status_join_failed = "加入军团失败",
+    status_setleader_failed = "设置主帅失败",
+    status_remove_failed = "移出军团失败",
+    status_idle_failed = "清空指令失败",
+    status_template_bind_failed = "绑定模板失败",
+    status_template_unbind_failed = "解除模板绑定失败",
+    status_template_delete_failed = "删除模板失败",
   },
   en = {
     title = "Legion Manager",
-    entry_tip = "Legion Manager (click or press F to open/close)",
+    entry_tip = "Legion Manager (click or press F2 to open/close)",
     new_btn = "+ New Legion",
     new_tip = "Create a new legion",
     stop_btn = "Stop",
@@ -608,13 +637,9 @@ local STR = {
     menu_directive_force = "Force Orders",
     menu_join_title = "Join Legion",
     menu_close = "×",
-    menu_idle_legion = "Idle (Cancel Order)",
     menu_follow_default = "Follow Leader (Default)",
     menu_garrison = "Garrison Province...",
     menu_rally = "Rally & Attack...",
-    menu_single = "Attack Solo...",
-    menu_follow = "Follow Leader",
-    menu_idle_force = "Idle (Cancel Order)",
     menu_no_legion = "No legions yet — create one first",
     menu_select_province = "Choose Garrison Province",
     menu_select_target = "Choose Attack Target",
@@ -730,7 +755,6 @@ local STR = {
     tip_garrison = "Garrison a nearby province (within 1 hop) and engage enemies inside it",
     tip_rally = "One-shot: rally the legion and attack a nearby visible enemy army",
     tip_conquer_legion = "Conquer a nearby enemy province (nearest city first, then idle)",
-    tip_single = "Attack a nearby visible enemy army with this force",
     tip_conquer_force = "Conquer a nearby enemy province with this force (nearest city first, then idle)",
     tip_menu_prev = "Previous page",
     tip_menu_next = "Next page",
@@ -784,11 +808,45 @@ local STR = {
     orders_target_peace = "Target no longer hostile; order cleared",
     orders_target_invisible = "Target out of sight; waiting",
     orders_target_cleared = "Target invalid; order cleared",
+    orders_target_invalid = "Target invalid; order cleared",
+    orders_started = "Legion order execution started",
+    orders_done = "Legion order execution finished",
+    orders_interrupted_battle = "Battle interrupted; legion orders halted",
+    orders_interrupted_dilemma = "Dilemma interrupted; legion orders halted",
+    orders_target_bad_target = "Invalid target; order cleared",
+    orders_target_no_player = "Player faction unavailable; waiting to retry",
+    orders_target_no_orders = "Order engine not loaded; waiting to retry",
+    orders_target_inspect_failed = "Target check failed; waiting to retry",
+    orders_target_err_no_force = "Target force unavailable; order cleared",
+    orders_target_err_no_actor = "The force cannot act",
+    orders_target_err_no_character = "Character not found; order cleared",
+    orders_target_err_no_ap = "Not enough action points",
+    orders_target_err_no_lookup = "Target no longer valid; order cleared",
+    orders_no_leader = "The legion has no available leader",
+    orders_standby = "Legion standing by",
+    orders_no_defend_target = "No valid target to defend nearby",
+    orders_conquer_hold = "Province not fully conquered; holding position",
+    orders_conquer_next = "Province conquered; advancing to next target",
     status_refreshed = "Refreshed",
     status_located = "Located force",
+    status_locate_failed = "Failed to locate force",
+    status_snapshot_failed = "Failed to read army data - please try again",
     status_name_empty = "Name cannot be empty",
     status_no_elite_available = "No elite units available to recruit",
     status_recruit_unavailable = "Native recruit button not found",
+    status_recruit_disabled = "Native recruit button is currently unavailable",
+    status_recruit_select_failed = "Failed to select target army; select it manually and retry",
+    status_recruit_failed = "Failed to open the recruitment screen",
+    status_create_failed = "Failed to create legion",
+    status_rename_failed = "Failed to rename legion",
+    status_delete_failed = "Failed to delete legion",
+    status_join_failed = "Failed to add force to legion",
+    status_setleader_failed = "Failed to set leader",
+    status_remove_failed = "Failed to remove force from legion",
+    status_idle_failed = "Failed to clear order",
+    status_template_bind_failed = "Failed to bind template",
+    status_template_unbind_failed = "Failed to unbind template",
+    status_template_delete_failed = "Failed to delete template",
   },
 }
 
@@ -1477,8 +1535,10 @@ local function set_idle_legion(legion_id)
   end
   if ok_idle then
     snapshot_dirty = true
+    status_text = T("status_idle")
+  else
+    status_text = T("status_idle_failed")
   end
-  status_text = T("status_idle")
 end
 
 local function force_province_text(force)
@@ -1647,119 +1707,152 @@ local function resolve_unit_cards(force)
     return {}
   end
   local count = tonumber(force.unit_count) or 0
-  local pending_cards, pending_sig = read_pending_recruitment_cards(mf_cqi, tonumber(force.char_cqi))
+  local char_cqi = tonumber(force.char_cqi) or 0
   local cached = UNIT_CARD.cache[mf_cqi]
-  if cached ~= nil and cached.count == count and cached.pending_sig == pending_sig then
-    return cached.cards
+  local function cached_or_empty()
+    if cached ~= nil and type(cached.cards) == "table" then
+      return cached.cards
+    end
+    return {}
   end
-  local cards = {}
+
+  -- 缓存签名纳入兵牌标识（unit cqi + unit_key）；引擎读取失败时返回旧缓存且不写入坏结果
   local ok_f, mf = pcall(function()
     return cm_ref:get_military_force_by_cqi(mf_cqi)
   end)
-  if ok_f and mf ~= nil then
-    local ok_u, unit_list = pcall(function()
-      return mf:unit_list()
+  if not ok_f or mf == nil then
+    return cached_or_empty()
+  end
+  local ok_u, unit_list = pcall(function()
+    return mf:unit_list()
+  end)
+  if not ok_u or unit_list == nil then
+    return cached_or_empty()
+  end
+  local ok_n, num_raw = pcall(function()
+    return unit_list:num_items()
+  end)
+  local num = ok_n and tonumber(num_raw) or nil
+  if num == nil then
+    return cached_or_empty()
+  end
+  local unit_entries = {}
+  local unit_sig_parts = {}
+  for i = 0, num - 1 do
+    local unit = nil
+    local read_failed = false
+    local ok_i, u1 = pcall(function()
+      return unit_list:item_at(i)
     end)
-    if ok_u and unit_list ~= nil then
-      local ok_n, num = pcall(function()
-        return unit_list:num_items()
+    if ok_i and u1 ~= nil then
+      unit = u1
+    else
+      local ok_j, u2 = pcall(function()
+        return unit_list:item(i)
       end)
-      num = tonumber(ok_n and num or 0) or 0
-      for i = 0, num - 1 do
-        local unit = nil
-        local ok_i, u1 = pcall(function()
-          return unit_list:item_at(i)
+      if ok_j and u2 ~= nil then
+        unit = u2
+      elseif not ok_i or not ok_j then
+        read_failed = true
+      end
+    end
+    if read_failed then
+      return cached_or_empty()
+    end
+    if unit ~= nil then
+      local key = nil
+      local ok_k, k = pcall(function()
+        return unit:unit_key()
+      end)
+      if ok_k and type(k) == "string" and k ~= "" then
+        key = k
+      end
+      local ucqi = nil
+      local ok_c1, c1 = pcall(function()
+        return unit:command_queue_index()
+      end)
+      if ok_c1 and c1 ~= nil then
+        ucqi = c1
+      else
+        local ok_c2, c2 = pcall(function()
+          return unit:cqi()
         end)
-        if ok_i and u1 ~= nil then
-          unit = u1
-        else
-          local ok_j, u2 = pcall(function()
-            return unit_list:item(i)
+        if ok_c2 and c2 ~= nil then
+          ucqi = c2
+        end
+      end
+      unit_entries[#unit_entries + 1] = { key = key, ucqi = ucqi }
+      unit_sig_parts[#unit_sig_parts + 1] = tostring(ucqi or "") .. ":" .. tostring(key or "")
+    end
+  end
+  local unit_sig = table.concat(unit_sig_parts, "|")
+
+  local pending_cards, pending_sig = read_pending_recruitment_cards(mf_cqi, char_cqi)
+  if cached ~= nil and cached.count == count and cached.char_cqi == char_cqi
+    and cached.unit_sig == unit_sig and cached.pending_sig == pending_sig
+    and type(cached.cards) == "table" then
+    return cached.cards
+  end
+  local cards = {}
+  for i = 1, #unit_entries do
+    local entry = unit_entries[i]
+    local key = entry.key
+    local ucqi = entry.ucqi
+    local path = nil
+    if ucqi ~= nil and env.cco ~= nil then
+      local ok_ctx, ctx = pcall(function()
+        return env.cco("CcoCampaignUnit", tostring(ucqi))
+      end)
+      if ok_ctx and ctx ~= nil then
+        local ok_p, p = pcall(function()
+          return ctx:Call("UnitRecordContext.IconPath")
+        end)
+        if ok_p and type(p) == "string" and p ~= "" then
+          path = p
+        end
+        if path == nil then
+          local ok_p2, p2 = pcall(function()
+            return ctx:Call("IconPath")
           end)
-          if ok_j then
-            unit = u2
+          if ok_p2 and type(p2) == "string" and p2 ~= "" then
+            path = p2
           end
         end
-        if unit ~= nil then
-          local key = nil
-          local ok_k, k = pcall(function()
-            return unit:unit_key()
-          end)
-          if ok_k and type(k) == "string" and k ~= "" then
-            key = k
-          end
-          local ucqi = nil
-          local ok_c1, c1 = pcall(function()
-            return unit:command_queue_index()
-          end)
-          if ok_c1 and c1 ~= nil then
-            ucqi = c1
-          else
-            local ok_c2, c2 = pcall(function()
-              return unit:cqi()
-            end)
-            if ok_c2 and c2 ~= nil then
-              ucqi = c2
-            end
-          end
-          local path = nil
-          if ucqi ~= nil and env.cco ~= nil then
-            local ok_ctx, ctx = pcall(function()
-              return env.cco("CcoCampaignUnit", tostring(ucqi))
-            end)
-            if ok_ctx and ctx ~= nil then
-              local ok_p, p = pcall(function()
-                return ctx:Call("UnitRecordContext.IconPath")
-              end)
-              if ok_p and type(p) == "string" and p ~= "" then
-                path = p
-              end
-              if path == nil then
-                local ok_p2, p2 = pcall(function()
-                  return ctx:Call("IconPath")
-                end)
-                if ok_p2 and type(p2) == "string" and p2 ~= "" then
-                  path = p2
-                end
-              end
-            end
-          end
-          if path == nil and key ~= nil then
-            local common = env.common
-            if common ~= nil and type(common.get_context_value) == "function" then
-              local ok_v, v = pcall(common.get_context_value, "CcoMainUnitRecord", key, "IconPath")
-              if ok_v and type(v) == "string" and v ~= "" then
-                path = v
-              end
-            end
-          end
-          if path == nil and key ~= nil and env.cco ~= nil then
-            local ok_rec, rec = pcall(function()
-              return env.cco("CcoMainUnitRecord", key)
-            end)
-            if ok_rec and rec ~= nil then
-              local ok_p, p = pcall(function()
-                return rec:Call("IconPath")
-              end)
-              if ok_p and type(p) == "string" and p ~= "" then
-                path = p
-              end
-            end
-          end
-          if path == nil and key ~= nil then
-            path = "ui/units/icons/" .. key .. ".png"
-          end
-          if path ~= nil then
-            cards[#cards + 1] = {
-              path = path,
-              recruiting = false,
-              turns = 0,
-            }
-            if #cards >= UNIT_CARD.MAX then
-              break
-            end
-          end
+      end
+    end
+    if path == nil and key ~= nil then
+      local common = env.common
+      if common ~= nil and type(common.get_context_value) == "function" then
+        local ok_v, v = pcall(common.get_context_value, "CcoMainUnitRecord", key, "IconPath")
+        if ok_v and type(v) == "string" and v ~= "" then
+          path = v
         end
+      end
+    end
+    if path == nil and key ~= nil and env.cco ~= nil then
+      local ok_rec, rec = pcall(function()
+        return env.cco("CcoMainUnitRecord", key)
+      end)
+      if ok_rec and rec ~= nil then
+        local ok_p, p = pcall(function()
+          return rec:Call("IconPath")
+        end)
+        if ok_p and type(p) == "string" and p ~= "" then
+          path = p
+        end
+      end
+    end
+    if path == nil and key ~= nil then
+      path = "ui/units/icons/" .. key .. ".png"
+    end
+    if path ~= nil then
+      cards[#cards + 1] = {
+        path = path,
+        recruiting = false,
+        turns = 0,
+      }
+      if #cards >= UNIT_CARD.MAX then
+        break
       end
     end
   end
@@ -1769,7 +1862,13 @@ local function resolve_unit_cards(force)
     end
     cards[#cards + 1] = pending_cards[i]
   end
-  UNIT_CARD.cache[mf_cqi] = { count = count, pending_sig = pending_sig, cards = cards }
+  UNIT_CARD.cache[mf_cqi] = {
+    count = count,
+    char_cqi = char_cqi,
+    unit_sig = unit_sig,
+    pending_sig = pending_sig,
+    cards = cards,
+  }
   return cards
 end
 
@@ -3270,6 +3369,8 @@ local function render_panel()
   if not valid(panel) or widgets == nil then
     return
   end
+  RENDER.gen = (tonumber(RENDER.gen) or 0) + 1
+  local render_gen = RENDER.gen
   RENDER.last_render_cache = nil
   local rx, ry, rw, rh = get_root_geometry()
   local panel_w = 1020
@@ -3438,8 +3539,6 @@ local function render_panel()
     total_h = total_h + (tonumber(items[i].height) or 0)
   end
   total_h = total_h + 6
-  total_page_count = 1
-  current_page = 1
   local page_items = items
 
   local max_scroll = math.max(0, total_h - list_h)
@@ -3795,7 +3894,7 @@ local function render_panel()
   if cm ~= nil and type(cm.real_callback) == "function" then
     pcall(function()
       cm:real_callback(function()
-        if panel_open then
+        if panel_open and RENDER.gen == render_gen then
           nudge_scroll_list("async")
         end
       end, 15)
@@ -3925,9 +4024,6 @@ render_menu = function()
   local rx, ry, rw, rh = get_root_geometry()
   local items = type(menu_state.items) == "table" and menu_state.items or {}
   local total_items = #items
-  if total_items < 1 then
-    total_items = 1
-  end
   local pages = menu_page_count()
   if menu_state.page == nil then
     menu_state.page = 1
@@ -4246,7 +4342,10 @@ end
 
 apply_ui = function()
   if snapshot_dirty and panel_open then
-    rebuild_snapshot()
+    local ok_snap = rebuild_snapshot()
+    if not ok_snap then
+      status_text = T("status_snapshot_failed")
+    end
   end
   local h = get_hud()
   local hud_visible = false
@@ -4348,6 +4447,7 @@ local function close_panel()
   menu_state = nil
   menu_clicks = {}
   dialog_state = nil
+  UNIT_CARD.cache = {}
   request_ui_refresh()
 end
 
@@ -4357,34 +4457,45 @@ local function toggle_panel()
     return
   end
   -- 打开面板：先清理业务状态，再从实时军队数据重建 UI 快照
+  UNIT_CARD.cache = {}
   if legion_ops_ref ~= nil and type(legion_ops_ref.reconcile_state) == "function" then
     local ok_r, err_r = pcall(legion_ops_ref.reconcile_state)
     if not ok_r then
       log("reconcile_state failed on open: " .. tostring(err_r))
     end
   end
-  rebuild_snapshot()
+  local ok_snap = rebuild_snapshot()
+  if not ok_snap then
+    status_text = T("status_snapshot_failed")
+  end
   panel_open = true
   request_ui_refresh()
 end
 
 local function do_refresh()
+  UNIT_CARD.cache = {}
   if forces_ref ~= nil and type(forces_ref.invalidate_cache) == "function" then
     pcall(forces_ref.invalidate_cache)
   end
   if legion_ops_ref ~= nil and type(legion_ops_ref.reconcile_state) == "function" then
     pcall(legion_ops_ref.reconcile_state)
   end
-  rebuild_snapshot()
-  status_text = T("status_refreshed")
+  local ok_snap = rebuild_snapshot()
+  if ok_snap then
+    status_text = T("status_refreshed")
+  else
+    status_text = T("status_snapshot_failed")
+  end
 end
 
 local function locate_force(force)
   if type(force) ~= "table" then
     return
   end
+  close_panel()
   local cm = env.cm
   if cm == nil then
+    status_text = T("status_locate_failed")
     return
   end
   local d, b, h = 12, 0, 10
@@ -4402,12 +4513,18 @@ local function locate_force(force)
   end
   local x = tonumber(force.display_x) or tonumber(force.pos_x) or 0
   local y = tonumber(force.display_y) or tonumber(force.pos_y) or 0
+  local scrolled = false
   if type(cm.scroll_camera_from_current) == "function" then
-    pcall(function()
-      cm:scroll_camera_from_current(false, 0.5, { x, y, d, b, h })
+    local ok_scroll, scroll_res = pcall(function()
+      return cm:scroll_camera_from_current(false, 0.5, { x, y, d, b, h })
     end)
+    scrolled = ok_scroll and scroll_res ~= false
   end
-  status_text = T("status_located")
+  if scrolled then
+    status_text = T("status_located")
+  else
+    status_text = T("status_locate_failed")
+  end
 end
 
 close_menu = function()
@@ -4587,14 +4704,16 @@ local function confirm_dialog()
     text = ""
   end
   if mode == "create" then
-    local ok_c, res_c = false, nil
+    local call_ok, ok_c, res_c = true, false, nil
     if legion_ops_ref ~= nil and type(legion_ops_ref.create_legion) == "function" then
-      ok_c, res_c = legion_ops_ref.create_legion(text)
+      call_ok, ok_c, res_c = pcall(legion_ops_ref.create_legion, text)
     end
-    if ok_c and type(res_c) == "table" and res_c.id ~= nil then
+    if call_ok and ok_c and type(res_c) == "table" and res_c.id ~= nil then
       status_text = T("status_created", tostring(res_c.name or text))
       expanded_legions[res_c.id] = true
       snapshot_dirty = true
+    else
+      status_text = T("status_create_failed")
     end
     dialog_state = nil
   elseif mode == "rename" then
@@ -4602,15 +4721,21 @@ local function confirm_dialog()
       status_text = T("status_name_empty")
       return
     end
+    local renamed_ok = false
     if legion_ops_ref ~= nil and type(legion_ops_ref.rename_legion) == "function" then
       local ok_r, renamed = pcall(legion_ops_ref.rename_legion, dialog_state.legion_id, text)
       if ok_r and renamed then
+        renamed_ok = true
         status_text = T("status_renamed", text)
         snapshot_dirty = true
-        dialog_state = nil
       end
     else
       dialog_state = nil
+    end
+    if renamed_ok then
+      dialog_state = nil
+    else
+      status_text = T("status_rename_failed")
     end
   elseif mode == "save_template" then
     if text == "" then
@@ -4676,6 +4801,8 @@ local function confirm_dialog()
       expanded_legions[legion_id] = nil
       status_text = T("status_deleted", legion_name)
       snapshot_dirty = true
+    else
+      status_text = T("status_delete_failed")
     end
     dialog_state = nil
   end
@@ -4718,6 +4845,11 @@ local function build_garrison_menu(legion_id, button_id)
   local items = {}
   local provinces = nil
   local anchor_mf = get_legion_anchor_mf(legion_id)
+  if anchor_mf == nil then
+    items[1] = { text = T("err_no_leader"), disabled = true }
+    open_menu(button_id .. "_garrison", button_id, T("menu_select_province"), items, 380)
+    return
+  end
   if legion_ops_ref ~= nil and type(legion_ops_ref.get_player_provinces) == "function" then
     local ok, result = pcall(legion_ops_ref.get_player_provinces, anchor_mf)
     if ok then
@@ -4756,6 +4888,11 @@ end
 local function build_enemy_force_menu(id_arg, anchor_mf, button_id, success_key)
   local items = {}
   local targets = nil
+  if anchor_mf == nil then
+    items[1] = { text = T("err_no_leader"), disabled = true }
+    open_menu(button_id .. "_enemy_force", button_id, T("menu_select_enemy_force"), items, 380)
+    return
+  end
   if legion_ops_ref ~= nil and type(legion_ops_ref.get_nearby_enemy_forces) == "function" then
     local ok, result = pcall(legion_ops_ref.get_nearby_enemy_forces, anchor_mf)
     if ok then
@@ -4794,6 +4931,11 @@ end
 local function build_conquer_province_menu(id_arg, anchor_mf, button_id)
   local items = {}
   local provinces = nil
+  if anchor_mf == nil then
+    items[1] = { text = T("err_no_leader"), disabled = true }
+    open_menu(button_id .. "_conquer", button_id, T("menu_select_conquer_province"), items, 380)
+    return
+  end
   if legion_ops_ref ~= nil and type(legion_ops_ref.get_nearby_enemy_provinces) == "function" then
     local ok, result = pcall(legion_ops_ref.get_nearby_enemy_provinces, anchor_mf)
     if ok then
@@ -4832,6 +4974,12 @@ end
 
 local function build_directive_legion_menu(legion_id, button_id)
   local anchor_mf = get_legion_anchor_mf(legion_id)
+  if anchor_mf == nil then
+    open_menu(button_id, button_id, T("menu_directive_legion"), {
+      { text = T("err_no_leader"), disabled = true },
+    })
+    return
+  end
   local items = {
     {
       text = T("menu_garrison"),
@@ -4924,29 +5072,39 @@ local function build_join_menu(mf_cqi, force_name, button_id)
         items[#items + 1] = {
           text = target_name,
           on_click = function()
+            local joined = false
             if legion_ops_ref ~= nil and type(legion_ops_ref.add_member) == "function" then
               local ok, added = pcall(legion_ops_ref.add_member, target_id, mf_cqi)
               if ok and added then
+                joined = true
                 expanded_legions[target_id] = true
                 status_text = T("status_joined", tostring(force_name or ""), target_name)
                 snapshot_dirty = true
               end
+            end
+            if not joined then
+              status_text = T("status_join_failed")
             end
           end,
         }
       end
     end
   end
-  open_menu(button_id, button_id, T("menu_join_title"), items)
+  open_menu(button_id .. "_join", button_id, T("menu_join_title"), items)
 end
 
 -- 原版招募/精英招募：交由 native_ops 执行业务流程
 local function open_native_recruit(char_cqi, native_button_id)
+  local cqi = tonumber(char_cqi) or 0
+  if cqi <= 0 then
+    status_text = T("err_no_character")
+    return
+  end
   if native_ops_ref == nil or type(native_ops_ref.open_recruit) ~= "function" then
     status_text = T("status_recruit_unavailable")
     return
   end
-  native_ops_ref.open_recruit(char_cqi, native_button_id, {
+  local ok, err = pcall(native_ops_ref.open_recruit, cqi, native_button_id, {
     on_close = close_panel,
     on_status = function(key)
       if key ~= nil and key ~= "" then
@@ -4955,6 +5113,10 @@ local function open_native_recruit(char_cqi, native_button_id)
     end,
     on_refresh = request_ui_refresh,
   })
+  if not ok then
+    log("open_native_recruit failed: " .. tostring(err))
+    status_text = T("status_recruit_failed")
+  end
 end
 
 -- 通用：按指定模板为军队执行一次模板招募/补员（关闭面板并交由 template_ops 执行）
@@ -5051,6 +5213,8 @@ local function build_template_recruit_menu(button_id, mf_cqi, char_cqi)
                 if ok_state then
                   snapshot_dirty = true
                   build_template_recruit_menu(button_id, mf_cqi, char_cqi)
+                else
+                  status_text = T(is_bound and "status_template_unbind_failed" or "status_template_bind_failed")
                 end
               end,
             },
@@ -5065,8 +5229,11 @@ local function build_template_recruit_menu(button_id, mf_cqi, char_cqi)
                   removed = templates_ref.remove_template(tpl.id) == true
                 end
                 if removed then
+                  status_text = T("status_template_deleted", tostring(tpl.name or ""))
                   snapshot_dirty = true
                   build_template_recruit_menu(button_id, mf_cqi, char_cqi)
+                else
+                  status_text = T("status_template_delete_failed")
                 end
               end,
             },
@@ -5078,7 +5245,7 @@ local function build_template_recruit_menu(button_id, mf_cqi, char_cqi)
       end
     end
   end
-  open_menu(button_id, button_id, T("menu_template_pick_title"), items, 380, { up = true, align_right = true })
+  open_menu(button_id .. "_template", button_id, T("menu_template_pick_title"), items, 380, { up = true, align_right = true })
 end
 
 -- 军队（军团成员与散列军队共用）「更多操作」：模板相关 3 项（保存模板 / 模板招募 / 模板补员）
@@ -5140,12 +5307,17 @@ local function build_force_ops_menu(button_id, char_cqi, mf_cqi, force_name, leg
         text = T("btn_setleader"),
         tip = T("tip_setleader"),
         on_click = function()
+          local done_ok = false
           if legion_ops_ref ~= nil and type(legion_ops_ref.set_leader) == "function" then
             local ok, done = pcall(legion_ops_ref.set_leader, legion_id, target_mf)
             if ok and done then
+              done_ok = true
               status_text = T("status_setleader")
               snapshot_dirty = true
             end
+          end
+          if not done_ok then
+            status_text = T("status_setleader_failed")
           end
         end,
       }
@@ -5154,12 +5326,17 @@ local function build_force_ops_menu(button_id, char_cqi, mf_cqi, force_name, leg
       text = T("btn_remove"),
       tip = T("tip_remove"),
       on_click = function()
+        local done_ok = false
         if legion_ops_ref ~= nil and type(legion_ops_ref.remove_member) == "function" then
           local ok, done = pcall(legion_ops_ref.remove_member, legion_id, target_mf)
           if ok and done then
+            done_ok = true
             status_text = T("status_removed")
             snapshot_dirty = true
           end
+        end
+        if not done_ok then
+          status_text = T("status_remove_failed")
         end
       end,
     }
@@ -5245,16 +5422,11 @@ local function handle_action(action)
     build_directive_legion_menu(action.legion_id, action.button_id)
   elseif t == "open_combat_style" then
     build_combat_style_menu(action.legion_id, action.button_id)
-  elseif t == "open_join" then
-    build_join_menu(action.mf_cqi, action.force_name, action.button_id)
   elseif t == "open_member_more" then
     build_member_more_menu(action.button_id, action.char_cqi, action.mf_cqi, action.force_name)
   elseif t == "open_force_ops" then
     build_force_ops_menu(action.button_id, action.char_cqi, action.mf_cqi, action.force_name,
       action.legion_id, action.is_leader, action.is_unassigned)
-  elseif t == "open_force_more" then
-    -- 兼容旧 action：散列军队更多操作现与成员共用模板菜单
-    build_member_more_menu(action.button_id, action.char_cqi, action.mf_cqi, action.force_name)
   elseif t == "open_rename" then
     open_dialog("rename", action.legion_id, action.name)
   elseif t == "delete_legion" then
@@ -5263,22 +5435,6 @@ local function handle_action(action)
     open_delete_confirm(action.legion_id, action.name)
   elseif t == "locate" then
     locate_force(action.force)
-  elseif t == "set_leader" then
-    if legion_ops_ref ~= nil and type(legion_ops_ref.set_leader) == "function" then
-      local ok, done = pcall(legion_ops_ref.set_leader, action.legion_id, action.mf_cqi)
-      if ok and done then
-        status_text = T("status_setleader")
-        snapshot_dirty = true
-      end
-    end
-  elseif t == "remove_member" then
-    if legion_ops_ref ~= nil and type(legion_ops_ref.remove_member) == "function" then
-      local ok, done = pcall(legion_ops_ref.remove_member, action.legion_id, action.mf_cqi)
-      if ok and done then
-        status_text = T("status_removed")
-        snapshot_dirty = true
-      end
-    end
   end
 end
 
@@ -5289,10 +5445,8 @@ local function is_menu_trigger_action(action)
   return action.type == "open_directive_legion"
     or action.type == "open_combat_style"
     or action.type == "open_sort_menu"
-    or action.type == "open_join"
     or action.type == "open_member_more"
     or action.type == "open_force_ops"
-    or action.type == "open_force_more"
 end
 
 local function handle_click(id, captured)
@@ -5348,11 +5502,6 @@ local function handle_click(id, captured)
     end
   end
 
-  if id == ID_ENTRY then
-    toggle_panel()
-    return
-  end
-
   -- 输入子弹窗
   if dialog_state ~= nil then
     if id == ID_DIALOG_OK then
@@ -5369,9 +5518,14 @@ local function handle_click(id, captured)
     elseif id:sub(1, 22) == ID_DIALOG_INPUT or id == ID_DIALOG_PANEL then
       return
     else
-      -- 弹窗打开期间屏蔽被遮挡控件点击
+      -- 弹窗打开期间屏蔽被遮挡控件点击（含入口按钮）
       return
     end
+  end
+
+  if id == ID_ENTRY then
+    toggle_panel()
+    return
   end
 
   if id == ID_CLOSE_BTN then
@@ -5400,20 +5554,6 @@ local function handle_click(id, captured)
       pcall(legion_ops_ref.cancel_queue)
     end
     status_text = T("status_stopped")
-    request_ui_refresh()
-    return
-  end
-  if id == ID_PREV_BTN then
-    if current_page > 1 then
-      current_page = current_page - 1
-    end
-    request_ui_refresh()
-    return
-  end
-  if id == ID_NEXT_BTN then
-    if current_page < total_page_count then
-      current_page = current_page + 1
-    end
     request_ui_refresh()
     return
   end
@@ -5449,12 +5589,18 @@ local function reset_ui_components()
   panel_clicks = {}
   menu_clicks = {}
   button_rects = {}
+  button_uics = {}
   expanded_legions = {}
-  current_page = 1
-  total_page_count = 1
+  sort_mode = "none"
+  status_text = ""
   panel_open = false
+  geometry_fix_count = 0
+  render_scheduled = false
+  mount_retry_count = 0
+  mount_retry_scheduled = false
   UNIT_CARD.cache = {}
   RENDER.last_render_cache = nil
+  RENDER.gen = (tonumber(RENDER.gen) or 0) + 1
 end
 
 local function bind_click_listener()
@@ -5476,10 +5622,23 @@ local function bind_click_listener()
         local ok_id, id = pcall(function()
           return context.string
         end)
-        return ok_id and type(id) == "string" and id:sub(1, 10) == "legion_mg_"
+        -- 放行非本模块点击，用于点击原生 HUD/地图时自动收起浮层菜单
+        return ok_id and type(id) == "string"
       end,
       function(context)
-        local id = context.string
+        local ok_id, id = pcall(function()
+          return context.string
+        end)
+        if not ok_id or type(id) ~= "string" then
+          return
+        end
+        if id:sub(1, 10) ~= PREFIX then
+          if menu_state ~= nil and dialog_state == nil then
+            close_menu()
+            render_menu()
+          end
+          return
+        end
         local captured = {
           panel_action = panel_clicks[id],
           menu_item = menu_clicks[id],
@@ -5574,24 +5733,38 @@ local function bind_lifecycle()
   if lifecycle_bound then
     return
   end
-  lifecycle_bound = true
   local core = env.core
   if core == nil then
     return
   end
-  if type(core.add_ui_created_callback) == "function" then
-    pcall(function()
+  local has_created = type(core.add_ui_created_callback) == "function"
+  local has_destroyed = type(core.add_ui_destroyed_callback) == "function"
+  if not has_created and not has_destroyed then
+    return
+  end
+  local bound_any = false
+  if has_created then
+    local ok_created = pcall(function()
       core:add_ui_created_callback(function()
         request_ui_refresh()
       end)
     end)
+    if ok_created then
+      bound_any = true
+    end
   end
-  if type(core.add_ui_destroyed_callback) == "function" then
-    pcall(function()
+  if has_destroyed then
+    local ok_destroyed = pcall(function()
       core:add_ui_destroyed_callback(function()
         reset_ui_components()
       end)
     end)
+    if ok_destroyed then
+      bound_any = true
+    end
+  end
+  if bound_any then
+    lifecycle_bound = true
   end
 end
 
@@ -5618,6 +5791,7 @@ end
 
 -- 引擎侧状态变化（回合开始核对、指令规划改写入 state）后强制重建快照并刷新面板
 function M.refresh_from_engine()
+  UNIT_CARD.cache = {}
   snapshot_dirty = true
   if panel_open then
     request_ui_refresh()
