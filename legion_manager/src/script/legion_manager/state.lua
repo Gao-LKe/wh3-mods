@@ -235,6 +235,38 @@ local function find_member_index(members, mf)
   return nil
 end
 
+local function is_empty_directive(d)
+  if type(d) ~= "table" then
+    return true
+  end
+  if d.mode ~= nil and d.mode ~= "none" then
+    return false
+  end
+  if d.province_key ~= nil or d.target_kind ~= nil or d.target_id ~= nil
+    or d.target_char_cqi ~= nil or d.target_status ~= nil then
+    return false
+  end
+  local chain = d.chain_provinces
+  return type(chain) ~= "table" or #chain == 0
+end
+
+-- 军团成员清空后的统一清理：清空指令并解除战后定位；返回是否发生变更
+local function clear_empty_legion_state(legion)
+  if legion == nil or #(legion.members or {}) > 0 then
+    return false
+  end
+  local changed = false
+  if not is_empty_directive(legion.directive) then
+    legion.directive = empty_directive()
+    changed = true
+  end
+  if legion.id ~= nil and store.post_battle_legion_id == legion.id then
+    store.post_battle_legion_id = nil
+    changed = true
+  end
+  return changed
+end
+
 local function get_legion_raw(id)
   local lid = to_int(id)
   if lid == nil then
@@ -256,6 +288,7 @@ local function remove_member_internal(legion, mf)
   if legion.leader_mf_cqi == nil or find_member_index(legion.members, legion.leader_mf_cqi) == nil then
     legion.leader_mf_cqi = legion.members[1]
   end
+  clear_empty_legion_state(legion)
   return true
 end
 
@@ -603,6 +636,9 @@ function M.deserialize(json_str)
 
   store = new_store
   mf_to_legion = index
+  for _, id in ipairs(store.legion_order) do
+    clear_empty_legion_state(store.legions[id])
+  end
   last_good_json = json_str
   event_log("deserialize ok legions=" .. tostring(#new_store.legion_order)
     .. " templates=" .. tostring(#new_store.templates) .. " raw_len=" .. tostring(#json_str))
@@ -633,26 +669,70 @@ local function get_active_forces()
   return {}, {}, false
 end
 
+-- 读取军队存活存在集合（reconcile 用）：优先 forces 轻量接口，避免构建全部详情
+local function get_active_force_ids()
+  local forces = env.forces
+  if forces == nil then
+    return {}, false
+  end
+  if type(forces.get_player_active_force_ids) == "function" then
+    local ok, present_ids, read_ok = pcall(function()
+      return forces.get_player_active_force_ids()
+    end)
+    if ok and type(present_ids) == "table" then
+      local alive = {}
+      for k, v in pairs(present_ids) do
+        if v then
+          alive[k] = true
+        end
+      end
+      return alive, read_ok ~= false
+    end
+  end
+  if type(forces.get_player_active_forces) == "function" then
+    local ok, list, set_by_cqi, read_ok, present_ids = pcall(function()
+      return forces.get_player_active_forces()
+    end)
+    if ok and type(list) == "table" then
+      local alive = {}
+      -- 新接口第 4 返回值 present_ids 优先：详情缺失不影响存活
+      if type(present_ids) == "table" then
+        for k, v in pairs(present_ids) do
+          if v then
+            alive[k] = true
+          end
+        end
+      end
+      if next(alive) == nil then
+        -- 兼容旧接口：回退到 set_by_cqi 与详情列表
+        if type(set_by_cqi) == "table" then
+          for k, v in pairs(set_by_cqi) do
+            if v then
+              alive[k] = true
+            end
+          end
+        end
+        for _, item in ipairs(list) do
+          if type(item) == "table" and item.mf_cqi ~= nil then
+            alive[item.mf_cqi] = true
+          end
+        end
+      end
+      return alive, read_ok ~= false
+    end
+  end
+  return {}, false
+end
+
 -- ---------------- 状态核对（reconcile_state） ----------------
 -- 只清理业务状态（失效成员/主帅/模板绑定/战后标记），不构建 UI 快照、不推送 UI。
 
 function M.reconcile_state()
-  local forces_list, active_set, read_ok = get_active_forces()
-  forces_list = forces_list or {}
+  local alive, read_ok = get_active_force_ids()
+  alive = alive or {}
   if read_ok == false then
     event_log("reconcile skipped: force read failed")
     return false
-  end
-  local alive = {}
-  for k, v in pairs(active_set or {}) do
-    if v then
-      alive[k] = true
-    end
-  end
-  for _, f in ipairs(forces_list) do
-    if type(f) == "table" and f.mf_cqi ~= nil then
-      alive[f.mf_cqi] = true
-    end
   end
   local alive_count = 0
   for _ in pairs(alive) do
@@ -692,6 +772,9 @@ function M.reconcile_state()
     end
     if members_changed then
       legion.members = new_members
+      changed = true
+    end
+    if clear_empty_legion_state(legion) then
       changed = true
     end
     if legion.leader_mf_cqi == nil or find_member_index(legion.members, legion.leader_mf_cqi) == nil then
@@ -842,7 +925,12 @@ function M.disband_force(mf_cqi, char_cqi_hint)
     end
   end
   if kill_cqi == nil then
-    kill_cqi = to_int(detail.char_cqi) or to_int(char_cqi_hint)
+    -- 详情 char_cqi 可能是 0（未解析）：仅正数才采纳，否则回退 hint
+    local detail_char_cqi = to_int(detail.char_cqi)
+    if detail_char_cqi == nil or detail_char_cqi <= 0 then
+      detail_char_cqi = to_int(char_cqi_hint)
+    end
+    kill_cqi = detail_char_cqi
   end
   if kill_cqi == nil or kill_cqi <= 0 then
     return false, "err_no_character"
@@ -872,13 +960,8 @@ function M.disband_force(mf_cqi, char_cqi_hint)
     local legion = store.legions[lid]
     if legion ~= nil then
       was_leader = (legion.leader_mf_cqi == mf)
+      -- 空军团清理（指令与战后定位）由 remove_member_internal 统一处理
       remove_member_internal(legion, mf)
-      if #legion.members == 0 then
-        legion.directive = empty_directive()
-        if store.post_battle_legion_id == lid then
-          store.post_battle_legion_id = nil
-        end
-      end
       new_leader = legion.leader_mf_cqi
     end
   end
