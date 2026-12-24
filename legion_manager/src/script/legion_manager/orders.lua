@@ -62,6 +62,8 @@ local SKIP_DELAY_MS = 10
 
 -- 战役空间几何常量
 local SAME_POS_EPS = 0.25
+-- 脚本移动保护：halt 后角色仍在记录停止点距离平方 <= 1（1 格内）才认作同一移动的滞后结束事件
+local SCRIPTED_END_POS_EPS = 1.0
 local FOLLOW_RING_RADIUS = 2
 local FOLLOW_STOP_SQ = 3 * 3
 local SUPPORT_RING_RADIUS = 3
@@ -221,6 +223,7 @@ end
 
 -- 玩家手动操作标记：本回合跳过对该将领的模组操纵
 local manual_controlled = {}
+-- 脚本移动保护：mf_cqi -> { token = step.token, end_x = 停止点x, end_y = 停止点y }
 local scripted_move_guard = {}
 
 local function current_turn_number()
@@ -275,6 +278,14 @@ local function clear_manual_controlled_for_legion(legion)
   end
 end
 
+local function set_scripted_move_guard(mf_cqi, token)
+  local mf = to_int(mf_cqi)
+  if mf == nil or token == nil then
+    return
+  end
+  scripted_move_guard[mf] = { token = token }
+end
+
 local function clear_scripted_guard(mf_cqi, token, delay_ms)
   local mf = to_int(mf_cqi)
   if mf == nil then
@@ -282,7 +293,8 @@ local function clear_scripted_guard(mf_cqi, token, delay_ms)
   end
   local function do_clear()
     if token ~= nil then
-      if scripted_move_guard[mf] == token then
+      local guard = scripted_move_guard[mf]
+      if guard ~= nil and guard.token == token then
         scripted_move_guard[mf] = nil
       end
     else
@@ -535,6 +547,26 @@ local function get_force_info(mf_cqi)
     strength = tonumber(safe_call(mf, "strength")) or 0,
     stance = get_force_stance(mf, gen),
   }
+end
+
+-- 记录脚本移动结束时的停止点：用于识别 finish_step 之后滞后的 CharacterFinishedMovingEvent
+local function record_scripted_move_end(step)
+  if step == nil then
+    return
+  end
+  local mf = to_int(step.mf_cqi)
+  if mf == nil or step.token == nil then
+    return
+  end
+  local guard = scripted_move_guard[mf]
+  if guard == nil or guard.token ~= step.token then
+    return
+  end
+  local info = get_force_info(mf)
+  if info ~= nil and info.has_pos then
+    guard.end_x = info.pos_x
+    guard.end_y = info.pos_y
+  end
 end
 
 local function get_actor_info(mf_cqi)
@@ -1559,6 +1591,7 @@ finish_step = function(step, reason)
   end
   if step.mf_cqi ~= nil and (step.kind == STEP_KIND_MOVE or step.kind == STEP_KIND_ATTACK) then
     if reason == "halt" or reason == "timeout" then
+      record_scripted_move_end(step)
       clear_scripted_guard(step.mf_cqi, step.token, 600)
     else
       clear_scripted_guard(step.mf_cqi, step.token, 0)
@@ -1734,7 +1767,7 @@ local function execute_move_step(step, actor)
   end
   log("issue move mf=" .. tostring(step.mf_cqi) .. " from=" .. tostring(actor.pos_x) .. "," .. tostring(actor.pos_y)
     .. " to=" .. tostring(step.tx) .. "," .. tostring(step.ty) .. " ap=" .. tostring(actor.ap))
-  scripted_move_guard[step.mf_cqi] = step.token
+  set_scripted_move_guard(step.mf_cqi, step.token)
   pcall(function()
     cm:enable_movement_for_character(actor.char_str)
   end)
@@ -1772,7 +1805,7 @@ local function execute_attack_step(step, actor)
   end
   log("issue attack mf=" .. tostring(step.mf_cqi) .. " kind=" .. tostring(target.kind)
     .. " target=" .. tostring(target.id))
-  scripted_move_guard[step.mf_cqi] = step.token
+  set_scripted_move_guard(step.mf_cqi, step.token)
   pcall(function()
     cm:enable_movement_for_character(actor.char_str)
   end)
@@ -3338,7 +3371,8 @@ local function on_leader_finished_moving(context)
   if mf_cqi == nil then
     return
   end
-  if scripted_move_guard[mf_cqi] ~= nil then
+  local guard = scripted_move_guard[mf_cqi]
+  if guard ~= nil then
     local active_step = nil
     for _, lane in pairs(lanes) do
       local step = lane.in_flight
@@ -3347,11 +3381,20 @@ local function on_leader_finished_moving(context)
         break
       end
     end
-    if active_step ~= nil and scripted_move_guard[mf_cqi] == active_step.token then
+    if active_step ~= nil and guard.token == active_step.token then
       trace("ignore finished moving for in-flight scripted mf=" .. tostring(mf_cqi))
       return
     end
-    -- 仅有残留 guard（延迟清理窗口内无匹配的在途 step）：按玩家手动移动处理
+    -- halt/timeout 后 600ms 保护窗口内，角色仍在脚本移动停止点：是同一脚本移动的滞后结束事件
+    if guard.end_x ~= nil and guard.end_y ~= nil then
+      local cur = get_force_info(mf_cqi)
+      if cur ~= nil and cur.has_pos
+        and dist_sq(cur.pos_x, cur.pos_y, guard.end_x, guard.end_y) <= SCRIPTED_END_POS_EPS then
+        trace("ignore finished moving for halted scripted mf=" .. tostring(mf_cqi))
+        return
+      end
+    end
+    -- 残留 guard 且角色已离开停止点（或停止点未知）：按玩家手动移动处理
     scripted_move_guard[mf_cqi] = nil
     trace("stale scripted guard cleared; treat finished moving as manual mf=" .. tostring(mf_cqi))
   end
