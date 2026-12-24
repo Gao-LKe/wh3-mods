@@ -22,7 +22,7 @@ local lanes = {}
 local primary_active = false
 local step_seq = 0
 
--- 运行期临时监听与战后一次性监听（平时常驻监听数为 0）
+-- 运行期临时监听（守卫/战后一次性监听）；M.init 另常驻 LEADER_MOVE / LEADER_STANCE 两个监听
 local guards = {}
 local post_battle_armed = false
 
@@ -168,10 +168,7 @@ local function trace(msg)
   file_log(msg)
 end
 
-local status_seq = 0
-
 local function notify_status(key)
-  status_seq = status_seq + 1
   if type(on_status) == "function" then
     local ok, err = pcall(on_status, key)
     if not ok then
@@ -1255,11 +1252,9 @@ local create_follow_task
 local dispatch_lane
 local schedule_lane
 local refresh_primary_state
-local schedule_primary_check
 local request_follow
 local ensure_lane
 local abort_lane_step
-local pause_follow_for_legion
 local finish_step
 local cancel_queue_internal
 local arm_post_battle_listener
@@ -1379,7 +1374,9 @@ local function on_guard_triggered(def)
   end
   if engaged_legion_id == nil then
     for lid, lane in pairs(lanes) do
-      if lane.in_flight ~= nil then
+      local step = lane.in_flight
+      -- 仅接受真正 P1 任务的在途 step；P0 跟随在途不算接战军团
+      if step ~= nil and step._task ~= nil and step._task ~= lane.follow_task then
         engaged_legion_id = lid
         break
       end
@@ -1507,8 +1504,8 @@ arm_post_battle_listener = function()
     return
   end
   disarm_post_battle_listener()
-  local ok = pcall(function()
-    core:add_listener(
+  local ok, listener = pcall(function()
+    return core:add_listener(
       POST_BATTLE_LISTENER,
       "BattleCompleted",
       function(context)
@@ -1532,8 +1529,10 @@ arm_post_battle_listener = function()
       false
     )
   end)
-  if ok then
+  if ok and listener ~= nil and listener ~= false then
     post_battle_armed = true
+  else
+    log("arm post battle listener failed: " .. tostring(listener))
   end
 end
 
@@ -1588,10 +1587,13 @@ finish_step = function(step, reason)
 end
 
 local function arm_timeout(step)
+  if step == nil or step._finished then
+    return false
+  end
   local cm = env.cm
   if cm == nil or type(cm.real_callback) ~= "function" then
     finish_step(step, "timeout")
-    return
+    return false
   end
   step._timeout = TIMEOUT_PREFIX .. step.token
   local ok = pcall(function()
@@ -1625,7 +1627,9 @@ local function arm_timeout(step)
   end)
   if not ok then
     finish_step(step, "timeout")
+    return false
   end
+  return not step._finished
 end
 
 -- 400ms 起动探针：若命令发出后既未触发移动事件、坐标与 AP 均未变化且引擎报告未在移动，立即判 blocked
@@ -1683,6 +1687,9 @@ local function arm_start_probe(step)
 end
 
 local function wait_for_halt(step)
+  if step == nil or step._finished then
+    return
+  end
   local cm = env.cm
   if cm == nil or step.char_cqi == nil then
     finish_step(step, "timeout")
@@ -1690,7 +1697,10 @@ local function wait_for_halt(step)
   end
   step._process = MOVE_PROCESS_PREFIX .. step.token
   arm_start_probe(step)
-  arm_timeout(step)
+  -- arm_timeout 可能在缺少 real_callback / 回调失败时同步结束 step，结束则不再注册新监听
+  if not arm_timeout(step) or step._finished then
+    return
+  end
   pcall(function()
     cm:notify_on_character_movement(step._process, step.char_cqi, function()
       step._moved = true
@@ -1856,23 +1866,6 @@ refresh_primary_state = function(notify)
   return active
 end
 
-schedule_primary_check = function(delay)
-  local cm = env.cm
-  local function check()
-    refresh_primary_state(true)
-  end
-  if cm ~= nil and type(cm.real_callback) == "function" then
-    local ok = pcall(function()
-      cm:real_callback(check, delay or SKIP_DELAY_MS)
-    end)
-    if not ok then
-      check()
-    end
-  else
-    check()
-  end
-end
-
 abort_lane_step = function(lane)
   if lane == nil or lane.in_flight == nil then
     return false
@@ -1895,8 +1888,6 @@ ensure_lane = function(legion_id)
   local lane = lanes[id]
   if lane == nil then
     local follow = create_follow_task(id)
-    follow.priority = 0
-    follow.is_background = true
     lane = {
       legion_id = id,
       tasks = { follow }, -- deque：队尾常驻 P0 跟随，P1 指令插入队首
@@ -1941,14 +1932,12 @@ local function wait_primary_for_manual_leader(legion_id)
   if lane.in_flight ~= nil then
     aborted_step = abort_lane_step(lane)
   end
-  local turn = current_turn_number()
   local changed = false
   local waiting_tasks = 0
   for i = 1, #lane.tasks do
     local task = lane.tasks[i]
     if task ~= lane.follow_task then
       task.waiting = true
-      task.manual_wait_turn = turn
       changed = true
       waiting_tasks = waiting_tasks + 1
     end
@@ -1960,27 +1949,6 @@ local function wait_primary_for_manual_leader(legion_id)
   trace("manual leader wait legion=" .. tostring(legion_id)
     .. " aborted_step=" .. tostring(aborted_step)
     .. " waiting_p1=" .. tostring(waiting_tasks))
-  return changed
-end
-
-pause_follow_for_legion = function(legion_id)
-  local id = to_int(legion_id)
-  local lane = id ~= nil and lanes[id] or nil
-  if lane == nil then
-    return false
-  end
-  local changed = false
-  if lane.in_flight ~= nil and lane.in_flight._task == lane.follow_task then
-    abort_lane_step(lane)
-    changed = true
-  end
-  if not lane.follow_idle then
-    lane.follow_idle = true
-    changed = true
-  end
-  if type(lane.follow_task.reset) == "function" then
-    lane.follow_task:reset()
-  end
   return changed
 end
 
@@ -2025,7 +1993,6 @@ local function submit_primary_task(task)
       end
     end
   end
-  task.priority = task.priority or 1
   task.waiting = false
   table.insert(lane.tasks, 1, task) -- push_front P1
   refresh_primary_state(true)
@@ -2162,7 +2129,7 @@ function M.cancel_legion(legion_id)
     lane.follow_task:reset()
   end
   if cancelled then
-    schedule_primary_check(SKIP_DELAY_MS)
+    refresh_primary_state(true)
   end
   return cancelled
 end
@@ -2256,8 +2223,6 @@ create_follow_task = function(legion_id)
   local task = {
     kind = "follow",
     legion_id = legion_id,
-    priority = 0,
-    is_background = true,
     done_mf = {},
     tries = {},
     active_mf = nil,
@@ -2424,11 +2389,13 @@ local function create_defend_task(legion_id, dest_x, dest_y)
     kind = "defend",
     legion_id = legion_id,
     leader_moved = false,
+    leader_move_tried = false,
     follow_sub = create_follow_task(legion_id),
   }
 
   function task:reset_for_turn()
     self.leader_moved = false
+    self.leader_move_tried = false
     if self.follow_sub ~= nil then
       self.follow_sub:reset_for_turn()
     end
@@ -2437,10 +2404,13 @@ local function create_defend_task(legion_id, dest_x, dest_y)
   function task:on_step_done(step, reason)
     local legion = state ~= nil and state.get_legion(self.legion_id) or nil
     local leader_mf = legion ~= nil and legion.leader_mf_cqi or nil
-    if leader_mf == nil or step.mf_cqi ~= leader_mf then
-      if self.follow_sub ~= nil then
-        self.follow_sub:on_step_done(step, reason)
-      end
+    if leader_mf ~= nil and step.mf_cqi == leader_mf then
+      -- 主帅本回合移动 step 已结束（无论 halt/timeout/blocked 等）：本回合不再重发
+      self.leader_move_tried = true
+      return
+    end
+    if self.follow_sub ~= nil then
+      self.follow_sub:on_step_done(step, reason)
     end
   end
 
@@ -2461,11 +2431,21 @@ local function create_defend_task(legion_id, dest_x, dest_y)
         return nil, WAIT_TURN
       end
       if dist_sq(leader.pos_x, leader.pos_y, dest_x, dest_y) > SAME_POS_EPS then
-        if leader.ap > 0 then
-          local cands = build_reachable_move_candidates(leader, dest_x, dest_y, nil, nil, 0, 0, nil, 1)
-          local dest = cands[1]
-          if dest ~= nil then
-            return new_move_step(leader.mf_cqi, dest.x, dest.y, { legion_id = self.legion_id })
+        if not self.leader_move_tried then
+          if leader.ap > 0 then
+            local cands = build_reachable_move_candidates(leader, dest_x, dest_y, nil, nil, 0, 0, nil, 1)
+            local dest = cands[1]
+            if dest ~= nil then
+              return new_move_step(leader.mf_cqi, dest.x, dest.y, { legion_id = self.legion_id })
+            end
+          end
+          return nil, WAIT_TURN
+        end
+        -- 主帅移动本回合已尝试但未到达：不再重发 move step，继续驱动副队跟随后等待下回合
+        if self.follow_sub ~= nil then
+          local s = self.follow_sub:next_step()
+          if s ~= nil then
+            return s
           end
         end
         return nil, WAIT_TURN
@@ -2574,6 +2554,7 @@ local function create_combat_task(legion_id, target, opts)
     anchor_ty = nil,
     positioned = {},
     tried_attackers = {},
+    no_coord_attack_tried = false,
     follow_sub = nil,
     active_mf = nil,
     active_cands = nil,
@@ -2582,7 +2563,6 @@ local function create_combat_task(legion_id, target, opts)
     -- 未进入攻击范围时：主帅先靠近，副队自动跟随
     approach_leader_moved = false,
     active_kind = nil,
-    attack_dispatched = false,
     attack_accepted = false,
     aborted = false,
     target_lost_reason = nil,
@@ -2611,7 +2591,6 @@ local function create_combat_task(legion_id, target, opts)
 
   local function fallback_to_approach(self)
     trace("combat attack blocked; fallback to approach legion=" .. tostring(self.legion_id))
-    self.attack_dispatched = false
     self.attack_accepted = false
     self.phase = "approach"
     self.approach_leader_moved = false
@@ -2643,6 +2622,7 @@ local function create_combat_task(legion_id, target, opts)
     self.anchor_ty = nil
     self.positioned = {}
     self.tried_attackers = {}
+    self.no_coord_attack_tried = false
     self.follow_sub = nil
     self.active_mf = nil
     self.active_cands = nil
@@ -2650,7 +2630,6 @@ local function create_combat_task(legion_id, target, opts)
     self.attacked_in_round = false
     self.approach_leader_moved = false
     self.active_kind = nil
-    self.attack_dispatched = false
     self.attack_accepted = false
     self.aborted = false
     self.target_lost_reason = nil
@@ -2666,7 +2645,6 @@ local function create_combat_task(legion_id, target, opts)
       if TARGET_FAILED_REASONS[r] then
         self.aborted = true
         self.target_lost_reason = r
-        self.attack_dispatched = false
         trace("combat attack step target failed reason=" .. r
           .. " legion=" .. tostring(self.legion_id) .. " mf=" .. tostring(step.mf_cqi))
         return
@@ -2682,7 +2660,6 @@ local function create_combat_task(legion_id, target, opts)
       -- error / skipped / unknown：本次攻击未成功发出，保留指令等待下回合重试/重规划
       self.aborted = true
       self.target_lost_reason = r
-      self.attack_dispatched = false
       trace("combat attack step failed reason=" .. r
         .. " legion=" .. tostring(self.legion_id) .. " mf=" .. tostring(step.mf_cqi))
       return
@@ -2755,7 +2732,7 @@ local function create_combat_task(legion_id, target, opts)
 
       -- 单人军团或无坐标目标：主帅直接发起进攻（仍需在攻击范围内）
       if tx == nil or ty == nil then
-        if self.tried_attackers[leader.mf_cqi] or leader.ap <= 0 then
+        if self.no_coord_attack_tried or self.tried_attackers[leader.mf_cqi] or leader.ap <= 0 then
           if self.attacked_in_round or self.attack_accepted then
             return nil
           end
@@ -2763,7 +2740,7 @@ local function create_combat_task(legion_id, target, opts)
         end
         self.phase = "stage_engage"
         self.tried_attackers[leader.mf_cqi] = true
-        self.attack_dispatched = true
+        self.no_coord_attack_tried = true
         return new_attack_step(leader.mf_cqi, self.target, {
           legion_id = self.legion_id,
           clear_legion_id = self.clear_legion_id,
@@ -2801,7 +2778,6 @@ local function create_combat_task(legion_id, target, opts)
           return nil, WAIT_TURN
         end
         self.tried_attackers[leader.mf_cqi] = true
-        self.attack_dispatched = true
         trace("direct attack legion=" .. tostring(self.legion_id) .. " kind=" .. tostring(self.target.kind)
           .. " id=" .. tostring(self.target.id) .. " mf=" .. tostring(leader.mf_cqi))
         return new_attack_step(leader.mf_cqi, self.target, {
@@ -2936,7 +2912,6 @@ local function create_combat_task(legion_id, target, opts)
           end
 
           self.tried_attackers[leader.mf_cqi] = true
-          self.attack_dispatched = true
           trace("stage_engage leader final attack legion=" .. tostring(self.legion_id) .. " mf=" .. tostring(leader.mf_cqi)
             .. " kind=" .. tostring(self.target.kind) .. " id=" .. tostring(self.target.id))
           return new_attack_step(leader.mf_cqi, self.target, {
@@ -3075,7 +3050,6 @@ function M.begin_turn()
         waiting_count = waiting_count + 1
       end
       task.waiting = false
-      task.manual_wait_turn = nil
       if type(task.reset_for_turn) == "function" then
         pcall(task.reset_for_turn, task)
       elseif task == lane.follow_task and type(task.reset) == "function" then
@@ -3377,9 +3351,9 @@ local function on_leader_finished_moving(context)
       trace("ignore finished moving for in-flight scripted mf=" .. tostring(mf_cqi))
       return
     end
+    -- 仅有残留 guard（延迟清理窗口内无匹配的在途 step）：按玩家手动移动处理
     scripted_move_guard[mf_cqi] = nil
-    trace("character finished moving is scripted mf=" .. tostring(mf_cqi))
-    return
+    trace("stale scripted guard cleared; treat finished moving as manual mf=" .. tostring(mf_cqi))
   end
   local ok_id, lid = pcall(function()
     return state.get_legion_by_mf(mf_cqi)
