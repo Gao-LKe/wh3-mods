@@ -7,6 +7,7 @@ local M = {}
 local env = {}
 local unpack_fn = unpack or table.unpack
 local active_session_id = 0
+local active_session = nil
 local unit_key_cache = {}
 
 local STEP_DELAY_MS = 100
@@ -25,6 +26,30 @@ local function safe_call(fn, ...)
     return res
   end
   return nil
+end
+
+-- cqi <= 0 一律视为无效
+local function valid_cqi(v)
+  local n = tonumber(v)
+  if n == nil or n ~= n or n <= 0 then
+    return nil
+  end
+  return n
+end
+
+-- 统一的安全 find_uicomponent 包装：查找不存在或底层抛错时返回 nil
+local function find_uic(root, ...)
+  local find_fn = env.find_uicomponent
+  if type(find_fn) ~= "function" then
+    return nil
+  end
+  return safe_call(find_fn, root, ...)
+end
+
+local function clear_active_session(session_id)
+  if active_session ~= nil and active_session.id == session_id then
+    active_session = nil
+  end
 end
 
 local function is_null_interface(obj)
@@ -78,6 +103,25 @@ end
 
 function M.cancel()
   active_session_id = active_session_id + 1
+  active_session = nil
+end
+
+-- 仅取消目标军队的模板招募会话；成功取消时通过原会话 on_status 提示并刷新 UI
+function M.cancel_for_force(mf_cqi)
+  local target_mf = valid_cqi(mf_cqi)
+  if target_mf == nil or active_session == nil or active_session.mf_cqi ~= target_mf then
+    return false
+  end
+  local session = active_session
+  active_session_id = active_session_id + 1
+  active_session = nil
+  if type(session.on_status) == "function" then
+    local msg = session.is_zh
+      and "该军队已裁撤，模板招募已停止"
+      or "Army disbanded; template recruitment stopped"
+    pcall(session.on_status, msg)
+  end
+  return true
 end
 
 -- ---------------- 军队与兵种读取 ----------------
@@ -175,16 +219,17 @@ function M.get_army_info(char_cqi, mf_cqi)
     return nil
   end
   local mf = nil
-  local target_mf = tonumber(mf_cqi)
-  if target_mf ~= nil and target_mf ~= 0 and type(cm.get_military_force_by_cqi) == "function" then
+  local target_mf = valid_cqi(mf_cqi)
+  if target_mf ~= nil and type(cm.get_military_force_by_cqi) == "function" then
     mf = safe_call(function()
       return cm:get_military_force_by_cqi(target_mf)
     end)
   end
   local character = nil
-  if char_cqi ~= nil and char_cqi ~= 0 and type(cm.get_character_by_cqi) == "function" then
+  local query_char_cqi = valid_cqi(char_cqi)
+  if query_char_cqi ~= nil and type(cm.get_character_by_cqi) == "function" then
     character = safe_call(function()
-      return cm:get_character_by_cqi(char_cqi)
+      return cm:get_character_by_cqi(query_char_cqi)
     end)
   end
   if is_null_interface(character) then
@@ -252,19 +297,28 @@ function M.get_army_info(char_cqi, mf_cqi)
   if type(culture) ~= "string" then
     culture = ""
   end
+  local resolved_mf_cqi = target_mf
+  if resolved_mf_cqi == nil then
+    resolved_mf_cqi = valid_cqi(safe_call(function()
+      return mf:command_queue_index()
+    end))
+  end
+  local resolved_char_cqi = valid_cqi(char_cqi)
+  if resolved_char_cqi == nil and (character ~= nil or general ~= nil) then
+    local char_obj = character or general
+    resolved_char_cqi = valid_cqi(safe_call(function()
+      return char_obj:cqi()
+    end))
+    if resolved_char_cqi == nil then
+      resolved_char_cqi = valid_cqi(safe_call(function()
+        return char_obj:command_queue_index()
+      end))
+    end
+  end
   return {
     mf = mf,
-    mf_cqi = target_mf or tonumber(safe_call(function()
-      return mf:command_queue_index()
-    end)),
-    char_cqi = tonumber(char_cqi)
-      or tonumber(safe_call(function()
-        return (character or general):cqi()
-      end))
-      or tonumber(safe_call(function()
-        return (character or general):command_queue_index()
-      end))
-      or 0,
+    mf_cqi = resolved_mf_cqi,
+    char_cqi = resolved_char_cqi or 0,
     character = character,
     general = general,
     faction = faction,
@@ -380,11 +434,10 @@ end
 
 local function get_recruitment_button()
   local core = env.core
-  local find_uic = env.find_uicomponent
   local root = core ~= nil and safe_call(function()
     return core:get_ui_root()
   end) or nil
-  if root == nil or find_uic == nil then
+  if root == nil or env.find_uicomponent == nil then
     return nil
   end
   local paths = {
@@ -394,10 +447,8 @@ local function get_recruitment_button()
     { "button_recruitment" },
   }
   for i = 1, #paths do
-    local ok, btn = pcall(function()
-      return find_uic(root, unpack_fn(paths[i]))
-    end)
-    if ok and btn ~= nil then
+    local btn = find_uic(root, unpack_fn(paths[i]))
+    if btn ~= nil then
       return btn
     end
   end
@@ -406,11 +457,10 @@ end
 
 local function get_recruitment_options()
   local core = env.core
-  local find_uic = env.find_uicomponent
   local root = core ~= nil and safe_call(function()
     return core:get_ui_root()
   end) or nil
-  if root == nil or find_uic == nil then
+  if root == nil or env.find_uicomponent == nil then
     return nil
   end
   local units_panel = find_uic(root, "units_panel")
@@ -418,13 +468,7 @@ local function get_recruitment_options()
     return nil
   end
   local main_panel = find_uic(units_panel, "main_units_panel") or units_panel
-  local ok, ro = pcall(function()
-    return find_uic(main_panel, "recruitment_docker", "recruitment_options")
-  end)
-  if ok then
-    return ro
-  end
-  return nil
+  return find_uic(main_panel, "recruitment_docker", "recruitment_options")
 end
 
 local function is_recruitment_panel_open()
@@ -434,7 +478,7 @@ local function is_recruitment_panel_open()
   end) ~= true then
     return false
   end
-  local lb = env.find_uicomponent ~= nil and env.find_uicomponent(ro, "recruitment_listbox") or nil
+  local lb = find_uic(ro, "recruitment_listbox")
   return lb ~= nil and safe_call(function()
     return lb:Visible()
   end) == true
@@ -472,32 +516,23 @@ end
 
 local function inspect_units_panel_queue()
   local core = env.core
-  local find_uic = env.find_uicomponent
   local root = core ~= nil and safe_call(function()
     return core:get_ui_root()
   end) or nil
-  if root == nil or find_uic == nil then
+  if root == nil or env.find_uicomponent == nil then
     return nil, {}
   end
-  local units_panel = safe_call(function()
-    return find_uic(root, "units_panel")
-  end)
+  local units_panel = find_uic(root, "units_panel")
   if units_panel == nil then
     return nil, {}
   end
-  local main_panel = safe_call(function()
-    return find_uic(units_panel, "main_units_panel")
-  end)
+  local main_panel = find_uic(units_panel, "main_units_panel")
   local container = nil
   if main_panel ~= nil then
-    container = safe_call(function()
-      return find_uic(main_panel, "units")
-    end)
+    container = find_uic(main_panel, "units")
   end
   if container == nil then
-    container = safe_call(function()
-      return find_uic(units_panel, "units")
-    end)
+    container = find_uic(units_panel, "units")
   end
   if container == nil then
     return nil, {}
@@ -554,7 +589,7 @@ local function is_card_recruitable(card)
   if state == "inactive" or state == "locked" or state == "disabled" then
     return false
   end
-  local locked_icon = env.find_uicomponent ~= nil and env.find_uicomponent(card, "icon_locked") or nil
+  local locked_icon = find_uic(card, "icon_locked")
   if locked_icon ~= nil and safe_call(function()
     return locked_icon:Visible()
   end) then
@@ -574,22 +609,32 @@ local SKIP_SUBTREES = {
   better_recruit_filter_bar = true,
 }
 
-local function find_cards_for_unit(target_key)
+local EMPTY_CARDS = {}
+
+-- 扫描一次招募列表，返回 unit_key -> cards 映射；单次 apply_template 内复用，点击后失效重建
+local function collect_cards_by_unit()
+  local cards_by_key = {}
   local ro = get_recruitment_options()
   if ro == nil or safe_call(function()
     return ro:Visible()
   end) ~= true then
-    return {}
+    return cards_by_key
   end
-  local find_uic = env.find_uicomponent
-  local listbox = find_uic ~= nil and find_uic(ro, "recruitment_listbox") or nil
+  local listbox = find_uic(ro, "recruitment_listbox")
   if listbox == nil or safe_call(function()
     return listbox:Visible()
   end) ~= true then
-    return {}
+    return cards_by_key
   end
   local UIComp = env.UIComponent
-  local found = {}
+  local function add_card(uk, entry)
+    local list = cards_by_key[uk]
+    if list == nil then
+      list = {}
+      cards_by_key[uk] = list
+    end
+    list[#list + 1] = entry
+  end
   local function scan(node, in_global, parent_id, depth)
     if node == nil or depth > 24 then
       return
@@ -615,15 +660,15 @@ local function find_cards_for_unit(target_key)
     if is_card_candidate then
       local uk = get_card_unit_key(node)
       if uk ~= nil then
-        if uk == target_key and is_card_recruitable(node) then
+        if is_card_recruitable(node) then
           local ok_p, _, y = pcall(function()
             return node:Position()
           end)
-          found[#found + 1] = {
+          add_card(uk, {
             card = node,
             is_global = is_glob,
             y = (ok_p and tonumber(y)) or 0,
-          }
+          })
         end
         return
       end
@@ -647,13 +692,15 @@ local function find_cards_for_unit(target_key)
     end
   end
   scan(listbox, false, "recruitment_options", 0)
-  table.sort(found, function(a, b)
-    if a.is_global ~= b.is_global then
-      return not a.is_global
-    end
-    return a.y < b.y
-  end)
-  return found
+  for _, list in pairs(cards_by_key) do
+    table.sort(list, function(a, b)
+      if a.is_global ~= b.is_global then
+        return not a.is_global
+      end
+      return a.y < b.y
+    end)
+  end
+  return cards_by_key
 end
 
 -- 对指定己方军队应用模板：按局部/全局招募卡异步点击补齐差额
@@ -678,7 +725,43 @@ function M.apply_template(opts)
 
   active_session_id = active_session_id + 1
   local my_session = active_session_id
-  local target_char_cqi = tonumber(opts.char_cqi) or tonumber(army.char_cqi) or 0
+  local target_char_cqi = valid_cqi(opts.char_cqi) or valid_cqi(army.char_cqi) or 0
+  local target_mf_cqi = valid_cqi(opts.mf_cqi) or valid_cqi(army.mf_cqi)
+    or valid_cqi(safe_call(function()
+      return army.mf:command_queue_index()
+    end)) or 0
+  if target_mf_cqi > 0 then
+    active_session = {
+      id = my_session,
+      mf_cqi = target_mf_cqi,
+      is_zh = is_zh,
+      on_status = on_status,
+    }
+  else
+    active_session = nil
+  end
+
+  local function end_session()
+    clear_active_session(my_session)
+  end
+
+  local function report_chain_error(err)
+    log("template chain error: " .. tostring(err))
+    pcall(on_status, "Error: " .. tostring(err))
+    end_session()
+  end
+
+  local function guarded(fn)
+    return function()
+      if my_session ~= active_session_id then
+        return
+      end
+      local ok, err = pcall(fn)
+      if not ok then
+        report_chain_error(err)
+      end
+    end
+  end
 
   local function proceed()
     if my_session ~= active_session_id then
@@ -696,6 +779,7 @@ function M.apply_template(opts)
       end
     end
     if #todo_queue == 0 then
+      end_session()
       on_status(T("当前军队已满足该模板，无需补招", "Army already matches template"))
       return
     end
@@ -706,6 +790,7 @@ function M.apply_template(opts)
       if btn == nil or safe_call(function()
         return btn:Visible()
       end) ~= true then
+        end_session()
         on_status(T("当前军队无法打开招募栏（可能位于不可招募状态）", "Cannot open recruitment panel for this army"))
         return
       end
@@ -713,6 +798,7 @@ function M.apply_template(opts)
         return btn:CurrentState()
       end) or ""
       if st == "inactive" or st == "locked" or st == "disabled" then
+        end_session()
         on_status(T("当前不可招募（可能位于敌方领土、海上或处于不可招募姿态）",
           "Cannot recruit right now (enemy territory, at sea, or invalid stance)"))
         return
@@ -723,11 +809,20 @@ function M.apply_template(opts)
     local skipped_count = 0
     local failed_keys = {}
     local idx = 1
+    local cards_cache = nil
+
+    local function get_cards_for_unit(uk)
+      if cards_cache == nil then
+        cards_cache = collect_cards_by_unit()
+      end
+      return cards_cache[uk] or EMPTY_CARDS
+    end
 
     local function finish()
       if my_session ~= active_session_id then
         return
       end
+      end_session()
       if recruited_count > 0 and skipped_count == 0 then
         on_status(T(
           string.format("完成：已加入招募队列 %d 队", recruited_count),
@@ -747,6 +842,7 @@ function M.apply_template(opts)
       log(string.format("template '%s' done: recruited=%d skipped=%d", tostring(tpl.name), recruited_count, skipped_count))
     end
 
+    local run_step
     local function step(try_global_only)
       if my_session ~= active_session_id then
         return
@@ -756,6 +852,7 @@ function M.apply_template(opts)
         return
       end
       if not is_recruitment_panel_open() then
+        end_session()
         on_status(T("招募栏已关闭，已停止自动招募", "Recruitment panel closed; stopped"))
         return
       end
@@ -763,10 +860,10 @@ function M.apply_template(opts)
       if failed_keys[uk] then
         skipped_count = skipped_count + 1
         idx = idx + 1
-        step(false)
+        run_step(false)
         return
       end
-      local candidates = find_cards_for_unit(uk)
+      local candidates = get_cards_for_unit(uk)
       local chosen = nil
       local has_global_fallback = false
       for i = 1, #candidates do
@@ -790,7 +887,7 @@ function M.apply_template(opts)
         failed_keys[uk] = true
         skipped_count = skipped_count + 1
         idx = idx + 1
-        step(false)
+        run_step(false)
         return
       end
 
@@ -802,21 +899,20 @@ function M.apply_template(opts)
         chosen.card:SimulateLClick()
         return true
       end)
+      -- 点击后招募队列/可用卡状态可能变化，失效缓存
+      cards_cache = nil
       if not clicked then
         if not try_global_only and not chosen.is_global and has_global_fallback then
-          step(true)
+          run_step(true)
         else
           failed_keys[uk] = true
           skipped_count = skipped_count + 1
           idx = idx + 1
-          step(false)
+          run_step(false)
         end
         return
       end
-      schedule(function()
-        if my_session ~= active_session_id then
-          return
-        end
+      schedule(guarded(function()
         local after_slots = select(1, inspect_units_panel_queue())
         local after_treasury = safe_call(function()
           return army.faction:treasury()
@@ -825,17 +921,18 @@ function M.apply_template(opts)
         if slot_grew or after_treasury < before_treasury then
           recruited_count = recruited_count + 1
           idx = idx + 1
-          step(false)
+          run_step(false)
         elseif not try_global_only and not chosen.is_global and has_global_fallback then
-          step(true)
+          run_step(true)
         else
           failed_keys[uk] = true
           skipped_count = skipped_count + 1
           idx = idx + 1
-          step(false)
+          run_step(false)
         end
-      end, STEP_DELAY_MS)
+      end), STEP_DELAY_MS)
     end
+    run_step = guarded(step)
 
     on_status(T(
       string.format("正在按模板补招（共需 %d 队）...", #todo_queue),
@@ -843,45 +940,29 @@ function M.apply_template(opts)
     ))
 
     if panel_open then
-      schedule(function()
-        local ok_s, err_s = pcall(function()
-          step(false)
-        end)
-        if not ok_s then
-          log("step error: " .. tostring(err_s))
-          on_status("Error: " .. tostring(err_s))
-        end
-      end, 10)
+      schedule(guarded(function()
+        step(false)
+      end), 10)
     else
-      schedule(function()
-        if my_session ~= active_session_id then
-          return
-        end
+      schedule(guarded(function()
         local btn = get_recruitment_button()
         if btn ~= nil then
           safe_call(function()
             btn:SimulateLClick()
           end)
         end
-        schedule(function()
-          if my_session ~= active_session_id then
-            return
-          end
+        schedule(guarded(function()
           if not is_recruitment_panel_open() then
+            end_session()
             on_status(T("无法打开招募栏（当前可能处于不可招募状态）", "Failed to open recruitment panel"))
             return
           end
-          local ok_s, err_s = pcall(function()
-            step(false)
-          end)
-          if not ok_s then
-            log("step error: " .. tostring(err_s))
-            on_status("Error: " .. tostring(err_s))
-          end
-        end, OPEN_DELAY_MS)
-      end, 10)
+          step(false)
+        end), OPEN_DELAY_MS)
+      end), 10)
     end
   end
+  local run_proceed = guarded(proceed)
 
   local cuim = env.cuim
   local has_sel_reader = cuim ~= nil and type(cuim.get_char_selected_cqi) == "function"
@@ -889,9 +970,9 @@ function M.apply_template(opts)
     if not has_sel_reader then
       return nil
     end
-    return safe_call(function()
+    return valid_cqi(safe_call(function()
       return cuim:get_char_selected_cqi()
-    end)
+    end))
   end
   local function select_target_cqi()
     if target_char_cqi > 0 and env.common ~= nil and type(env.common.call_context_command) == "function" then
@@ -906,16 +987,22 @@ function M.apply_template(opts)
     select_target_cqi()
   end
 
-  if not has_sel_reader or target_char_cqi <= 0 then
-    proceed()
+  if not has_sel_reader then
+    run_proceed()
+    return
+  end
+  if target_char_cqi <= 0 then
+    end_session()
+    on_status(T("无法确定目标角色，已停止模板招募", "Could not determine target character; template recruitment stopped"))
     return
   end
   if read_selected_cqi() == target_char_cqi then
-    proceed()
+    run_proceed()
     return
   end
 
   local attempts = 0
+  local run_wait
   local function wait_for_selection()
     if my_session ~= active_session_id then
       return
@@ -923,27 +1010,27 @@ function M.apply_template(opts)
     attempts = attempts + 1
     select_target_cqi()
     if read_selected_cqi() == target_char_cqi then
-      proceed()
+      run_proceed()
       return
     end
     if attempts >= 10 then
+      end_session()
       on_status(T("无法选中目标角色，请先手动选中该军队后重试", "Failed to select target character; select the army and retry"))
       return
     end
-    schedule(wait_for_selection, 80)
+    schedule(run_wait, 80)
   end
-  schedule(wait_for_selection, 80)
+  run_wait = guarded(wait_for_selection)
+  schedule(run_wait, 80)
 end
 
 
 -- ---------------- 模板业务动作（供 UI 调用） ----------------
 
 local state_ref = nil
-local forces_ref = nil
 
 function M.init(state_module, forces_module)
   state_ref = state_module
-  forces_ref = forces_module
 end
 
 function M.get_force_army(char_cqi, mf_cqi)
@@ -1076,10 +1163,13 @@ function M.apply_for_force(mf_cqi, char_cqi, tpl, opts)
   if army == nil then
     return false, { err_key = "menu_invalid_army" }
   end
+  local effective_char_cqi = valid_cqi(char_cqi) or valid_cqi(army.char_cqi) or 0
+  local effective_mf_cqi = valid_cqi(mf_cqi) or valid_cqi(army.mf_cqi) or 0
   local ok_apply, err_apply = pcall(M.apply_template, {
     army = army,
     tpl = tpl,
-    char_cqi = tonumber(char_cqi) or 0,
+    char_cqi = effective_char_cqi,
+    mf_cqi = effective_mf_cqi,
     is_zh = opts.is_zh == true,
     on_status = opts.on_status,
   })

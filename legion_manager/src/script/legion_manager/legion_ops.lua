@@ -269,6 +269,24 @@ local function get_anchor_info(anchor_mf_cqi)
   if mf_id == nil then
     return nil
   end
+  -- 优先直接按 mf_cqi 取将领与坐标，避免为单个锚点触发全部军队详情（HP/头像/CCO）构建
+  local cm = env.cm
+  if cm ~= nil then
+    local ok_f, mf = pcall(function()
+      return cm:get_military_force_by_cqi(mf_id)
+    end)
+    if ok_f and mf ~= nil then
+      local gen = safe_call(mf, "general_character")
+      if gen ~= nil then
+        local px, py = entity_pos(gen)
+        return {
+          pos_x = px or 0,
+          pos_y = py or 0,
+          province_key = char_province_key(gen),
+        }
+      end
+    end
+  end
   if forces_ref ~= nil and type(forces_ref.get_player_active_forces) == "function" then
     local ok, list = pcall(forces_ref.get_player_active_forces)
     if ok and type(list) == "table" then
@@ -284,26 +302,7 @@ local function get_anchor_info(anchor_mf_cqi)
       end
     end
   end
-  local cm = env.cm
-  if cm == nil then
-    return nil
-  end
-  local ok_f, mf = pcall(function()
-    return cm:get_military_force_by_cqi(mf_id)
-  end)
-  if not ok_f or mf == nil then
-    return nil
-  end
-  local gen = safe_call(mf, "general_character")
-  if gen == nil then
-    return nil
-  end
-  local px, py = entity_pos(gen)
-  return {
-    pos_x = px or 0,
-    pos_y = py or 0,
-    province_key = char_province_key(gen),
-  }
+  return nil
 end
 
 -- ---------------- 依赖注入与生命周期 ----------------
@@ -439,6 +438,170 @@ local function inspect_target(target)
   return { ok = false, reason = "inspect_failed", clear = false }
 end
 
+-- 单次规划范围内的只读缓存：引擎状态在同步规划期间不变，缓存 inspect/reach/prediction/扫描结果
+local function new_plan_cache()
+  return {
+    inspect = {},
+    reach = {},
+    region_candidates = {},
+    force_entries = nil,
+    predictions = {},
+    legion_scores = {},
+    force_scores = {},
+  }
+end
+
+local function target_cache_key(target)
+  if type(target) ~= "table" then
+    return "?"
+  end
+  return tostring(target.kind) .. ":" .. tostring(target.id) .. ":" .. tostring(target.char_cqi or "")
+end
+
+local function get_plan_player(cache)
+  if type(cache) == "table" then
+    if cache.player_loaded then
+      return cache.player_key, cache.player_faction
+    end
+    local key = get_player_key()
+    local faction = get_faction(key)
+    cache.player_key = key
+    cache.player_faction = faction
+    cache.player_loaded = true
+    return key, faction
+  end
+  local key = get_player_key()
+  return key, get_faction(key)
+end
+
+local function get_plan_war_list(player_faction, cache)
+  if type(cache) == "table" then
+    if cache.war_list_loaded then
+      return cache.war_list
+    end
+    cache.war_list = safe_call(player_faction, "factions_at_war_with")
+    cache.war_list_loaded = true
+    return cache.war_list
+  end
+  return safe_call(player_faction, "factions_at_war_with")
+end
+
+local function cached_inspect_target(target, cache)
+  if type(cache) ~= "table" then
+    return inspect_target(target)
+  end
+  if cache.inspect == nil then
+    cache.inspect = {}
+  end
+  local key = target_cache_key(target)
+  local hit = cache.inspect[key]
+  if hit == nil then
+    hit = inspect_target(target)
+    cache.inspect[key] = hit
+  end
+  return hit
+end
+
+local function cached_can_reach_now(legion_id, target, cache)
+  if type(cache) ~= "table" then
+    local ok_r, can = pcall(orders_ref.can_reach_target_now, legion_id, target)
+    return ok_r and can == true
+  end
+  if cache.reach == nil then
+    cache.reach = {}
+  end
+  local key = tostring(legion_id) .. "|" .. target_cache_key(target)
+  local hit = cache.reach[key]
+  if hit == nil then
+    local ok_r, can = pcall(orders_ref.can_reach_target_now, legion_id, target)
+    hit = ok_r and can == true
+    cache.reach[key] = hit
+  end
+  return hit
+end
+
+local function cached_prediction(legion_id, cand, cache)
+  if orders_ref == nil or type(orders_ref.get_legion_target_prediction) ~= "function" then
+    return nil
+  end
+  local target = { kind = cand.kind, id = cand.id }
+  if type(cache) == "table" then
+    if cache.predictions == nil then
+      cache.predictions = {}
+    end
+    local key = tostring(legion_id) .. "|" .. tostring(cand.kind) .. ":" .. tostring(cand.id)
+    local hit = cache.predictions[key]
+    if hit ~= nil then
+      if hit == false then
+        return nil
+      end
+      return hit
+    end
+    local ok_p, res = pcall(orders_ref.get_legion_target_prediction, legion_id, target)
+    if ok_p and type(res) == "table" and res.available == true and type(res.ratio) == "number" then
+      cache.predictions[key] = res
+      return res
+    end
+    cache.predictions[key] = false
+    return nil
+  end
+  local ok_p, res = pcall(orders_ref.get_legion_target_prediction, legion_id, target)
+  if ok_p and type(res) == "table" and res.available == true and type(res.ratio) == "number" then
+    return res
+  end
+  return nil
+end
+
+local function cached_legion_score(legion_id, cache)
+  if orders_ref == nil or type(orders_ref.estimate_legion_score) ~= "function" then
+    return 0
+  end
+  if type(cache) == "table" then
+    if cache.legion_scores == nil then
+      cache.legion_scores = {}
+    end
+    local key = tostring(legion_id)
+    local hit = cache.legion_scores[key]
+    if hit ~= nil then
+      return hit
+    end
+    local ok_ls, v = pcall(orders_ref.estimate_legion_score, legion_id)
+    local score = (ok_ls and type(v) == "number") and v or 0
+    cache.legion_scores[key] = score
+    return score
+  end
+  local ok_ls, v = pcall(orders_ref.estimate_legion_score, legion_id)
+  if ok_ls and type(v) == "number" then
+    return v
+  end
+  return 0
+end
+
+local function cached_force_score(cand, cache)
+  if orders_ref == nil or type(orders_ref.estimate_force_score) ~= "function" then
+    return 0
+  end
+  if type(cache) == "table" then
+    if cache.force_scores == nil then
+      cache.force_scores = {}
+    end
+    local key = tostring(cand.kind) .. ":" .. tostring(cand.id)
+    local hit = cache.force_scores[key]
+    if hit ~= nil then
+      return hit
+    end
+    local ok_es, v = pcall(orders_ref.estimate_force_score, cand.mf, cand.gen)
+    local score = (ok_es and type(v) == "number") and v or 0
+    cache.force_scores[key] = score
+    return score
+  end
+  local ok_es, v = pcall(orders_ref.estimate_force_score, cand.mf, cand.gen)
+  if ok_es and type(v) == "number" then
+    return v
+  end
+  return 0
+end
+
 local function target_error_key(reason)
   local r = tostring(reason or "")
   if r == "" or r == "bad_target" then
@@ -521,14 +684,26 @@ local function candidate_before(a, b)
   return sa < sb
 end
 
-local function collect_enemy_region_candidates(province_key, ax, ay)
+local function collect_enemy_region_candidates(province_key, ax, ay, cache)
+  local cache_key = nil
+  if type(cache) == "table" then
+    if cache.region_candidates == nil then
+      cache.region_candidates = {}
+    end
+    cache_key = tostring(province_key) .. "|" .. tostring(ax) .. "," .. tostring(ay)
+    if cache.region_candidates[cache_key] ~= nil then
+      return cache.region_candidates[cache_key]
+    end
+  end
   local candidates = {}
-  local player_key = get_player_key()
-  local player_faction = get_faction(player_key)
+  local player_key, player_faction = get_plan_player(cache)
   if player_faction == nil or type(province_key) ~= "string" or province_key == "" then
+    if cache_key ~= nil then
+      cache.region_candidates[cache_key] = candidates
+    end
     return candidates
   end
-  local war_list = safe_call(player_faction, "factions_at_war_with")
+  local war_list = get_plan_war_list(player_faction, cache)
   for_each_item(war_list, function(enemy_faction)
     local region_list = safe_call(enemy_faction, "region_list")
     for_each_item(region_list, function(region)
@@ -554,7 +729,7 @@ local function collect_enemy_region_candidates(province_key, ax, ay)
         return
       end
       local target = { kind = "region", id = rkey }
-      local check = inspect_target(target)
+      local check = cached_inspect_target(target, cache)
       if not check.ok then
         return
       end
@@ -569,20 +744,19 @@ local function collect_enemy_region_candidates(province_key, ax, ay)
       }
     end)
   end)
+  if cache_key ~= nil then
+    cache.region_candidates[cache_key] = candidates
+  end
   return candidates
 end
 
-local function collect_enemy_force_candidates(province_key, ax, ay, opts)
-  local candidates = {}
-  opts = type(opts) == "table" and opts or {}
-  local player_key = get_player_key()
-  local player_faction = get_faction(player_key)
-  if player_faction == nil or type(province_key) ~= "string" or province_key == "" then
-    return candidates
+-- 单次规划内仅全量遍历一次所有敌方军队，后续按省份/可见性过滤复用
+local function get_enemy_force_entries(player_key, player_faction, cache)
+  if type(cache) == "table" and cache.force_entries ~= nil then
+    return cache.force_entries
   end
-  local visible_only = opts.visible_only ~= false
-  local skip_in_settlement = opts.skip_in_settlement ~= false
-  local war_list = safe_call(player_faction, "factions_at_war_with")
+  local entries = {}
+  local war_list = get_plan_war_list(player_faction, cache)
   for_each_item(war_list, function(enemy_faction)
     local mf_list = safe_call(enemy_faction, "military_force_list")
     for_each_item(mf_list, function(mf)
@@ -594,56 +768,94 @@ local function collect_enemy_force_candidates(province_key, ax, ay, opts)
         return
       end
       local region = safe_call(gen, "region")
-      if region == nil or safe_call(region, "province_name") ~= province_key then
+      if region == nil then
         return
       end
-      -- 驻城军不作出兵 force 候选，交由对应敌城 region 目标处理
-      if skip_in_settlement and safe_call(gen, "in_settlement") == true then
+      local province_key = safe_call(region, "province_name")
+      if type(province_key) ~= "string" or province_key == "" then
         return
       end
-      if visible_only then
-        local ok_vis, visible = pcall(function()
-          return gen:is_visible_to_faction(player_key)
-        end)
-        if not ok_vis or visible ~= true then
-          return
-        end
-      end
-      local mf_cqi = to_int(safe_call(mf, "command_queue_index"))
-      if mf_cqi == nil then
-        return
-      end
-      local char_cqi = char_cqi_of(gen)
-      if char_cqi == nil then
-        return
-      end
-      local target = { kind = "force", id = mf_cqi, char_cqi = char_cqi }
-      local check = inspect_target(target)
-      if not check.ok then
-        -- 非可见扫描（仅用于探测隐匿敌军）允许 inspect 的 invisible 判定
-        if visible_only or check.reason ~= "invisible" then
-          return
-        end
-      end
-      local gx, gy = logical_pos(gen)
-      candidates[#candidates + 1] = {
-        kind = "force",
-        id = mf_cqi,
-        char_cqi = char_cqi,
-        target = target,
-        dist_sq = distance_or_big(ax, ay, gx, gy),
-        sort_id = tostring(mf_cqi),
+      entries[#entries + 1] = {
         mf = mf,
         gen = gen,
+        province_key = province_key,
       }
     end)
   end)
+  if type(cache) == "table" then
+    cache.force_entries = entries
+  end
+  return entries
+end
+
+local function collect_enemy_force_candidates(province_key, ax, ay, opts, cache)
+  local candidates = {}
+  opts = type(opts) == "table" and opts or {}
+  local player_key, player_faction = get_plan_player(cache)
+  if player_faction == nil or type(province_key) ~= "string" or province_key == "" then
+    return candidates
+  end
+  local visible_only = opts.visible_only ~= false
+  local skip_in_settlement = opts.skip_in_settlement ~= false
+  local entries = get_enemy_force_entries(player_key, player_faction, cache)
+  for i = 1, #entries do
+    local entry = entries[i]
+    if entry.province_key == province_key then
+      local gen = entry.gen
+      -- 驻城军不作出兵 force 候选，交由对应敌城 region 目标处理
+      if not skip_in_settlement or safe_call(gen, "in_settlement") ~= true then
+        local visible = true
+        if visible_only then
+          if entry.visible == nil then
+            local ok_vis, vis = pcall(function()
+              return gen:is_visible_to_faction(player_key)
+            end)
+            entry.visible = ok_vis and vis == true
+          end
+          visible = entry.visible
+        end
+        if visible then
+          if entry.mf_cqi == nil then
+            entry.mf_cqi = to_int(safe_call(entry.mf, "command_queue_index")) or false
+          end
+          local mf_cqi = entry.mf_cqi or nil
+          if mf_cqi ~= nil then
+            if entry.char_cqi == nil then
+              entry.char_cqi = char_cqi_of(gen) or false
+            end
+            local char_cqi = entry.char_cqi or nil
+            if char_cqi ~= nil then
+              local target = { kind = "force", id = mf_cqi, char_cqi = char_cqi }
+              local check = cached_inspect_target(target, cache)
+              if check.ok or (not visible_only and check.reason == "invisible") then
+                if entry.pos_done ~= true then
+                  entry.pos_x, entry.pos_y = logical_pos(gen)
+                  entry.pos_done = true
+                end
+                candidates[#candidates + 1] = {
+                  kind = "force",
+                  id = mf_cqi,
+                  char_cqi = char_cqi,
+                  target = target,
+                  dist_sq = distance_or_big(ax, ay, entry.pos_x, entry.pos_y),
+                  sort_id = tostring(mf_cqi),
+                  mf = entry.mf,
+                  gen = gen,
+                }
+              end
+            end
+          end
+        end
+      end
+    end
+  end
   return candidates
 end
 
 local function collect_province_targets(province_key, ax, ay, kinds, opts)
   local candidates = {}
   opts = type(opts) == "table" and opts or {}
+  local cache = opts.cache
   local want_force = kinds == nil
   local want_region = kinds == nil
   if kinds ~= nil then
@@ -655,8 +867,24 @@ local function collect_province_targets(province_key, ax, ay, kinds, opts)
       end
     end
   end
+  local visible_only = opts.visible_only ~= false
+  local skip_in_settlement = opts.skip_in_settlement ~= false
+  local legion_id = opts.legion_id
+  local cache_key = nil
+  if type(cache) == "table" then
+    if cache.candidate_lists == nil then
+      cache.candidate_lists = {}
+    end
+    cache_key = tostring(province_key) .. "|" .. tostring(ax) .. "," .. tostring(ay)
+      .. "|" .. tostring(want_force) .. "|" .. tostring(want_region)
+      .. "|" .. tostring(visible_only) .. "|" .. tostring(skip_in_settlement)
+      .. "|" .. tostring(legion_id)
+    if cache.candidate_lists[cache_key] ~= nil then
+      return cache.candidate_lists[cache_key]
+    end
+  end
   if want_region then
-    local regions = collect_enemy_region_candidates(province_key, ax, ay)
+    local regions = collect_enemy_region_candidates(province_key, ax, ay, cache)
     for i = 1, #regions do
       candidates[#candidates + 1] = regions[i]
     end
@@ -665,21 +893,22 @@ local function collect_province_targets(province_key, ax, ay, kinds, opts)
     local forces = collect_enemy_force_candidates(province_key, ax, ay, {
       visible_only = opts.visible_only,
       skip_in_settlement = opts.skip_in_settlement,
-    })
+    }, cache)
     for i = 1, #forces do
       candidates[#candidates + 1] = forces[i]
     end
   end
   -- 本回合攻击可达性：能打到的目标排在前面，同层再按欧式距离
-  local legion_id = opts.legion_id
   if legion_id ~= nil and orders_ref ~= nil and type(orders_ref.can_reach_target_now) == "function" then
     for i = 1, #candidates do
       local cand = candidates[i]
-      local ok_r, can = pcall(orders_ref.can_reach_target_now, legion_id, cand.target)
-      cand.can_reach_now = ok_r and can == true
+      cand.can_reach_now = cached_can_reach_now(legion_id, cand.target, cache)
     end
   end
   table.sort(candidates, candidate_before)
+  if cache_key ~= nil then
+    cache.candidate_lists[cache_key] = candidates
+  end
   return candidates
 end
 
@@ -770,17 +999,8 @@ local function combat_style_threshold(legion)
   return COMBAT_STYLE_THRESHOLDS[style] or COMBAT_STYLE_THRESHOLDS[DEFAULT_COMBAT_STYLE]
 end
 
-local function evaluate_target_candidate(legion_id, cand, fallback_state, win_ratio_min)
-  local prediction = nil
-  if orders_ref ~= nil and type(orders_ref.get_legion_target_prediction) == "function" then
-    local ok_p, res = pcall(orders_ref.get_legion_target_prediction, legion_id, {
-      kind = cand.kind,
-      id = cand.id,
-    })
-    if ok_p and type(res) == "table" and res.available == true and type(res.ratio) == "number" then
-      prediction = res
-    end
-  end
+local function evaluate_target_candidate(legion_id, cand, fallback_state, win_ratio_min, cache)
+  local prediction = cached_prediction(legion_id, cand, cache)
   if prediction ~= nil then
     local effective = effective_win_ratio(prediction)
     cand.prediction = prediction
@@ -799,22 +1019,9 @@ local function evaluate_target_candidate(legion_id, cand, fallback_state, win_ra
   end
   -- 敌军原版预判不可用：回退自定义全军团评分
   if fallback_state.legion_score == nil then
-    local legion_score = 0
-    if orders_ref ~= nil and type(orders_ref.estimate_legion_score) == "function" then
-      local ok_ls, v = pcall(orders_ref.estimate_legion_score, legion_id)
-      if ok_ls and type(v) == "number" then
-        legion_score = v
-      end
-    end
-    fallback_state.legion_score = legion_score
+    fallback_state.legion_score = cached_legion_score(legion_id, cache)
   end
-  local enemy_score = 0
-  if orders_ref ~= nil and type(orders_ref.estimate_force_score) == "function" then
-    local ok_es, v = pcall(orders_ref.estimate_force_score, cand.mf, cand.gen)
-    if ok_es and type(v) == "number" then
-      enemy_score = v
-    end
-  end
+  local enemy_score = cached_force_score(cand, cache)
   log("target eval fallback legion=" .. tostring(legion_id) .. " force=" .. tostring(cand.id)
     .. " score=" .. tostring(fallback_state.legion_score) .. " vs " .. tostring(enemy_score))
   if enemy_score <= 0 then
@@ -824,14 +1031,14 @@ local function evaluate_target_candidate(legion_id, cand, fallback_state, win_ra
 end
 
 -- 规则：候选已按距离升序；敌军与敌城都要过“打得过”判定，取最近的可打目标
-local function select_combat_target(legion_id, candidates, win_ratio_min)
+local function select_combat_target(legion_id, candidates, win_ratio_min, cache)
   local fallback_state = {}
   local saw_unwinnable = false
   if type(candidates) == "table" then
     for i = 1, #candidates do
       local cand = candidates[i]
       if type(cand) == "table" and (cand.kind == "force" or cand.kind == "region") then
-        if evaluate_target_candidate(legion_id, cand, fallback_state, win_ratio_min) then
+        if evaluate_target_candidate(legion_id, cand, fallback_state, win_ratio_min, cache) then
           return cand, { all_too_strong = false }
         end
         saw_unwinnable = true
@@ -853,12 +1060,14 @@ local function plan_garrison(legion_id, province_key)
   end
   local lx, ly = get_leader_logical_pos(leader)
   local win_ratio_min = combat_style_threshold(legion)
+  local cache = new_plan_cache()
   local candidates = collect_province_targets(province_key, lx, ly, { "force", "region" }, {
     visible_only = true,
     skip_in_settlement = true,
     legion_id = legion_id,
+    cache = cache,
   })
-  local chosen, choose_info = select_combat_target(legion_id, candidates, win_ratio_min)
+  local chosen, choose_info = select_combat_target(legion_id, candidates, win_ratio_min, cache)
   if chosen ~= nil then
     set_legion_target_status(legion_id, nil)
     log("garrison legion=" .. tostring(legion_id) .. " prov=" .. tostring(province_key)
@@ -882,7 +1091,8 @@ local function plan_garrison(legion_id, province_key)
     if not all_too_strong then
       notify_status("orders_standby")
     end
-    return { msg = "ok_standby", notified = all_too_strong or true }
+    -- all_too_strong 时已提示 orders_no_winning_target，否则已提示 orders_standby
+    return { msg = "ok_standby", notified = true }
   end
   local pos = find_province_defend_pos(province_key)
   if pos == nil then
@@ -903,6 +1113,7 @@ local function plan_conquer(legion_id, province_key)
   end
   local lx, ly = get_leader_logical_pos(leader)
   local win_ratio_min = combat_style_threshold(legion)
+  local cache = new_plan_cache()
   local directive = legion.directive or {}
   local chain = {}
   if type(directive.chain_provinces) == "table" then
@@ -943,9 +1154,10 @@ local function plan_conquer(legion_id, province_key)
       visible_only = true,
       skip_in_settlement = true,
       legion_id = legion_id,
+      cache = cache,
     })
     if #visible > 0 then
-      local cand, choose_info = select_combat_target(legion_id, visible, win_ratio_min)
+      local cand, choose_info = select_combat_target(legion_id, visible, win_ratio_min, cache)
       if cand ~= nil then
         set_legion_target_status(legion_id, nil)
         log("conquer legion=" .. tostring(legion_id) .. " prov=" .. tostring(current)
@@ -973,6 +1185,7 @@ local function plan_conquer(legion_id, province_key)
       visible_only = false,
       skip_in_settlement = true,
       legion_id = legion_id,
+      cache = cache,
     })
     if #hidden > 0 then
       log("conquer legion=" .. tostring(legion_id) .. " prov=" .. tostring(current)
@@ -1011,9 +1224,10 @@ local function plan_conquer(legion_id, province_key)
           visible_only = true,
           skip_in_settlement = true,
           legion_id = legion_id,
+          cache = cache,
         })
         if #next_cands > 0 then
-          local next_cand, next_info = select_combat_target(legion_id, next_cands, win_ratio_min)
+          local next_cand, next_info = select_combat_target(legion_id, next_cands, win_ratio_min, cache)
           if next_cand ~= nil then
             local d = next_cand.dist_sq or BIG_DISTANCE
             if best_pk == nil or d < best_dist or (d == best_dist and tostring(npk) < tostring(best_pk)) then
@@ -1194,7 +1408,11 @@ function M.set_idle_legion(legion_id)
     return false
   end
   local ok, res = pcall(state_ref.set_legion_directive, legion_id, { mode = "none" })
-  return ok and res == true
+  if ok and res == true then
+    M.cancel_legion_orders(legion_id)
+    return true
+  end
+  return false
 end
 
 function M.follow_legion(legion_id)
@@ -1451,17 +1669,17 @@ end
 
 function M.get_player_provinces(anchor_mf_cqi)
   local result = {}
+  if anchor_mf_cqi == nil then
+    return result
+  end
   local player_key = get_player_key()
   local faction = get_faction(player_key)
   if faction == nil then
     return result
   end
-  local hops = nil
-  if anchor_mf_cqi ~= nil then
-    hops = get_nearby_provinces_map(anchor_mf_cqi, NEARBY_PROVINCE_HOPS)
-    if hops == nil then
-      return result
-    end
+  local hops = get_nearby_provinces_map(anchor_mf_cqi, NEARBY_PROVINCE_HOPS)
+  if hops == nil then
+    return result
   end
   local region_list = safe_call(faction, "region_list")
   local by_key = {}
@@ -1499,13 +1717,16 @@ end
 
 function M.get_nearby_enemy_forces(anchor_mf_cqi)
   local result = {}
+  if anchor_mf_cqi == nil then
+    return result
+  end
   local player_key = get_player_key()
   local player_faction = get_faction(player_key)
   if player_faction == nil then
     return result
   end
   local hops, ax, ay = get_nearby_provinces_map(anchor_mf_cqi, NEARBY_PROVINCE_HOPS)
-  if anchor_mf_cqi ~= nil and hops == nil then
+  if hops == nil then
     return result
   end
   local war_list = safe_call(player_faction, "factions_at_war_with")
@@ -1531,7 +1752,7 @@ function M.get_nearby_enemy_forces(anchor_mf_cqi)
         return
       end
       local province_key = char_province_key(gen)
-      if hops ~= nil and (province_key == "" or hops[province_key] == nil) then
+      if province_key == "" or hops[province_key] == nil then
         return
       end
       local mf_cqi = to_int(safe_call(mf, "command_queue_index"))
@@ -1539,7 +1760,7 @@ function M.get_nearby_enemy_forces(anchor_mf_cqi)
         return
       end
       local ex, ey = entity_pos(gen)
-      local d = (ax ~= nil and ay ~= nil and ex ~= nil and ey ~= nil) and dist_sq(ax, ay, ex, ey) or 0
+      local d = (ax ~= nil and ay ~= nil and ex ~= nil and ey ~= nil) and dist_sq(ax, ay, ex, ey) or BIG_DISTANCE
       local unit_count = tonumber(safe_call(safe_call(mf, "unit_list"), "num_items")) or 0
       result[#result + 1] = {
         kind = "force",
@@ -1564,13 +1785,16 @@ end
 
 function M.get_nearby_enemy_provinces(anchor_mf_cqi)
   local result = {}
+  if anchor_mf_cqi == nil then
+    return result
+  end
   local player_key = get_player_key()
   local player_faction = get_faction(player_key)
   if player_faction == nil then
     return result
   end
   local hops, ax, ay = get_nearby_provinces_map(anchor_mf_cqi, NEARBY_PROVINCE_HOPS)
-  if anchor_mf_cqi ~= nil and hops == nil then
+  if hops == nil then
     return result
   end
   local war_list = safe_call(player_faction, "factions_at_war_with")
@@ -1642,8 +1866,7 @@ function M.on_player_turn_start()
     return 0
   end
   local actions = 0
-  for i = 1, #legions do
-    local legion = legions[i]
+  local function process_legion(legion)
     local directive = legion.directive or { mode = "none" }
     if (directive.mode == "garrison" or directive.mode == "conquer")
       and type(directive.province_key) == "string" and directive.province_key ~= "" then
@@ -1726,6 +1949,14 @@ function M.on_player_turn_start()
       end
     end
   end
+  for i = 1, #legions do
+    local legion = legions[i]
+    local ok_legion, err_legion = pcall(process_legion, legion)
+    if not ok_legion then
+      local lid = type(legion) == "table" and legion.id or nil
+      log("turn_start legion failed id=" .. tostring(lid) .. " err=" .. tostring(err_legion))
+    end
+  end
   log("turn_start actions=" .. tostring(actions) .. " legions=" .. tostring(#legions))
   return actions
 end
@@ -1754,11 +1985,11 @@ function M.on_post_battle()
   log("post_battle legion=" .. tostring(legion_id) .. " mode=" .. tostring(directive.mode)
     .. " prov=" .. tostring(directive.province_key))
   local plan_handled = false
-  local plan_notified = false
+  local follow_executed = false
   if directive.mode == "attack" then
     -- 攻击敌军打完仗后：自动转回默认态「跟随主帅」
     clear_legion_directive_if_needed(legion_id)
-    log("post_battle attack cleared -> follow legion=" .. tostring(legion_id))
+    log("post_battle attack cleared legion=" .. tostring(legion_id))
   elseif directive.mode == "conquer" and type(directive.province_key) == "string" and directive.province_key ~= "" then
     -- 攻占战后复用统一规划：可直接转下一省 / 遇隐匿敌军待命 / 全清结束
     plan_handled = true
@@ -1767,8 +1998,10 @@ function M.on_post_battle()
       log("post_battle plan_conquer legion=" .. tostring(legion_id)
         .. " action=" .. tostring(type(plan) == "table" and plan.action)
         .. " msg=" .. tostring(type(plan) == "table" and plan.msg))
-      execute_plan(legion_id, plan)
-      plan_notified = type(plan) == "table" and plan.notified == true
+      local executed = execute_plan(legion_id, plan)
+      if executed and type(plan) == "table" and plan.action == "follow" then
+        follow_executed = true
+      end
     else
       log("post_battle plan_conquer failed: " .. tostring(plan))
     end
@@ -1780,8 +2013,10 @@ function M.on_post_battle()
       log("post_battle plan_garrison legion=" .. tostring(legion_id)
         .. " action=" .. tostring(type(plan) == "table" and plan.action)
         .. " msg=" .. tostring(type(plan) == "table" and plan.msg))
-      execute_plan(legion_id, plan)
-      plan_notified = type(plan) == "table" and plan.notified == true
+      local executed = execute_plan(legion_id, plan)
+      if executed and type(plan) == "table" and plan.action == "follow" then
+        follow_executed = true
+      end
     else
       log("post_battle plan_garrison failed: " .. tostring(plan))
     end
@@ -1791,9 +2026,12 @@ function M.on_post_battle()
   if not plan_handled and has_pending_follow_changes(legion_id)
     and orders_ref ~= nil and type(orders_ref.execute_follow) == "function" then
     log("post_battle follow legion=" .. tostring(legion_id))
-    pcall(orders_ref.execute_follow, legion_id)
+    local ok_follow = pcall(orders_ref.execute_follow, legion_id)
+    if ok_follow then
+      follow_executed = true
+    end
   end
-  if not plan_notified then
+  if follow_executed then
     notify_status("orders_post_battle_follow")
   end
   return true

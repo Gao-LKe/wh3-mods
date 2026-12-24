@@ -6,15 +6,21 @@ local M = {}
 
 local env = {}
 local state_ref = nil
-local forces_ref = nil
 local orders_ref = nil
 local templates_ref = nil
 local unpack_fn = unpack or table.unpack
+local recruit_session_id = 0
 
 local function log(msg)
   local out_fn = env.out
   if type(out_fn) == "function" then
     pcall(out_fn, "[legion_manager][native_ops] " .. tostring(msg))
+  end
+end
+
+local function call_cb(fn, ...)
+  if type(fn) == "function" then
+    pcall(fn, ...)
   end
 end
 
@@ -65,16 +71,23 @@ end
 
 function M.init(state_module, forces_module, orders_module, templates_module)
   state_ref = state_module
-  forces_ref = forces_module
   orders_ref = orders_module
   templates_ref = templates_module
 end
+
+-- 取消正在进行的原版招募轮询链（发起新会话或其它动作时调用）
+function M.cancel_recruit()
+  recruit_session_id = recruit_session_id + 1
+end
+
+M.cancel = M.cancel_recruit
 
 function M.select_force(char_cqi)
   char_cqi = tonumber(char_cqi) or 0
   if char_cqi <= 0 then
     return false
   end
+  M.cancel_recruit()
   local common = env.common
   if common ~= nil and type(common.call_context_command) == "function" then
     local ok = pcall(function()
@@ -90,16 +103,24 @@ function M.open_recruit(char_cqi, native_button_id, callbacks)
   local on_close = type(callbacks.on_close) == "function" and callbacks.on_close or function() end
   local on_status = type(callbacks.on_status) == "function" and callbacks.on_status or function() end
   local on_refresh = type(callbacks.on_refresh) == "function" and callbacks.on_refresh or function() end
-  if char_cqi == nil or char_cqi == 0 then
+  recruit_session_id = recruit_session_id + 1
+  local my_session = recruit_session_id
+  char_cqi = tonumber(char_cqi) or 0
+  if char_cqi <= 0 then
     return
   end
   native_button_id = native_button_id or "button_recruitment"
-  local common = env.common
-  if common ~= nil and type(common.call_context_command) == "function" then
-    pcall(function()
-      common.call_context_command("CcoCampaignCharacter", char_cqi, "Select(false)")
-    end)
+  local function select_character()
+    local common = env.common
+    if common ~= nil and type(common.call_context_command) == "function" then
+      pcall(function()
+        common.call_context_command("CcoCampaignCharacter", char_cqi, "Select(false)")
+      end)
+      return true
+    end
+    return false
   end
+  select_character()
   local function debug_trace(msg)
     if not debug_enabled() then
       return
@@ -139,6 +160,9 @@ function M.open_recruit(char_cqi, native_button_id, callbacks)
   end
 
   local function dump_army_buttons(root)
+    if not debug_enabled() then
+      return
+    end
     if root == nil or env.find_uicomponent == nil then
       return
     end
@@ -244,18 +268,48 @@ function M.open_recruit(char_cqi, native_button_id, callbacks)
 
   local max_attempts = 10
   local poll_interval = 0.15
+  local SELECT_RETRY_EVERY = 3
+
+  local function notify_failure(sel_failed, state_disabled)
+    if sel_failed then
+      call_cb(on_status, "status_recruit_select_failed")
+    elseif state_disabled then
+      if native_button_id == "button_renown" then
+        call_cb(on_status, "status_no_elite_available")
+      else
+        call_cb(on_status, "status_recruit_disabled")
+      end
+    elseif native_button_id == "button_renown" then
+      call_cb(on_status, "status_no_elite_available")
+    else
+      call_cb(on_status, "status_recruit_unavailable")
+    end
+    call_cb(on_refresh)
+  end
 
   local function schedule_try(fn, delay)
+    local function guarded_fn()
+      if my_session ~= recruit_session_id then
+        return
+      end
+      local ok, err = pcall(fn)
+      if not ok then
+        log("recruit callback error: " .. tostring(err))
+        if my_session == recruit_session_id then
+          notify_failure(false, false)
+        end
+      end
+    end
     local cm = env.cm
     if cm ~= nil and type(cm.callback) == "function" then
       local ok = pcall(function()
-        cm:callback(fn, delay)
+        cm:callback(guarded_fn, delay)
       end)
       if ok then
         return
       end
     end
-    defer(fn)
+    defer(guarded_fn)
   end
 
   local function read_selected_cqi()
@@ -267,7 +321,7 @@ function M.open_recruit(char_cqi, native_button_id, callbacks)
       return cuim:get_char_selected_cqi()
     end)
     if ok then
-      return val, true
+      return tonumber(val), true
     end
     return nil, false
   end
@@ -318,20 +372,38 @@ function M.open_recruit(char_cqi, native_button_id, callbacks)
 
   local attempt = 0
   local dumped = false
+  local last_select_attempt = 0
   local function try_click()
+    if my_session ~= recruit_session_id then
+      return
+    end
     attempt = attempt + 1
     local core = env.core
-    local root = core ~= nil and type(core.get_ui_root) == "function" and core:get_ui_root() or nil
+    local root = nil
+    if core ~= nil and type(core.get_ui_root) == "function" then
+      local ok_root, root_val = pcall(function()
+        return core:get_ui_root()
+      end)
+      if ok_root then
+        root = root_val
+      end
+    end
     local btn, path_idx, resolved_id = find_native_button(root)
     local visible = false
     if btn ~= nil then
       visible = read_method(btn, "Visible", false, true) == true
     end
     local state = btn ~= nil and read_method(btn, "CurrentState", "") or ""
+    local state_unavailable = state == "inactive" or state == "locked" or state == "disabled"
     local selected, has_sel_api = read_selected_cqi()
     local sel_match = true
     if has_sel_api then
       sel_match = selected == char_cqi
+      if not sel_match and attempt < max_attempts
+        and (attempt - last_select_attempt) >= SELECT_RETRY_EVERY then
+        last_select_attempt = attempt
+        select_character()
+      end
     end
     local info = "char=" .. tostring(char_cqi) .. " button=" .. tostring(native_button_id)
       .. " resolved=" .. tostring(resolved_id)
@@ -340,7 +412,7 @@ function M.open_recruit(char_cqi, native_button_id, callbacks)
       .. " selected=" .. tostring(selected)
       .. " found=" .. tostring(btn ~= nil) .. " visible=" .. tostring(visible)
       .. " state=" .. tostring(state)
-    if not dumped and native_button_id == "button_renown" and (btn == nil or not visible) then
+    if not dumped and debug_enabled() and native_button_id == "button_renown" and (btn == nil or not visible) then
       dumped = true
       debug_trace("dump start found=" .. tostring(btn ~= nil)
         .. " id=" .. tostring(btn ~= nil and safe_comp_id(btn) or "-")
@@ -348,13 +420,19 @@ function M.open_recruit(char_cqi, native_button_id, callbacks)
         .. " raw=" .. tostring(btn ~= nil and read_method(btn, "Visible", nil) or nil))
       dump_army_buttons(root)
     end
-    if btn ~= nil and visible and sel_match then
+    if btn ~= nil and visible and sel_match and not state_unavailable then
       debug_trace(info .. " click")
-      on_close()
-      pcall(function()
-        btn:SimulateLClick()
+      call_cb(on_close)
+      if my_session ~= recruit_session_id then
+        return
+      end
+      local ok_click, click_res = pcall(function()
+        return btn:SimulateLClick()
       end)
-      return
+      if ok_click and click_res ~= false then
+        return
+      end
+      debug_trace(info .. " click_failed err=" .. tostring(click_res))
     end
     if attempt < max_attempts then
       debug_trace(info .. " retry")
@@ -362,19 +440,14 @@ function M.open_recruit(char_cqi, native_button_id, callbacks)
       return
     end
     debug_trace(info .. " failed")
-    if native_button_id == "button_renown" then
-      on_status("status_no_elite_available")
-    else
-      on_status("status_recruit_unavailable")
-    end
-    on_refresh()
+    notify_failure(has_sel_api and not sel_match, state_unavailable)
   end
 
   schedule_try(try_click, 0.1)
 end
 
 
--- 整军裁撤：调用 state 数据层执行裁撤，并联动取消军团指令、取消模板招募、清理业务状态
+-- 整军裁撤：调用 state 数据层执行裁撤，并联动取消军团指令、按目标取消模板招募、清理业务状态
 function M.disband_force(mf_cqi, char_cqi)
   local mf = tonumber(mf_cqi) or 0
   local char = tonumber(char_cqi) or 0
@@ -393,12 +466,15 @@ function M.disband_force(mf_cqi, char_cqi)
     end
     return false, { err_key = err_key }
   end
+  M.cancel_recruit()
   local info = type(info_d) == "table" and info_d or {}
   if info.legion_id ~= nil and orders_ref ~= nil and type(orders_ref.cancel_legion) == "function" then
     pcall(orders_ref.cancel_legion, info.legion_id)
   end
-  if templates_ref ~= nil and type(templates_ref.cancel) == "function" then
-    pcall(templates_ref.cancel)
+  local template_cancelled = false
+  if templates_ref ~= nil and type(templates_ref.cancel_for_force) == "function" then
+    local ok_c, cancelled = pcall(templates_ref.cancel_for_force, info.mf_cqi or mf)
+    template_cancelled = ok_c and cancelled == true
   end
   if type(state_ref.reconcile_state) == "function" then
     pcall(state_ref.reconcile_state)
@@ -413,6 +489,7 @@ function M.disband_force(mf_cqi, char_cqi)
   return true, {
     legion_id = info.legion_id,
     legion_name = legion_name,
+    template_cancelled = template_cancelled,
   }
 end
 
