@@ -79,8 +79,23 @@ local catalog = {
     ready = false,
     units = {},       -- key -> { key, name, tier, cost, class }
     groups = {},      -- class -> tier -> { units = {...}, avg_cost = n }
+    class_cards = {}, -- class -> sorted card list cache
     total_scanned = 0,
 }
+local ui_cache = {
+    built = false,
+    tree_sig = nil,
+    cards = {},       -- key -> { uic, icon_uic, item, state, icon_state }
+    edges = {},       -- { { group, t_low, t_high, active, segs = { { uic, is_arrow } } } }
+    tree_ids = {},    -- 挂在 tree_parent 下的动态节点 ID，仅 tree_sig 变化时重建
+    left_ids = {},    -- 左侧区动态节点 ID，轻量重建
+    overflow_w = 0,
+    tree_x = 346,
+    tree_top = 58,
+    tree_w = 1042,
+    tree_h = 790,
+}
+local cached_is_zh = nil
 local panel_state = {
     open = false,
     source = nil,     -- { key, name, rank, cqi, force_cqi, faction_key }
@@ -122,8 +137,11 @@ local function safe(fn, ...)
 end
 
 local function is_zh()
-    local lang = safe(function() return common.get_context_value("LocLanguage") end) or ""
-    return lang == "CN" or lang == "ZH" or lang == "ZH_CN" or tostring(lang):match("^ZH") ~= nil
+    if cached_is_zh == nil then
+        local lang = safe(function() return common.get_context_value("LocLanguage") end) or ""
+        cached_is_zh = (lang == "CN" or lang == "ZH" or lang == "ZH_CN" or tostring(lang):match("^ZH") ~= nil)
+    end
+    return cached_is_zh
 end
 
 local function T(zh, en)
@@ -712,6 +730,66 @@ end
 
 
 
+local function cco_list_to_array(list_obj)
+    if not list_obj then return nil end
+    if type(list_obj) == "table" then
+        return list_obj
+    end
+    local out = {}
+    local sz = tonumber(ccall(list_obj, "Size"))
+    if not sz then sz = tonumber(ccall(list_obj, "Size()")) end
+    if not sz or sz <= 0 then return out end
+    for i = 0, sz - 1 do
+        local item = ccall(list_obj, "At(" .. tostring(i) .. ")")
+        if item then out[#out + 1] = item end
+    end
+    return out
+end
+
+-- 首选极速路径：直接通过 CcoCultureRecord 对象引用读取 GroupedUnitList(true) -> GroupedList -> UnitContext
+-- 一次构建分组列表，非 5 大类整组跳过，直接得到本文化 CcoMainUnitRecord 对象，彻底省掉全游戏扫描与逐条字符串求值
+local function collect_culture_unit_records_fast(culture_key)
+    if not cco or not culture_key or culture_key == "" then return nil, nil end
+    local culture_cco = safe(function() return cco("CcoCultureRecord", tostring(culture_key)) end)
+    if not culture_cco then return nil, nil end
+    for _, call_expr in ipairs({ "GroupedUnitList(true)", "GroupedUnitList()" }) do
+        local raw_groups = ccall(culture_cco, call_expr)
+        local groups = cco_list_to_array(raw_groups)
+        if groups and #groups > 0 then
+            local records = {}
+            local seen = {}
+            for _, grp in ipairs(groups) do
+                local parent = as_string(ccall(grp, "CategoryObject.Key"), nil)
+                if not parent or parent == "" then
+                    local cat_obj = ccall(grp, "CategoryObject")
+                    parent = cat_obj and as_string(ccall(cat_obj, "Key"), "") or ""
+                end
+                local mapped = PARENT_REMAP[parent] or parent
+                -- 已知大类且不属于 5 类（如领主/英雄/怪兽）时整组跳过
+                if parent == "" or CLASS_DEFS[mapped] then
+                    local perms = cco_list_to_array(ccall(grp, "GroupedList"))
+                    if perms then
+                        for _, perm in ipairs(perms) do
+                            local rec = ccall(perm, "UnitContext")
+                            if rec then
+                                local k = as_string(ccall(rec, "Key"), nil)
+                                if k and k ~= "" and not seen[k] then
+                                    seen[k] = true
+                                    records[#records + 1] = { rec = rec, key = k, group_parent = parent }
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+            if #records > 0 then
+                return records, "CcoCultureRecord." .. call_expr
+            end
+        end
+    end
+    return nil, nil
+end
+
 local function build_catalog()
     if catalog.ready then return true end
     if not (cm and cm:is_game_running()) then return false end
@@ -723,21 +801,32 @@ local function build_catalog()
         log("build_catalog: no player culture key")
         return false
     end
-    local allowed, culture_logs, culture_expr = get_culture_unit_keys(culture_key)
-    for _, line in ipairs(culture_logs) do log(line) end
-    local allowed_count = 0
-    for _ in pairs(allowed) do allowed_count = allowed_count + 1 end
-    log(string.format("culture roster expr=%s units=%d", tostring(culture_expr), allowed_count))
-    if allowed_count == 0 then
-        log("build_catalog: culture roster is empty")
-        return false
-    end
 
-    local list, source = get_all_main_unit_records()
-    log(string.format("main unit records source=%s size=%s", tostring(source), tostring(list and #list or 0)))
-    if not list then
-        log("build_catalog: no main unit record list")
-        return false
+    local fast_records, fast_source = collect_culture_unit_records_fast(culture_key)
+    local allowed = nil
+    local list, source = nil, nil
+    if fast_records then
+        list = fast_records
+        source = fast_source
+        log(string.format("build_catalog fast CCO path source=%s units=%d", tostring(source), #list))
+    else
+        local culture_logs, culture_expr
+        allowed, culture_logs, culture_expr = get_culture_unit_keys(culture_key)
+        for _, line in ipairs(culture_logs) do log(line) end
+        local allowed_count = 0
+        for _ in pairs(allowed) do allowed_count = allowed_count + 1 end
+        log(string.format("culture roster expr=%s units=%d", tostring(culture_expr), allowed_count))
+        if allowed_count == 0 then
+            log("build_catalog: culture roster is empty")
+            return false
+        end
+
+        list, source = get_all_main_unit_records()
+        log(string.format("main unit records source=%s size=%s", tostring(source), tostring(list and #list or 0)))
+        if not list then
+            log("build_catalog: no main unit record list")
+            return false
+        end
     end
 
     local stats = {
@@ -745,82 +834,84 @@ local function build_catalog()
         skipped_renown = 0, skipped_tier = 0, skipped_ror_token = 0,
         skipped_culture = 0, missing_key = 0,
     }
+    catalog.class_cards = {}
+    local probe_logged = 0
     for i = 1, #list do
-        local rec = list[i]
-        local key = as_string(ccall(rec, "Key"), nil)
+        local item = list[i]
+        local rec = fast_records and item.rec or item
+        local key = fast_records and item.key or as_string(ccall(rec, "Key"), nil)
+        local group_parent = fast_records and item.group_parent or nil
         stats.scanned = stats.scanned + 1
-        if key and key ~= "" then
-            if stats.scanned <= 3 then
-                log(string.format("  rec[%d] key=%s tier=%s base=%s rec=%s cost=%s parent=%s catKey=%s catName=%s icon=%s",
-                    stats.scanned, tostring(key), tostring(ccall(rec, "Tier")),
-                    tostring(ccall(rec, "BaseCost")), tostring(ccall(rec, "RecruitmentCost")),
-                    tostring(ccall(rec, "Cost")),
-                    tostring(ccall(rec, "UiUnitGroupContext.ParentGroup.Key")),
-                    tostring(ccall(rec, "UiUnitGroupContext.Key")), tostring(ccall(rec, "CategoryName")),
-                    tostring(ccall(rec, "IconPath"))))
-            end
-            local renown = ccall(rec, "IsRenown") == true
-            local naval = ccall(rec, "IsNaval") == true
+        if not key or key == "" then
+            stats.missing_key = stats.missing_key + 1
+        elseif allowed and not allowed[key] then
+            -- 回退路径：先按文化白名单过滤，直接跳过 95%+ 无关记录
+            stats.skipped_culture = stats.skipped_culture + 1
+        elseif has_ror_token(key) then
+            stats.skipped_ror_token = stats.skipped_ror_token + 1
+        elseif ccall(rec, "IsRenown") == true then
+            stats.skipped_renown = stats.skipped_renown + 1
+        elseif ccall(rec, "IsNaval") == true then
+            stats.skipped_naval = stats.skipped_naval + 1
+        else
             local tier = tonumber(ccall(rec, "Tier")) or 0
-            local parent = ccall(rec, "UiUnitGroupContext.ParentGroup.Key")
-            if parent == nil then
-                local ug = ccall(rec, "UiUnitGroupContext")
-                local pg = ug and ccall(ug, "ParentGroup")
-                parent = pg and ccall(pg, "Key")
-            end
-            parent = as_string(parent, "")
-            local class = PARENT_REMAP[parent] or parent
-            local cost_raw = ccall(rec, "BaseCost")
-            if cost_raw == nil then cost_raw = ccall(rec, "RecruitmentCost") end
-            if cost_raw == nil then cost_raw = ccall(rec, "Cost") end
-            local cost = tonumber(cost_raw) or 0
-            local name = as_string(ccall(rec, "Name"), key)
-            local cat_key = as_string(ccall(rec, "UiUnitGroupContext.Key"), nil)
-            if cat_key == nil or cat_key == "" then
-                local ug = ccall(rec, "UiUnitGroupContext")
-                cat_key = ug and as_string(ccall(ug, "Key"), nil) or nil
-            end
-            if cat_key == nil or cat_key == "" then
-                cat_key = as_string(ctx_value("CcoMainUnitRecord", key, "ClassName"), nil)
-            end
-            local cat_name = as_string(ccall(rec, "CategoryName"), nil)
-            if cat_name == nil or cat_name == "" then
-                cat_name = as_string(ctx_value("CcoMainUnitRecord", key, "CategoryName"), nil)
-            end
-            cat_key = cat_key or ""
-            cat_name = cat_name or cat_key
-            local fine_group = classify_fine_group(cat_key, cat_name)
-            local icon = as_string(ccall(rec, "IconPath"), nil)
-            if icon == nil or icon == "" then
-                icon = "ui/units/icons/" .. key .. ".png"
-            end
-            if not allowed[key] then
-                stats.skipped_culture = stats.skipped_culture + 1
-            elseif has_ror_token(key) then
-                stats.skipped_ror_token = stats.skipped_ror_token + 1
-            elseif renown then
-                stats.skipped_renown = stats.skipped_renown + 1
-            elseif naval then
-                stats.skipped_naval = stats.skipped_naval + 1
-            elseif not CLASS_DEFS[class] then
-                stats.skipped_class = stats.skipped_class + 1
-            elseif tier < 1 or tier > 5 then
+            if tier < 1 or tier > 5 then
                 stats.skipped_tier = stats.skipped_tier + 1
             else
-                local entry = {
-                    key = key, name = name, tier = tier, cost = cost, class = class, icon = icon,
-                    cat_key = cat_key, cat_name = cat_name, fine_group = fine_group,
-                }
-                catalog.units[key] = entry
-                local by_class = catalog.groups[class]
-                if not by_class then by_class = {}; catalog.groups[class] = by_class end
-                local grp = by_class[tier]
-                if not grp then grp = { units = {}, avg_cost = 0 }; by_class[tier] = grp end
-                table.insert(grp.units, entry)
-                stats.kept = stats.kept + 1
+                local parent = (group_parent and group_parent ~= "") and group_parent or ccall(rec, "UiUnitGroupContext.ParentGroup.Key")
+                if parent == nil or parent == "" then
+                    local ug = ccall(rec, "UiUnitGroupContext")
+                    local pg = ug and ccall(ug, "ParentGroup")
+                    parent = pg and ccall(pg, "Key")
+                end
+                parent = as_string(parent, "")
+                local class = PARENT_REMAP[parent] or parent
+                if not CLASS_DEFS[class] then
+                    stats.skipped_class = stats.skipped_class + 1
+                else
+                    local cost_raw = ccall(rec, "BaseCost")
+                    if cost_raw == nil then cost_raw = ccall(rec, "RecruitmentCost") end
+                    if cost_raw == nil then cost_raw = ccall(rec, "Cost") end
+                    local cost = tonumber(cost_raw) or 0
+                    local name = as_string(ccall(rec, "Name"), key)
+                    local cat_key = as_string(ccall(rec, "UiUnitGroupContext.Key"), nil)
+                    if cat_key == nil or cat_key == "" then
+                        local ug = ccall(rec, "UiUnitGroupContext")
+                        cat_key = ug and as_string(ccall(ug, "Key"), nil) or nil
+                    end
+                    if cat_key == nil or cat_key == "" then
+                        cat_key = as_string(ctx_value("CcoMainUnitRecord", key, "ClassName"), nil)
+                    end
+                    local cat_name = as_string(ccall(rec, "CategoryName"), nil)
+                    if cat_name == nil or cat_name == "" then
+                        cat_name = as_string(ctx_value("CcoMainUnitRecord", key, "CategoryName"), nil)
+                    end
+                    cat_key = cat_key or ""
+                    cat_name = cat_name or cat_key
+                    local fine_group = classify_fine_group(cat_key, cat_name)
+                    local icon = as_string(ccall(rec, "IconPath"), nil)
+                    if icon == nil or icon == "" then
+                        icon = "ui/units/icons/" .. key .. ".png"
+                    end
+                    if probe_logged < 3 then
+                        probe_logged = probe_logged + 1
+                        log(string.format("  kept[%d] key=%s tier=%s cost=%s parent=%s catKey=%s catName=%s icon=%s",
+                            probe_logged, tostring(key), tostring(tier), tostring(cost),
+                            tostring(parent), tostring(cat_key), tostring(cat_name), tostring(icon)))
+                    end
+                    local entry = {
+                        key = key, name = name, tier = tier, cost = cost, class = class, icon = icon,
+                        cat_key = cat_key, cat_name = cat_name, fine_group = fine_group,
+                    }
+                    catalog.units[key] = entry
+                    local by_class = catalog.groups[class]
+                    if not by_class then by_class = {}; catalog.groups[class] = by_class end
+                    local grp = by_class[tier]
+                    if not grp then grp = { units = {}, avg_cost = 0 }; by_class[tier] = grp end
+                    table.insert(grp.units, entry)
+                    stats.kept = stats.kept + 1
+                end
             end
-        else
-            stats.missing_key = stats.missing_key + 1
         end
     end
     -- 计算各组均价
@@ -1052,9 +1143,27 @@ local function create_image(parent, id, x, y, w, h, path, state)
     return img
 end
 
+local function reset_ui_cache()
+    ui_cache.built = false
+    ui_cache.tree_sig = nil
+    ui_cache.cards = {}
+    ui_cache.edges = {}
+    ui_cache.tree_ids = {}
+    ui_cache.left_ids = {}
+    ui_cache.overflow_w = 0
+end
+
 local function close_panel()
     local root = core:get_ui_root()
-    destroy_by_id(root, PANEL_ID)
+    local dlg = root and find_uicomponent(root, PANEL_ID)
+    if dlg then
+        -- 隐藏面板与滚动容器，复用 UI 树同时避免隐藏态拦截滚轮
+        local ts = find_uicomponent(dlg, "wstd_tree_scroll")
+        if ts then pcall(function() ts:SetVisible(false) end) end
+        pcall(function() dlg:SetVisible(false) end)
+    else
+        reset_ui_cache()
+    end
     panel_state.open = false
     panel_state.source = nil
     panel_state.options = {}
@@ -1077,6 +1186,9 @@ local function refresh_panel_status(msg)
 end
 
 local function get_class_cards(cls)
+    if catalog.class_cards[cls] then
+        return catalog.class_cards[cls]
+    end
     local list = {}
     local by_tier = catalog.groups[cls] or {}
     for tier = 1, 5 do
@@ -1092,6 +1204,7 @@ local function get_class_cards(cls)
         if (a.cost or 0) ~= (b.cost or 0) then return (a.cost or 0) < (b.cost or 0) end
         return a.key < b.key
     end)
+    catalog.class_cards[cls] = list
     return list
 end
 
@@ -1141,33 +1254,22 @@ local function fine_group_label(g)
     return (text:gsub("^fine:", ""))
 end
 
-local function render_panel()
-    local root = core:get_ui_root()
-    if panel_state.open and not panel_state.reset_scroll then
-        local old_dlg = find_uicomponent(root, PANEL_ID)
-        if old_dlg then
-            local old_lb = find_uicomponent(old_dlg, "list_box")
-            local old_clip = find_uicomponent(old_dlg, "list_clip")
-            if old_lb and old_clip then
-                local ok1, x1 = pcall(function() local x, _ = old_lb:Position(); return x end)
-                local ok2, x2 = pcall(function() local x, _ = old_clip:Position(); return x end)
-                if ok1 and ok2 and x1 and x2 then
-                    panel_state.scroll_x = math.max(0, x2 - x1)
-                end
-            end
-        end
+local function ensure_panel_shell(root)
+    local dlg = find_uicomponent(root, PANEL_ID)
+    if ui_cache.built and dlg then
+        pcall(function() dlg:SetVisible(true) end)
+        local ts = find_uicomponent(dlg, "wstd_tree_scroll")
+        if ts then pcall(function() ts:SetVisible(true) end) end
+        return dlg
     end
-    panel_state.reset_scroll = false
+
     destroy_by_id(root, PANEL_ID)
-    if not panel_state.open then return end
-    panel_state.render_id = (panel_state.render_id or 0) + 1
-    local render_id = panel_state.render_id
+    reset_ui_cache()
 
     local dlg_w, dlg_h = 1500, 900
-    local dlg = UIComponent(root:CreateComponent(PANEL_ID, PANEL_TEMPLATE))
+    dlg = UIComponent(root:CreateComponent(PANEL_ID, PANEL_TEMPLATE))
     if not dlg then
-        panel_state.open = false
-        return
+        return nil
     end
     pcall(function() dlg:SetState("default") end)
     set_fixed_size(dlg, dlg_w, dlg_h)
@@ -1176,9 +1278,7 @@ local function render_panel()
         dlg:SetDockOffset(0, -30)
     end)
 
-    local interactive = {}
-    local ignore_groups = panel_state.ignore_groups == true
-
+    local static_interactive = {}
     local rule_tip = T(
         "战帮升级标准化规则：\n• 同大类同小分组内可转换\n• 同阶转换：无等级要求，不扣级\n• 跨 1 阶升级：需 6 级，升级后扣 3 级\n• 跨 2 阶升级：需 9 级，升级后扣 5 级\n• 悬停任意兵牌查看详情，点击彩色红框兵牌在左侧确认升级",
         "Warband Standardization Rules:\n• Convert within same class & fine group\n• Same tier: no rank required, 0 rank cost\n• +1 tier: requires rank 6 (-3 ranks)\n• +2 tiers: requires rank 9 (-5 ranks)\n• Hover any card for details; click highlighted cards to upgrade on the left"
@@ -1198,16 +1298,10 @@ local function render_panel()
     if btn_group then
         set_fixed_size(btn_group, 28, 28)
         pcall(function()
-            btn_group:SetImagePath(ignore_groups and ICON_GROUP_OFF or ICON_GROUP_ON, 0)
             btn_group:SetDockingPoint(3) -- Top Right
             btn_group:SetDockOffset(-80, 12)
-            btn_group:SetTooltipText(ignore_groups and T(
-                "当前：不区分小组（点击恢复区分小组）",
-                "Current: groups ignored (click to separate groups)") or T(
-                "当前：区分小组（点击后不再区分小组，同大类内可任意互转）",
-                "Current: groups separated (click to allow any conversion within the class)"), true)
         end)
-        table.insert(interactive, btn_group)
+        table.insert(static_interactive, btn_group)
     end
 
     local btn_close = UIComponent(dlg:CreateComponent(BTN_CLOSE_ID, BTN_ROUND_XS))
@@ -1218,9 +1312,108 @@ local function render_panel()
             btn_close:SetDockingPoint(3) -- Top Right
             btn_close:SetDockOffset(-12, 12)
         end)
-        table.insert(interactive, btn_close)
+        table.insert(static_interactive, btn_close)
     end
 
+    -- 右侧：5 个圆形大类按钮（常驻外壳，切换时仅更新 SetState）
+    for i, cls in ipairs(CLASS_ORDER) do
+        local def = CLASS_DEFS[cls]
+        local tab = UIComponent(dlg:CreateComponent(TAB_PREFIX .. cls, PANEL_TEMPLATE))
+        if tab then
+            set_fixed_size(tab, 72, 72)
+            pcall(function()
+                tab:SetDockingPoint(1)
+                tab:SetDockOffset(1412, 66 + (i - 1) * 82)
+                tab:SetTooltipText(T(def.zh, def.en), true)
+            end)
+            local tab_icon = CLASS_ICONS[cls]
+            if tab_icon then
+                create_image(tab, "wstd_tab_ic_" .. cls, 15, 15, 42, 42, tab_icon)
+            end
+            table.insert(static_interactive, tab)
+        end
+    end
+
+    -- 主区滚动容器（常驻外壳）
+    local tree_x, tree_top = ui_cache.tree_x, ui_cache.tree_top
+    local tree_w, tree_h = ui_cache.tree_w, ui_cache.tree_h
+    local tree_scroll = UIComponent(dlg:CreateComponent("wstd_tree_scroll", "ui/campaign ui/warband_std_tree_scroll.twui.xml"))
+    if tree_scroll then
+        set_fixed_size(tree_scroll, tree_w, tree_h + 34)
+        pcall(function()
+            tree_scroll:SetDockingPoint(1)
+            tree_scroll:SetDockOffset(tree_x, tree_top)
+        end)
+        local tree_clip_widget = find_uicomponent(tree_scroll, "list_clip")
+        if tree_clip_widget then
+            set_fixed_size(tree_clip_widget, tree_w, tree_h)
+        end
+    end
+
+    create_label(dlg, STATUS_ID, "muted", 34, 878, dlg_w - 68, 20, "")
+
+    pcall(function() dlg:PropagatePriority(150) end)
+    for _, b in ipairs(static_interactive) do
+        pcall(function() b:PropagatePriority(160) end)
+    end
+
+    ui_cache.built = true
+    return dlg
+end
+
+local function compute_card_visual_state(item_key, source_key, has_source, same_class, selected_key, opt_by_key, src_rank)
+    local is_source = (source_key == item_key)
+    local opt = (not is_source and has_source and same_class) and opt_by_key[item_key] or nil
+    local selected = (not is_source) and (selected_key == item_key)
+    local locked = false
+    if not is_source and has_source then
+        if not same_class then
+            locked = true
+        elseif opt then
+            locked = (src_rank or 0) < (opt.required_rank or 0)
+        else
+            locked = true
+        end
+    end
+    local state = is_source and "source"
+        or (selected and "card_sel" or (locked and "card_locked" or "card"))
+    local icon_state = locked and "icon_gray" or "icon"
+    return state, icon_state
+end
+
+local function apply_tree_scroll_pos(tree_scroll, tree_list_box, scroll_x)
+    if not tree_scroll then return end
+    local sx = math.max(0, tonumber(scroll_x) or 0)
+    local hs = find_uicomponent(tree_scroll, "hslider")
+    if hs then pcall(function() hs:SetProperty("Value", sx) end) end
+    if not tree_list_box then return end
+    local clip = find_uicomponent(tree_scroll, "list_clip")
+    if not clip then return end
+    local ok_p, cx, cy = pcall(function() return clip:Position() end)
+    if ok_p and cx and cy then
+        pcall(function() tree_list_box:MoveTo(cx - sx, cy) end)
+    end
+end
+
+local function render_panel()
+    local root = core:get_ui_root()
+    if not panel_state.open then
+        local existing = root and find_uicomponent(root, PANEL_ID)
+        if existing then pcall(function() existing:SetVisible(false) end) end
+        return
+    end
+
+    local reset_scroll = panel_state.reset_scroll == true
+    panel_state.reset_scroll = false
+    panel_state.render_id = (panel_state.render_id or 0) + 1
+
+    local dlg = ensure_panel_shell(root)
+    if not dlg then
+        panel_state.open = false
+        return
+    end
+
+    local ignore_groups = panel_state.ignore_groups == true
     local src = panel_state.source
     local entry = src and catalog.units[src.key] or nil
     local source_valid = (src ~= nil and entry ~= nil)
@@ -1230,9 +1423,48 @@ local function render_panel()
         active_class = "infantry"
         panel_state.active_class = active_class
     end
-    local active_def = CLASS_DEFS[active_class]
-    local active_name = active_def and T(active_def.zh, active_def.en) or active_class
-    local cards = get_class_cards(active_class)
+
+    -- 刷新外壳动态状态（分组开关、大类高亮、底部状态栏）
+    local btn_group = find_uicomponent(dlg, BTN_GROUP_ID)
+    if btn_group then
+        pcall(function()
+            btn_group:SetImagePath(ignore_groups and ICON_GROUP_OFF or ICON_GROUP_ON, 0)
+            btn_group:SetTooltipText(ignore_groups and T(
+                "当前：不区分小组（点击恢复区分小组）",
+                "Current: groups ignored (click to separate groups)") or T(
+                "当前：区分小组（点击后不再区分小组，同大类内可任意互转）",
+                "Current: groups separated (click to allow any conversion within the class)"), true)
+        end)
+    end
+    for _, cls in ipairs(CLASS_ORDER) do
+        local tab = find_uicomponent(dlg, TAB_PREFIX .. cls)
+        if tab then
+            pcall(function() tab:SetState(cls == active_class and "tab_sel" or "tab") end)
+        end
+    end
+    local status_lbl = find_uicomponent(dlg, STATUS_ID)
+    if status_lbl then
+        pcall(function() status_lbl:SetStateText(panel_state.status or "") end)
+    end
+
+    local opt_by_key = {}
+    for _, o in ipairs(panel_state.options or {}) do
+        if o.target and o.target.key then
+            opt_by_key[o.target.key] = o
+        end
+    end
+
+    -- 左侧区：控件很少，每次轻量清空并重建，确保零残留；动态创建的非按钮控件统一设 priority=150 避免被底板遮挡
+    for _, lid in ipairs(ui_cache.left_ids) do
+        destroy_by_id(dlg, lid)
+    end
+    ui_cache.left_ids = {}
+    local function track_left(id, uic, prio)
+        ui_cache.left_ids[#ui_cache.left_ids + 1] = id
+        if uic then
+            pcall(function() uic:PropagatePriority(prio or 150) end)
+        end
+    end
 
     local faction = find_local_faction()
     local treasury = 0
@@ -1240,7 +1472,6 @@ local function render_panel()
         treasury = tonumber(safe(function() return faction:treasury() end)) or 0
     end
 
-    -- 左侧极简源兵种区：仅选中有效源兵种时显示，未选/无效时整块隐藏
     local left_x, left_w = 34, 286
     if source_valid then
         local sc_w, sc_h = 82, 148
@@ -1254,6 +1485,7 @@ local function render_panel()
             end)
             create_image(sc, "wstd_src_icon", 2, 2, sc_w - 4, sc_h - 4,
                 entry.icon or ("ui/units/icons/" .. tostring(src.key) .. ".png"))
+            track_left("wstd_source_card", sc, 150)
         end
 
         local plaque = UIComponent(dlg:CreateComponent("wstd_plaque", PANEL_TEMPLATE))
@@ -1264,25 +1496,23 @@ local function render_panel()
                 plaque:SetDockingPoint(1)
                 plaque:SetDockOffset(left_x, 248)
             end)
+            track_left("wstd_plaque", plaque, 150)
         end
 
-        create_label(dlg, "wstd_src_name", "center", left_x + 8, 252, left_w - 16, 30, src.name)
-        create_label(dlg, "wstd_src_hint", "center", left_x, 294, left_w, 24,
+        local lbl_src_name = create_label(dlg, "wstd_src_name", "center", left_x + 8, 252, left_w - 16, 30, src.name)
+        track_left("wstd_src_name", lbl_src_name, 150)
+        local lbl_src_hint = create_label(dlg, "wstd_src_hint", "center", left_x, 294, left_w, 24,
             T("选择一项升级", "Choose an upgrade"))
+        track_left("wstd_src_hint", lbl_src_hint, 150)
     end
 
-    -- 左侧选中目标确认区（彻底移除底部大横栏）
     local sel_key = panel_state.selected_key
     local sel_item = nil
     if sel_key then
         sel_item = catalog.units[sel_key]
         if not sel_item then panel_state.selected_key = nil end
     end
-    local sel_opt = nil
-    if sel_item and source_valid and entry.class == active_class then
-        local oi = find_option_index_by_key(sel_key)
-        if oi then sel_opt = panel_state.options[oi] end
-    end
+    local sel_opt = (sel_item and source_valid and entry.class == active_class) and opt_by_key[sel_key] or nil
 
     if sel_item then
         local box_y, box_h = 338, 232
@@ -1294,13 +1524,17 @@ local function render_panel()
                 bar:SetDockingPoint(1)
                 bar:SetDockOffset(left_x, box_y)
             end)
+            track_left("wstd_bar", bar, 150)
         end
-        create_image(dlg, "wstd_sel_icon", left_x + 14, box_y + 14, 46, 86,
+        local sel_icon = create_image(dlg, "wstd_sel_icon", left_x + 14, box_y + 14, 46, 86,
             sel_item.icon or ("ui/units/icons/" .. tostring(sel_item.key) .. ".png"))
-        create_label(dlg, "wstd_sel_l1", "left", left_x + 70, box_y + 18, left_w - 82, 26, sel_item.name)
-        create_label(dlg, "wstd_sel_sub", "muted", left_x + 70, box_y + 46, left_w - 82, 22,
+        track_left("wstd_sel_icon", sel_icon, 150)
+        local sel_l1 = create_label(dlg, "wstd_sel_l1", "left", left_x + 70, box_y + 18, left_w - 82, 26, sel_item.name)
+        track_left("wstd_sel_l1", sel_l1, 150)
+        local sel_sub = create_label(dlg, "wstd_sel_sub", "muted", left_x + 70, box_y + 46, left_w - 82, 22,
             T(string.format("阶级 %d ｜ %s", sel_item.tier, fine_group_label(sel_item.fine_group)),
               string.format("Tier %d | %s", sel_item.tier, fine_group_label(sel_item.fine_group))))
+        track_left("wstd_sel_sub", sel_sub, 150)
 
         if sel_opt then
             local so = sel_opt
@@ -1309,7 +1543,8 @@ local function render_panel()
                     so.required_rank, math.max(0, src.rank - so.subtracted_rank)),
                     string.format("Needs %d | After: %d",
                     so.required_rank, math.max(0, src.rank - so.subtracted_rank)))
-                create_label(dlg, "wstd_sel_l2", "muted", left_x + 14, box_y + 112, left_w - 28, 22, rank_line)
+                local sel_l2 = create_label(dlg, "wstd_sel_l2", "muted", left_x + 14, box_y + 112, left_w - 28, 22, rank_line)
+                track_left("wstd_sel_l2", sel_l2, 150)
             end
 
             local can_rank = src.rank >= so.required_rank
@@ -1328,7 +1563,8 @@ local function render_panel()
                 cost_state = "left_cost"
                 cost_text = T(string.format("所需金币：%d", total_cost), string.format("Cost: %d gold", total_cost))
             end
-            create_label(dlg, "wstd_sel_l3", cost_state, left_x + 14, box_y + 138, left_w - 28, 24, cost_text)
+            local sel_l3 = create_label(dlg, "wstd_sel_l3", cost_state, left_x + 14, box_y + 138, left_w - 28, 24, cost_text)
+            track_left("wstd_sel_l3", sel_l3, 150)
 
             local btn = UIComponent(dlg:CreateComponent(BTN_UPGRADE_ID, BTN_TEXT))
             if btn then
@@ -1338,70 +1574,87 @@ local function render_panel()
                     btn:SetDockOffset(left_x + math.floor((left_w - 152) / 2), box_y + 178)
                 end)
                 set_text_btn_label(btn, T("确认升级", "Upgrade"))
-                table.insert(interactive, btn)
+                track_left(BTN_UPGRADE_ID, btn, 160)
             end
         elseif source_valid and entry.class ~= active_class then
-            create_label(dlg, "wstd_sel_l2", "left_bad", left_x + 14, box_y + 118, left_w - 28, 24,
+            local sel_l2 = create_label(dlg, "wstd_sel_l2", "left_bad", left_x + 14, box_y + 118, left_w - 28, 24,
                 T("不可跨大类转换", "Cannot convert across classes"))
+            track_left("wstd_sel_l2", sel_l2, 150)
         else
-            create_label(dlg, "wstd_sel_l2", "muted", left_x + 14, box_y + 114, left_w - 28, 22,
+            local sel_l2 = create_label(dlg, "wstd_sel_l2", "muted", left_x + 14, box_y + 114, left_w - 28, 22,
                 T("当前为浏览模式", "Browsing mode"))
-            create_label(dlg, "wstd_sel_l3", "left_cost", left_x + 14, box_y + 140, left_w - 28, 24,
+            track_left("wstd_sel_l2", sel_l2, 150)
+            local sel_l3 = create_label(dlg, "wstd_sel_l3", "left_cost", left_x + 14, box_y + 140, left_w - 28, 24,
                 T(string.format("征募价格：%d 金币", sel_item.cost or 0),
                   string.format("Recruit cost: %d gold", sel_item.cost or 0)))
+            track_left("wstd_sel_l3", sel_l3, 150)
         end
     end
 
-    -- 右侧：5 个圆形大类按钮（紧贴右上角 ? / × 下方）
-    for i, cls in ipairs(CLASS_ORDER) do
-        local def = CLASS_DEFS[cls]
-        local tab = UIComponent(dlg:CreateComponent(TAB_PREFIX .. cls, PANEL_TEMPLATE))
-        if tab then
-            pcall(function() tab:SetState(cls == active_class and "tab_sel" or "tab") end)
-            set_fixed_size(tab, 72, 72)
-            pcall(function()
-                tab:SetDockingPoint(1)
-                tab:SetDockOffset(1412, 66 + (i - 1) * 82)
-            end)
-            pcall(function() tab:SetTooltipText(T(def.zh, def.en), true) end)
-            local tab_icon = CLASS_ICONS[cls]
-            if tab_icon then
-                create_image(tab, "wstd_tab_ic_" .. cls, 15, 15, 42, 42, tab_icon)
-            end
-            table.insert(interactive, tab)
-        end
-    end
-
-    -- 主区：自下而上的垂直升级树（底行=阶级1，顶行=阶级5；横向按小分组自然分簇）
-    local tree_x, tree_right = 346, 1388
-    local tree_top, tree_bottom = 58, 848
-    local tree_w = tree_right - tree_x
-    local tree_h = tree_bottom - tree_top
-    local tree_scroll = UIComponent(dlg:CreateComponent("wstd_tree_scroll", "ui/campaign ui/warband_std_tree_scroll.twui.xml"))
-    local tree_list_box = nil
-    if tree_scroll then
-        set_fixed_size(tree_scroll, tree_w, tree_h + 34)
-        pcall(function()
-            tree_scroll:SetDockingPoint(1)
-            tree_scroll:SetDockOffset(tree_x, tree_top)
-        end)
-        local tree_clip_widget = find_uicomponent(tree_scroll, "list_clip")
-        if tree_clip_widget then
-            set_fixed_size(tree_clip_widget, tree_w, tree_h)
-        end
-        tree_list_box = find_uicomponent(tree_scroll, "list_box")
-    end
+    -- 主区升级树：按 (active_class, ignore_groups, total_scanned) 复用整棵控件树，仅原地改状态
+    local tree_x, tree_top = ui_cache.tree_x, ui_cache.tree_top
+    local tree_w, tree_h = ui_cache.tree_w, ui_cache.tree_h
+    local tree_bottom = tree_top + tree_h
+    local tree_scroll = find_uicomponent(dlg, "wstd_tree_scroll")
+    local tree_list_box = tree_scroll and find_uicomponent(tree_scroll, "list_box") or nil
     local tree_parent = tree_list_box or tree_scroll or dlg
     local tree_local = (tree_list_box ~= nil)
-    local function add_tree_image(id, ax, ay, w, h, path, state)
-        local lx = tree_local and (ax - tree_x) or ax
-        local ly = tree_local and (ay - tree_top) or ay
-        return create_image(tree_parent, id, lx, ly, w, h, path, state)
+
+    local source_key = (source_valid and entry.class == active_class) and src.key or nil
+    local has_source = source_valid and true or false
+    local same_class = source_valid and (entry.class == active_class) or false
+    local src_rank = src and src.rank or 0
+
+    local tree_sig = active_class .. "|" .. (ignore_groups and "1" or "0") .. "|" .. tostring(catalog.total_scanned or 0)
+    if ui_cache.tree_sig == tree_sig then
+        -- 缓存命中：零 CreateComponent，仅原地更新发生变化的连线贴图与兵牌状态
+        for _, edge in ipairs(ui_cache.edges) do
+            local is_src_group = (source_key ~= nil) and (ignore_groups or entry.fine_group == edge.group)
+            local active_edge = is_src_group and (edge.t_low >= entry.tier) and (edge.t_high <= entry.tier + 2)
+            if edge.active ~= active_edge then
+                edge.active = active_edge
+                local ltex = active_edge and LINE_BLUE or LINE_GRAY
+                local atex = active_edge and ARROW_UP_BLUE or ARROW_UP_GRAY
+                for _, seg in ipairs(edge.segs) do
+                    if seg.uic then
+                        pcall(function() seg.uic:SetImagePath(seg.is_arrow and atex or ltex, 0) end)
+                    end
+                end
+            end
+        end
+        for key, c in pairs(ui_cache.cards) do
+            local state, icon_state = compute_card_visual_state(
+                key, source_key, has_source, same_class, panel_state.selected_key, opt_by_key, src_rank)
+            if c.state ~= state then
+                c.state = state
+                if c.uic then pcall(function() c.uic:SetState(state) end) end
+            end
+            if c.icon_state ~= icon_state then
+                c.icon_state = icon_state
+                if c.icon_uic then pcall(function() c.icon_uic:SetState(icon_state) end) end
+            end
+        end
+        if reset_scroll and ui_cache.overflow_w > 0 and tree_scroll then
+            panel_state.scroll_x = 0
+            apply_tree_scroll_pos(tree_scroll, tree_list_box, 0)
+        end
+        return
     end
 
+    -- 仅在首次打开、切换大类或切换分组模式时重建升级树区域
+    destroy_by_id(dlg, "wstd_hint")
+    for _, tid in ipairs(ui_cache.tree_ids) do
+        destroy_by_id(tree_parent, tid)
+    end
+    ui_cache.tree_ids = {}
+    ui_cache.cards = {}
+    ui_cache.edges = {}
+    ui_cache.overflow_w = 0
+    ui_cache.tree_sig = tree_sig
+
+    local cards = get_class_cards(active_class)
     local by_group = {}
     for _, item in ipairs(cards) do
-        -- 不区分小组时整大类合并为单一簇
         local g = ignore_groups and "__all" or (item.fine_group or "other")
         if not by_group[g] then by_group[g] = {} end
         table.insert(by_group[g], item)
@@ -1421,7 +1674,6 @@ local function render_panel()
     for _, g in ipairs(extras) do group_list[#group_list + 1] = g end
 
     local clusters = {}
-    local total_slots = 0
     for gi, g in ipairs(group_list) do
         local cells = {}
         local g_max = 1
@@ -1442,207 +1694,211 @@ local function render_panel()
             end
         end
         clusters[gi] = { group = g, cells = cells, max_cols = g_max }
-        total_slots = total_slots + g_max
     end
 
     if #cards == 0 then
-        create_label(dlg, "wstd_hint", "center", tree_x, 420, tree_w, 60,
+        local hint = create_label(dlg, "wstd_hint", "center", tree_x, 420, tree_w, 60,
             T("该大类暂无可展示的兵牌。", "No cards available for this class."))
-    else
-        local cluster_gap = 28
-        local card_gap = 6
-        -- 兵牌保持固定尺寸，不随数量缩小；放不下时由横向滚动条滚动
-        local card_w = 58
-        local row_h = math.floor((tree_bottom - tree_top) / 5)
-        local card_h = math.min(row_h - 34, math.floor(card_w * 2.02))
-        if card_h < 68 then card_h = 68 end
-
-        -- 计算每簇总宽并整体水平居中
-        local total_draw_w = math.max(0, #clusters - 1) * cluster_gap
-        for _, cl in ipairs(clusters) do
-            cl.width = cl.max_cols * card_w + math.max(0, cl.max_cols - 1) * card_gap
-            total_draw_w = total_draw_w + cl.width
-        end
-        local overflow_w = math.max(0, total_draw_w - tree_w)
-        local content_w = math.max(tree_w, total_draw_w)
-        local scroll_x = math.max(0, math.min(panel_state.scroll_x or 0, overflow_w))
-        panel_state.scroll_x = scroll_x
-        if tree_list_box then
-            pcall(function()
-                tree_list_box:SetCanResizeWidth(true)
-                tree_list_box:Resize(content_w, tree_h)
-                tree_list_box:SetCanResizeWidth(false)
-            end)
-        end
-        local cur_x = (overflow_w > 0) and tree_x
-            or (tree_x + math.max(0, math.floor((tree_w - total_draw_w) / 2)))
-        for _, cl in ipairs(clusters) do
-            cl.x = cur_x
-            cur_x = cur_x + cl.width + cluster_gap
-        end
-
-        local source_key = nil
-        if source_valid and entry.class == active_class then
-            source_key = src.key
-        end
-        local has_source = source_valid and true or false
-        local line_seq = 0
-        local function draw_seg(x, y, w, h, tex)
-            if w <= 0 or h <= 0 then return end
-            line_seq = line_seq + 1
-            add_tree_image("wstd_ln_" .. tostring(line_seq), x, y, w, h, tex)
-        end
-
-        local function tier_y(tier)
-            -- tier=1 在最底部，tier=5 在最顶部
-            local row_idx = 5 - tier
-            return tree_top + row_idx * row_h + math.floor((row_h - card_h) / 2)
-        end
-
-        -- 先画树状连线（置于兵牌底层）
-        for ci, cl in ipairs(clusters) do
-            local is_src_group = (source_key ~= nil and (ignore_groups or entry.fine_group == cl.group))
-            local present = {}
-            local centers = {}
-            for tier = 1, 5 do
-                local cell = cl.cells[tier]
-                if cell and #cell > 0 then
-                    present[#present + 1] = tier
-                    local n = #cell
-                    local cw = n * card_w + (n - 1) * card_gap
-                    local sx = cl.x + math.floor((cl.width - cw) / 2)
-                    local arr = {}
-                    for j = 1, n do
-                        arr[j] = sx + (j - 1) * (card_w + card_gap) + math.floor(card_w / 2)
-                    end
-                    centers[tier] = arr
-                end
-            end
-
-            -- 相邻有兵牌的阶级之间绘制自下而上的垂直折线树干与向上箭头
-            for pi = 1, #present - 1 do
-                local t_low = present[pi]
-                local t_high = present[pi + 1]
-                local c_low = centers[t_low]
-                local c_high = centers[t_high]
-                local y_low_top = tier_y(t_low)
-                local y_high_bot = tier_y(t_high) + card_h
-                local mid_y = math.floor((y_low_top + y_high_bot) / 2)
-
-                local active_edge = is_src_group and (t_low >= entry.tier) and (t_high <= entry.tier + 2)
-                local ltex = active_edge and LINE_BLUE or LINE_GRAY
-                local atex = active_edge and ARROW_UP_BLUE or ARROW_UP_GRAY
-                local thick = active_edge and 3 or 2
-
-                -- 下层各卡向上汇入 mid_y
-                for _, cx in ipairs(c_low) do
-                    draw_seg(cx - 1, mid_y, thick, math.max(2, y_low_top - mid_y), ltex)
-                end
-                local min_x = math.min(c_low[1], c_high[1])
-                local max_x = math.max(c_low[#c_low], c_high[#c_high])
-                if max_x > min_x then
-                    draw_seg(min_x, mid_y, max_x - min_x + thick, thick, ltex)
-                end
-                -- 从 mid_y 向上分叉到上层各卡底边 + 向上箭头
-                for _, cx in ipairs(c_high) do
-                    local stem_h = math.max(2, mid_y - y_high_bot)
-                    draw_seg(cx - 1, y_high_bot + 6, thick, math.max(1, stem_h - 6), ltex)
-                    draw_seg(cx - 5, y_high_bot + 1, 12, 10, atex)
-                end
-            end
-        end
-
-        -- 再画纯原版竖长发光兵牌（零卡面文字，完整信息进 Tooltip）
-        for _, cl in ipairs(clusters) do
-            for tier = 1, 5 do
-                local cell = cl.cells[tier]
-                if cell and #cell > 0 then
-                    local n = #cell
-                    local cw = n * card_w + (n - 1) * card_gap
-                    local sx = cl.x + math.floor((cl.width - cw) / 2)
-                    local cy = tier_y(tier)
-                    for j, item in ipairs(cell) do
-                        local gx = sx + (j - 1) * (card_w + card_gap)
-                        local is_source = (source_key == item.key)
-                        local opt = nil
-                        if not is_source and has_source and entry.class == active_class then
-                            local oi = find_option_index_by_key(item.key)
-                            if oi then opt = panel_state.options[oi] end
-                        end
-                        local selected = (not is_source) and panel_state.selected_key == item.key
-                        local locked = false
-                        if not is_source and has_source then
-                            if entry.class ~= active_class then
-                                locked = true
-                            elseif opt then
-                                locked = src.rank < opt.required_rank
-                            else
-                                locked = true
-                            end
-                        end
-                        local state = is_source and "source"
-                            or (selected and "card_sel" or (locked and "card_locked" or "card"))
-                        local card = UIComponent(tree_parent:CreateComponent(CARD_PREFIX .. item.key, PANEL_TEMPLATE))
-                        if card then
-                            pcall(function() card:SetState(state) end)
-                            set_fixed_size(card, card_w, card_h)
-                            local lx = tree_local and (gx - tree_x) or gx
-                            local ly = tree_local and (cy - tree_top) or cy
-                            pcall(function()
-                                card:SetDockingPoint(1)
-                                card:SetDockOffset(lx, ly)
-                            end)
-
-                            create_image(card, "wstd_ic_" .. item.key, 2, 2, card_w - 4, card_h - 4,
-                                item.icon or ("ui/units/icons/" .. tostring(item.key) .. ".png"),
-                                locked and "icon_gray" or "icon")
-
-                            -- 悬停提示仅显示：名字 | 类别
-                            pcall(function()
-                                card:SetTooltipText(T(
-                                    string.format("%s | %s", item.name, fine_group_label(item.fine_group)),
-                                    string.format("%s | %s", item.name, fine_group_label(item.fine_group))), true)
-                            end)
-                            table.insert(interactive, card)
-                        end
-                    end
-                end
-            end
-        end
-
-        -- 原生 HorizontalListView 滚动：同步内容宽度、滚动范围与恢复滚动位置
+        if hint then pcall(function() hint:PropagatePriority(150) end) end
         if tree_scroll then
             local hs = find_uicomponent(tree_scroll, "hslider")
             if hs then
-                if overflow_w > 0 then
-                    pcall(function() hs:SetProperty("maxValue", overflow_w) end)
-                    pcall(function() hs:SetProperty("minValue", 0) end)
-                    pcall(function() hs:SetProperty("stepSize", 60) end)
-                    pcall(function() hs:SetProperty("Value", scroll_x) end)
-                else
-                    pcall(function() hs:SetVisible(false) end)
+                pcall(function() hs:SetProperty("maxValue", 0) end)
+                pcall(function() hs:SetProperty("Value", 0) end)
+                pcall(function() hs:SetVisible(false) end)
+            end
+            apply_tree_scroll_pos(tree_scroll, tree_list_box, 0)
+        end
+        return
+    end
+
+    local cluster_gap = 28
+    local card_gap = 6
+    local card_w = 58
+    local row_h = math.floor((tree_bottom - tree_top) / 5)
+    local card_h = math.min(row_h - 34, math.floor(card_w * 2.02))
+    if card_h < 68 then card_h = 68 end
+
+    local total_draw_w = math.max(0, #clusters - 1) * cluster_gap
+    for _, cl in ipairs(clusters) do
+        cl.width = cl.max_cols * card_w + math.max(0, cl.max_cols - 1) * card_gap
+        total_draw_w = total_draw_w + cl.width
+    end
+    local overflow_w = math.max(0, total_draw_w - tree_w)
+    local content_w = math.max(tree_w, total_draw_w)
+    ui_cache.overflow_w = overflow_w
+    local scroll_x = reset_scroll and 0 or math.max(0, math.min(panel_state.scroll_x or 0, overflow_w))
+    panel_state.scroll_x = scroll_x
+
+    if tree_list_box then
+        pcall(function()
+            tree_list_box:SetCanResizeWidth(true)
+            tree_list_box:Resize(content_w, tree_h)
+            tree_list_box:SetCanResizeWidth(false)
+        end)
+    end
+    local cur_x = (overflow_w > 0) and tree_x
+        or (tree_x + math.max(0, math.floor((tree_w - total_draw_w) / 2)))
+    for _, cl in ipairs(clusters) do
+        cl.x = cur_x
+        cur_x = cur_x + cl.width + cluster_gap
+    end
+
+    local line_seq = 0
+    local function add_tree_image(id, ax, ay, w, h, path, state)
+        local lx = tree_local and (ax - tree_x) or ax
+        local ly = tree_local and (ay - tree_top) or ay
+        local uic = create_image(tree_parent, id, lx, ly, w, h, path, state)
+        if uic then
+            pcall(function() uic:PropagatePriority(150) end)
+            ui_cache.tree_ids[#ui_cache.tree_ids + 1] = id
+        end
+        return uic
+    end
+
+    local function tier_y(tier)
+        local row_idx = 5 - tier
+        return tree_top + row_idx * row_h + math.floor((row_h - card_h) / 2)
+    end
+
+    -- 先画树状连线（记录到 ui_cache.edges 供原地高亮更新）
+    for _, cl in ipairs(clusters) do
+        local is_src_group = (source_key ~= nil and (ignore_groups or entry.fine_group == cl.group))
+        local present = {}
+        local centers = {}
+        for tier = 1, 5 do
+            local cell = cl.cells[tier]
+            if cell and #cell > 0 then
+                present[#present + 1] = tier
+                local n = #cell
+                local cw = n * card_w + (n - 1) * card_gap
+                local sx = cl.x + math.floor((cl.width - cw) / 2)
+                local arr = {}
+                for j = 1, n do
+                    arr[j] = sx + (j - 1) * (card_w + card_gap) + math.floor(card_w / 2)
+                end
+                centers[tier] = arr
+            end
+        end
+
+        for pi = 1, #present - 1 do
+            local t_low = present[pi]
+            local t_high = present[pi + 1]
+            local c_low = centers[t_low]
+            local c_high = centers[t_high]
+            local y_low_top = tier_y(t_low)
+            local y_high_bot = tier_y(t_high) + card_h
+            local mid_y = math.floor((y_low_top + y_high_bot) / 2)
+
+            local active_edge = is_src_group and (t_low >= entry.tier) and (t_high <= entry.tier + 2)
+            local ltex = active_edge and LINE_BLUE or LINE_GRAY
+            local atex = active_edge and ARROW_UP_BLUE or ARROW_UP_GRAY
+            local thick = active_edge and 3 or 2
+            local edge_rec = { group = cl.group, t_low = t_low, t_high = t_high, active = active_edge, segs = {} }
+
+            local function draw_edge_seg(x, y, w, h, tex, is_arrow)
+                if w <= 0 or h <= 0 then return end
+                line_seq = line_seq + 1
+                local uic = add_tree_image("wstd_ln_" .. tostring(line_seq), x, y, w, h, tex)
+                if uic then
+                    edge_rec.segs[#edge_rec.segs + 1] = { uic = uic, is_arrow = is_arrow == true }
                 end
             end
-            pcall(function()
-                tree_scroll:SetCanResizeWidth(true)
-                tree_scroll:Resize(tree_w - 1, tree_h)
-                tree_scroll:Resize(tree_w, tree_h)
-                tree_scroll:Layout()
-            end)
-            if overflow_w > 0 and scroll_x > 0 and tree_list_box then
-                pcall(function()
-                    tree_list_box:MoveTo(tree_x - scroll_x, tree_top)
-                end)
+
+            for _, cx in ipairs(c_low) do
+                draw_edge_seg(cx - 1, mid_y, thick, math.max(2, y_low_top - mid_y), ltex, false)
+            end
+            local min_x = math.min(c_low[1], c_high[1])
+            local max_x = math.max(c_low[#c_low], c_high[#c_high])
+            if max_x > min_x then
+                draw_edge_seg(min_x, mid_y, max_x - min_x + thick, thick, ltex, false)
+            end
+            for _, cx in ipairs(c_high) do
+                local stem_h = math.max(2, mid_y - y_high_bot)
+                draw_edge_seg(cx - 1, y_high_bot + 6, thick, math.max(1, stem_h - 6), ltex, false)
+                draw_edge_seg(cx - 5, y_high_bot + 1, 12, 10, atex, true)
+            end
+            ui_cache.edges[#ui_cache.edges + 1] = edge_rec
+        end
+    end
+
+    -- 再画兵牌（记录到 ui_cache.cards 供原地状态更新）
+    local new_cards = {}
+    for _, cl in ipairs(clusters) do
+        for tier = 1, 5 do
+            local cell = cl.cells[tier]
+            if cell and #cell > 0 then
+                local n = #cell
+                local cw = n * card_w + (n - 1) * card_gap
+                local sx = cl.x + math.floor((cl.width - cw) / 2)
+                local cy = tier_y(tier)
+                for j, item in ipairs(cell) do
+                    local gx = sx + (j - 1) * (card_w + card_gap)
+                    local state, icon_state = compute_card_visual_state(
+                        item.key, source_key, has_source, same_class, panel_state.selected_key, opt_by_key, src_rank)
+                    local cid = CARD_PREFIX .. item.key
+                    local card = UIComponent(tree_parent:CreateComponent(cid, PANEL_TEMPLATE))
+                    if card then
+                        ui_cache.tree_ids[#ui_cache.tree_ids + 1] = cid
+                        pcall(function() card:SetState(state) end)
+                        set_fixed_size(card, card_w, card_h)
+                        local lx = tree_local and (gx - tree_x) or gx
+                        local ly = tree_local and (cy - tree_top) or cy
+                        pcall(function()
+                            card:SetDockingPoint(1)
+                            card:SetDockOffset(lx, ly)
+                        end)
+
+                        local icon_uic = create_image(card, "wstd_ic_" .. item.key, 2, 2, card_w - 4, card_h - 4,
+                            item.icon or ("ui/units/icons/" .. tostring(item.key) .. ".png"),
+                            icon_state)
+
+                        pcall(function()
+                            card:SetTooltipText(T(
+                                string.format("%s | %s", item.name, fine_group_label(item.fine_group)),
+                                string.format("%s | %s", item.name, fine_group_label(item.fine_group))), true)
+                        end)
+                        ui_cache.cards[item.key] = {
+                            uic = card,
+                            icon_uic = icon_uic,
+                            item = item,
+                            state = state,
+                            icon_state = icon_state,
+                        }
+                        new_cards[#new_cards + 1] = card
+                    end
+                end
             end
         end
     end
 
-    create_label(dlg, STATUS_ID, "muted", 34, 878, dlg_w - 68, 20, panel_state.status or "")
+    if tree_scroll then
+        local hs = find_uicomponent(tree_scroll, "hslider")
+        if hs then
+            if overflow_w > 0 then
+                pcall(function() hs:SetVisible(true) end)
+                pcall(function() hs:SetProperty("maxValue", overflow_w) end)
+                pcall(function() hs:SetProperty("minValue", 0) end)
+                pcall(function() hs:SetProperty("stepSize", 60) end)
+                pcall(function() hs:SetProperty("Value", scroll_x) end)
+            else
+                pcall(function() hs:SetProperty("maxValue", 0) end)
+                pcall(function() hs:SetProperty("Value", 0) end)
+                pcall(function() hs:SetVisible(false) end)
+            end
+        end
+        pcall(function()
+            tree_scroll:SetCanResizeWidth(true)
+            tree_scroll:Resize(tree_w - 1, tree_h + 34)
+            tree_scroll:Resize(tree_w, tree_h + 34)
+            tree_scroll:Layout()
+        end)
+        -- 无论宽树还是窄树均对齐到 list_clip 真实屏幕坐标，防止从宽树切窄树残留旧偏移
+        apply_tree_scroll_pos(tree_scroll, tree_list_box, overflow_w > 0 and scroll_x or 0)
+    end
 
-    -- 所有控件创建完后再传播优先级
-    pcall(function() dlg:PropagatePriority(150) end)
-    for _, b in ipairs(interactive) do
-        pcall(function() b:PropagatePriority(160) end)
+    for _, card in ipairs(new_cards) do
+        pcall(function() card:PropagatePriority(160) end)
     end
 end
 
@@ -1766,18 +2022,6 @@ local function list_to_units(list)
     return units_out
 end
 
-local function is_force_full(mf)
-    if not mf or mf:is_null_interface() then return false end
-    local n = safe(function()
-        local ul = mf:unit_list()
-        if not ul then return nil end
-        return tonumber(ul:num_items())
-    end)
-    local cap = tonumber(safe(function() return mf:unit_capacity() end))
-    if not n or not cap or cap <= 0 then return false end
-    return n >= cap
-end
-
 local function apply_rank_and_hp(new_unit, p)
     if p.desired_rank and p.desired_rank > 0 then
         pcall(function() cm:add_experience_to_unit(new_unit, p.desired_rank) end)
@@ -1858,6 +2102,7 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
     end
 
     local converted = 0
+    local last_fail_reason = nil
     local next_index = 1
     local process_next
 
@@ -1870,8 +2115,9 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
     local function finish_upgrade()
         if not local_is_actor then return end
         if converted == 0 then
-            log("perform_upgrade failed: no unit converted target=" .. tostring(target_key))
-            refresh_panel_status(T("升级失败，请查看日志。", "Upgrade failed, see log."))
+            local detail = last_fail_reason and (" (" .. tostring(last_fail_reason) .. ")") or ""
+            log("perform_upgrade failed: no unit converted target=" .. tostring(target_key) .. detail)
+            refresh_panel_status(T("升级失败" .. detail, "Upgrade failed" .. detail))
             return
         end
         local target_name = target_key
@@ -1912,6 +2158,7 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
         local mf = get_force(p)
         local unit = mf and find_unit_in_force(mf, p.cqi) or nil
         if not unit then
+            last_fail_reason = "source_missing"
             refund_cost()
             log("perform_upgrade source missing cqi=" .. tostring(p.cqi))
             process_next()
@@ -1919,12 +2166,13 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
         end
         local char_lookup = safe(function() return cm:char_lookup_str(mf:general_character()) end)
         if not char_lookup or char_lookup == "" then
+            last_fail_reason = "no_char_lookup"
             refund_cost()
             log("perform_upgrade no char_lookup cqi=" .. tostring(p.cqi))
             process_next()
             return
         end
-        -- 先授予新单位：军队满员时 grant 返回空列表，再走"先解散腾位 + 延迟补授"
+        -- 先授予新单位：军队满员时 grant 返回空列表（或 nil），再走"先解散腾位 + 延迟补授"
         -- 接口：grant_unit_to_character(4参) 返回新增单位列表 → add_experience_to_unit 正向补到目标等级
         -- → common.call_context_command("CcoCampaignUnit", cqi, "Disband") 精确解散原单位。
         local granted = safe(function()
@@ -1942,24 +2190,28 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
             end
         end
         if not given then
-            refund_cost()
-            log("perform_upgrade grant result invalid cqi=" .. tostring(p.cqi))
-            process_next()
-            return
+            -- 某些环境下满编时 grant_unit_to_character 可能返回 nil，视为空列表走先解散腾位流程；仅明确非法类型（number/boolean/string）中止
+            if granted == nil then
+                given = {}
+            else
+                last_fail_reason = "grant_invalid:" .. type(granted)
+                refund_cost()
+                log("perform_upgrade grant result invalid cqi=" .. tostring(p.cqi) .. " type=" .. type(granted))
+                process_next()
+                return
+            end
         end
         if #given > 0 then
             for _, u in ipairs(given) do apply_rank_and_hp(u, p) end
-            pcall(function()
+            -- 注意：call_context_command("Disband") 走异步命令队列，同帧内 unit_list() 尚未移除原单位，严禁同步复核
+            local ok_disband = pcall(function()
                 common.call_context_command("CcoCampaignUnit", tostring(p.cqi), "Disband")
             end)
-            local mf_after = get_force(p)
-            if mf_after and find_unit_in_force(mf_after, p.cqi) then
-                local ncqi_list = {}
-                for _, u in ipairs(given) do ncqi_list[#ncqi_list + 1] = tostring(safe(function() return u:command_queue_index() end)) end
+            if not ok_disband then
+                last_fail_reason = "disband_error"
                 rollback_given(given)
                 refund_cost()
-                log("perform_upgrade disband original failed cqi=" .. tostring(p.cqi)
-                    .. " rollback=" .. table.concat(ncqi_list, ","))
+                log("perform_upgrade disband call errored cqi=" .. tostring(p.cqi))
                 process_next()
                 return
             end
@@ -1969,26 +2221,22 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
             process_next()
             return
         end
-        -- 空列表仅当确认军队已满员时才走"先解散腾位 + 延迟补授"；否则视为普通授予失败
-        if not is_force_full(mf) then
-            refund_cost()
-            log("perform_upgrade grant failed cqi=" .. tostring(p.cqi))
-            process_next()
-            return
-        end
-        pcall(function()
+        -- grant 返回空列表：WH3 脚本层无公开军队上限接口，由引擎 grant 自身作为满编权威判定（天然兼容 20/40/60 编 Mod），
+        -- 直接走"先解散原单位腾位 + 0.5s 延迟补授"；若补授仍失败再退款
+        local ok_disband_full = pcall(function()
             common.call_context_command("CcoCampaignUnit", tostring(p.cqi), "Disband")
         end)
-        local mf_disbanded = get_force(p)
-        if mf_disbanded and find_unit_in_force(mf_disbanded, p.cqi) then
+        if not ok_disband_full then
+            last_fail_reason = "disband_full_error"
             refund_cost()
-            log("perform_upgrade disband original failed (full fallback) cqi=" .. tostring(p.cqi))
+            log("perform_upgrade disband call errored (full fallback) cqi=" .. tostring(p.cqi))
             process_next()
             return
         end
         cm:callback(function()
             local mf2 = get_force(p)
             if not mf2 then
+                last_fail_reason = "retry_missing_force"
                 refund_cost()
                 log("perform_upgrade retry missing force cqi=" .. tostring(p.cqi))
                 process_next()
@@ -2005,6 +2253,7 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
                 log(string.format("perform_upgrade retry ok cqi=%d -> %s rank->%d",
                     p.cqi, tostring(target_key), p.desired_rank))
             else
+                last_fail_reason = "retry_grant_failed:" .. type(granted2)
                 refund_cost()
                 log("perform_upgrade retry failed cqi=" .. tostring(p.cqi))
             end
