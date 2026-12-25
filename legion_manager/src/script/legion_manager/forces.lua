@@ -99,23 +99,10 @@ local function localise(key)
   return tostring(key)
 end
 
+-- 领主显示名：官方 character 接口 get_forename / get_surname 返回本地化 key，经 common 转文本
 local function fetch_leader_name(gen)
   if gen == nil then
     return ""
-  end
-  local ok_cqi, cqi = pcall(function()
-    return gen:cqi()
-  end)
-  if not ok_cqi or cqi == nil then
-    cqi = safe_call(gen, "command_queue_index")
-  end
-  if cqi ~= nil and env.cco ~= nil then
-    local ok_name, name = pcall(function()
-      return env.cco("CcoCampaignCharacter", tostring(cqi)):Call("Name")
-    end)
-    if ok_name and type(name) == "string" and name ~= "" then
-      return name
-    end
   end
   local fore = localise(safe_call(gen, "get_forename"))
   local sur = localise(safe_call(gen, "get_surname"))
@@ -156,13 +143,9 @@ local function fetch_portrait_path(char_cqi)
   return ""
 end
 
-local function normalize_hp_percent(value)
-  local n = tonumber(value)
+local function clamp_hp_percent(n)
   if n == nil then
     return nil
-  end
-  if n <= 1.0001 then
-    n = n * 100
   end
   if n < 0 then
     return 0
@@ -173,64 +156,34 @@ local function normalize_hp_percent(value)
   return n
 end
 
-local function fetch_unit_health_percent(unit)
-  local cqi = to_int(first_call(unit, { "cqi", "command_queue_index" }))
-  if cqi == nil or env.cco == nil then
-    return nil
-  end
-  local ok_ctx, ctx = pcall(function()
-    return env.cco("CcoCampaignUnit", tostring(cqi))
-  end)
-  if not ok_ctx or ctx == nil then
-    return nil
-  end
-  local exprs = { "HealthPercent", "CampaignUnitContext.HealthPercent", "UnitContext.HealthPercent" }
-  for i = 1, #exprs do
+-- 军队平均血量百分比（0-100）：官方 cm:military_force_average_strength
+-- 内部按 unit:percentage_proportion_of_full_strength() 求平均，不是战力 mf:strength()
+local function fetch_force_hp_percent(mf)
+  local cm = env.cm
+  if cm ~= nil and type(cm.military_force_average_strength) == "function" then
     local ok, value = pcall(function()
-      return ctx:Call(exprs[i])
+      return cm:military_force_average_strength(mf)
     end)
     if ok then
-      local n = normalize_hp_percent(value)
+      local n = clamp_hp_percent(tonumber(value))
       if n ~= nil then
         return n
       end
     end
   end
-  return nil
-end
-
-local function fetch_force_hp_percent(mf, mf_cqi)
-  if mf_cqi ~= nil and env.cco ~= nil then
-    local ok_f, fctx = pcall(function()
-      return env.cco("CcoCampaignMilitaryForce", tostring(mf_cqi))
-    end)
-    if ok_f and fctx ~= nil then
-      local force_exprs = { "AverageHealthPercentage", "HealthPercent" }
-      for i = 1, #force_exprs do
-        local ok, value = pcall(function()
-          return fctx:Call(force_exprs[i])
-        end)
-        if ok then
-          local n = normalize_hp_percent(value)
-          if n ~= nil then
-            return n
-          end
-        end
-      end
-    end
-  end
+  -- 回退到同源官方单位接口逐兵牌求平均
   local unit_list = safe_call(mf, "unit_list")
   local count = tonumber(safe_call(unit_list, "num_items")) or 0
   local sum, n = 0, 0
   for i = 0, count - 1 do
     local unit = safe_call(unit_list, "item_at", i)
-    if unit == nil then
-      unit = safe_call(unit_list, "item", i)
-    end
     if unit ~= nil then
-      local hp = fetch_unit_health_percent(unit)
-      if hp ~= nil then
-        sum = sum + hp
+      local ok_hp, hp = pcall(function()
+        return unit:percentage_proportion_of_full_strength()
+      end)
+      local v = ok_hp and clamp_hp_percent(tonumber(hp)) or nil
+      if v ~= nil then
+        sum = sum + v
         n = n + 1
       end
     end
@@ -259,7 +212,7 @@ local function build_force_detail(mf)
   -- 轻量数值字段、HP 与行动力每次实时读取；仅稳定 CCO 属性（头像/名称）按 mf_cqi 缓存
   local unit_list = safe_call(mf, "unit_list")
   local unit_count = safe_call(unit_list, "num_items") or 0
-  local unit_capacity = to_int(safe_call(mf, "unit_capacity"))
+  local unit_capacity = to_int(safe_call(mf, "unit_count_limit"))
   if unit_capacity == nil or unit_capacity < 1 then
     unit_capacity = 20
   end
@@ -277,7 +230,7 @@ local function build_force_detail(mf)
     force_detail_cache[mf_cqi] = cached
   end
 
-  local hp_percent = fetch_force_hp_percent(mf, mf_cqi)
+  local hp_percent = fetch_force_hp_percent(mf)
   local strength = safe_call(mf, "strength") or 0
   local upkeep = safe_call(mf, "upkeep") or 0
   local ap_percent = safe_call(gen, "action_points_remaining_percent") or 0
@@ -329,6 +282,9 @@ local function build_force_detail(mf)
   }
 end
 
+-- 官方辅助过滤排除的非普通野战军类型（商队 / 食人魔营地）
+local MOBILE_FORCE_EXCLUDE_TYPES = { CARAVAN = true, OGRE_CAMP = true }
+
 -- 枚举当前玩家阵营的引擎军事力量对象
 -- 返回 objects, present_ids, read_ok；num_items 非数字/抛错等读取异常一律视为失败
 local function enumerate_player_forces()
@@ -354,48 +310,21 @@ local function enumerate_player_forces()
   if not ok_list or mf_list == nil then
     return nil, nil, false
   end
-  local ok_count, count_raw = pcall(function()
-    return mf_list:num_items()
-  end)
-  local count = ok_count and type(count_raw) == "number" and to_int(count_raw) or nil
-  if count == nil or count < 0 then
+  if type(cm.get_mobile_force_interface_list) ~= "function" then
     return nil, nil, false
   end
-  local function has_method(obj, name)
-    if obj == nil then
-      return false
-    end
-    local ok, fn = pcall(function()
-      return obj[name]
-    end)
-    return ok and type(fn) == "function"
-  end
-  local use_item_at = has_method(mf_list, "item_at")
-  local use_item = has_method(mf_list, "item")
-  if count > 0 and not use_item_at and not use_item then
+  -- 官方封装：过滤武装民兵与指定 force_type（CARAVAN / OGRE_CAMP）
+  local ok_mob, mobile = pcall(function()
+    return cm:get_mobile_force_interface_list(mf_list, MOBILE_FORCE_EXCLUDE_TYPES)
+  end)
+  if not ok_mob or type(mobile) ~= "table" then
     return nil, nil, false
   end
 
   local objects = {}
   local present_ids = {}
-  for i = 0, count - 1 do
-    local mf = nil
-    if use_item_at then
-      local ok_item, value = pcall(function()
-        return mf_list:item_at(i)
-      end)
-      if ok_item and value ~= nil then
-        mf = value
-      end
-    end
-    if mf == nil and use_item then
-      local ok_item, value = pcall(function()
-        return mf_list:item(i)
-      end)
-      if ok_item then
-        mf = value
-      end
-    end
+  for i = 1, #mobile do
+    local mf = mobile[i]
     if mf ~= nil then
       objects[#objects + 1] = mf
       -- 先记录引擎实际枚举到的 force id：详情构建失败/被过滤也不影响存在集合
@@ -534,6 +463,35 @@ function M.get_player_active_force_ids()
   end
   prune_pending_disband(present_ids)
   return present_ids, true
+end
+
+-- 按官方模型 CQI 表直查单支军队是否存在（不依赖 military_force_list 枚举）
+-- 返回 true=存在 / false=明确不存在 / nil=无法判定（接口缺失或调用异常）
+function M.force_exists(mf_cqi)
+  local mf = to_int(mf_cqi)
+  if mf == nil then
+    return false
+  end
+  local cm = env.cm
+  if cm == nil or type(cm.get_military_force_by_cqi) ~= "function" then
+    return nil
+  end
+  local ok, force = pcall(function()
+    return cm:get_military_force_by_cqi(mf)
+  end)
+  if not ok then
+    return nil
+  end
+  if force == nil or force == false then
+    return false
+  end
+  local ok_null, is_null = pcall(function()
+    return force:is_null_interface()
+  end)
+  if ok_null and is_null == true then
+    return false
+  end
+  return true
 end
 
 return M

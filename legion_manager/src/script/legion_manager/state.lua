@@ -754,12 +754,37 @@ function M.reconcile_state()
   end
 
   local changed = false
+  -- 枚举缺失复核缓存：mf -> 是否存活（仅明确查不到才判死；无法验证时保守保留）
+  local verify_cache = {}
+
+  local function is_member_alive(mf)
+    if alive[mf] then
+      return true
+    end
+    if verify_cache[mf] ~= nil then
+      return verify_cache[mf]
+    end
+    local verdict = true
+    local forces = env.forces
+    if forces ~= nil and type(forces.force_exists) == "function" then
+      local ok, exists = pcall(forces.force_exists, mf)
+      if ok and exists == false then
+        verdict = false
+      end
+    end
+    verify_cache[mf] = verdict
+    return verdict
+  end
 
   local function process_legion(legion)
     local new_members = {}
     local members_changed = false
     for _, mf in ipairs(legion.members) do
-      if alive[mf] then
+      if is_member_alive(mf) then
+        if not alive[mf] then
+          event_log("reconcile keep member (cqi verified) legion=" .. tostring(legion.id)
+            .. " mf=" .. tostring(mf))
+        end
         new_members[#new_members + 1] = mf
       else
         members_changed = true
@@ -808,7 +833,7 @@ function M.reconcile_state()
     tpl_exists[store.templates[i].id] = true
   end
   for mf, b in pairs(store.template_bindings) do
-    if not alive[mf] or type(b) ~= "table" or not tpl_exists[b.template_id] then
+    if type(b) ~= "table" or not tpl_exists[b.template_id] or not is_member_alive(mf) then
       store.template_bindings[mf] = nil
       changed = true
     end
