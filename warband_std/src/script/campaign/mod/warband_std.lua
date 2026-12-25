@@ -84,12 +84,10 @@ local catalog = {
 }
 local ui_cache = {
     built = false,
-    tree_sig = nil,
-    cards = {},       -- key -> { uic, icon_uic, item, state, icon_state }
-    edges = {},       -- { { group, t_low, t_high, active, segs = { { uic, is_arrow } } } }
-    tree_ids = {},    -- 挂在 tree_parent 下的动态节点 ID，仅 tree_sig 变化时重建
+    mode_sig = nil,   -- ignore_groups .. "|" .. tostring(catalog.total_scanned)
+    active_class = nil,
+    layers = {},      -- class -> { uics = {}, ids = {}, hint_uic = nil, cards = {}, edges = {}, content_w = n, overflow_w = n }
     left_ids = {},    -- 左侧区动态节点 ID，轻量重建
-    overflow_w = 0,
     tree_x = 346,
     tree_top = 58,
     tree_w = 1042,
@@ -123,6 +121,52 @@ local function log(msg)
     pcall(function() out(line) end)
     pcall(function()
         local f = io.open(DEBUG_FILE, "a")
+        if f then
+            f:write(line, "\n")
+            f:close()
+        end
+    end)
+end
+
+-- 性能时间点日志（独立于 DEBUG，默认关闭；全局开关 WARBAND_STD_PERF_LOG，置 true 即开启、无需改代码重打包）
+-- 开启后输出到游戏根目录 warband_std_perf.txt，同时 out() 到 lua_mod_log
+local PERF_FILE = "warband_std_perf.txt"
+if rawget(_G, "WARBAND_STD_PERF_LOG") == nil then
+    rawset(_G, "WARBAND_STD_PERF_LOG", false)
+end
+local perf_seq = 0
+local perf_file_ready = false
+local function perf_now()
+    if os and type(os.clock) == "function" then
+        local ok, v = pcall(os.clock)
+        if ok and type(v) == "number" then return v end
+    end
+    return 0
+end
+local perf_t0 = perf_now()
+local function perf_ms(t0)
+    return (perf_now() - t0) * 1000
+end
+local function perf_log(label, dur_ms, extra)
+    if rawget(_G, "WARBAND_STD_PERF_LOG") ~= true then return end
+    if not perf_file_ready then
+        -- 本次会话首次写日志时重建同名文件，不跨会话追加
+        perf_file_ready = true
+        local ok, f = pcall(io.open, PERF_FILE, "w")
+        if ok and f then pcall(function() f:close() end) end
+    end
+    perf_seq = perf_seq + 1
+    local head = string.format("[WB+][perf] #%d t=%.3fs", perf_seq, perf_now() - perf_t0)
+    if dur_ms ~= nil then
+        head = head .. string.format(" dur=%.1fms", dur_ms)
+    end
+    local line = head .. " " .. tostring(label)
+    if extra ~= nil and tostring(extra) ~= "" then
+        line = line .. " " .. tostring(extra)
+    end
+    pcall(function() out(line) end)
+    pcall(function()
+        local f = io.open(PERF_FILE, "a")
         if f then
             f:write(line, "\n")
             f:close()
@@ -746,82 +790,176 @@ local function cco_list_to_array(list_obj)
     return out
 end
 
--- 首选极速路径：直接通过 CcoCultureRecord 对象引用读取 GroupedUnitList(true) -> GroupedList -> UnitContext
--- 一次构建分组列表，非 5 大类整组跳过，直接得到本文化 CcoMainUnitRecord 对象，彻底省掉全游戏扫描与逐条字符串求值
-local function collect_culture_unit_records_fast(culture_key)
-    if not cco or not culture_key or culture_key == "" then return nil, nil end
-    local culture_cco = safe(function() return cco("CcoCultureRecord", tostring(culture_key)) end)
-    if not culture_cco then return nil, nil end
-    for _, call_expr in ipairs({ "GroupedUnitList(true)", "GroupedUnitList()" }) do
-        local raw_groups = ccall(culture_cco, call_expr)
-        local groups = cco_list_to_array(raw_groups)
-        if groups and #groups > 0 then
-            local records = {}
-            local seen = {}
-            for _, grp in ipairs(groups) do
-                local parent = as_string(ccall(grp, "CategoryObject.Key"), nil)
-                if not parent or parent == "" then
-                    local cat_obj = ccall(grp, "CategoryObject")
-                    parent = cat_obj and as_string(ccall(cat_obj, "Key"), "") or ""
+-- 优先从 CcoCampaignFaction / PlayersFaction 直接取现成 CcoCultureRecord 对象（原版 spell_browser 实证），
+-- 避免 cco("CcoCultureRecord", key) 不支持按字符串构造而静默回退到慢路径
+local function get_player_culture_cco(culture_key)
+    if not cco then return nil, "no_cco_global" end
+    local faction = safe(function() return cm:get_local_faction(true) end)
+    if not faction or faction:is_null_interface() then
+        faction = find_local_faction()
+    end
+    local notes = {}
+    if faction and not faction:is_null_interface() then
+        local cqi = tonumber(safe(function() return faction:command_queue_index() end))
+        if cqi and cqi > 0 then
+            local fac_cco = safe(function() return cco("CcoCampaignFaction", tostring(cqi)) end)
+            if fac_cco then
+                local cult = ccall(fac_cco, "CultureContext")
+                if cult then return cult, "fac.CultureContext" end
+                cult = ccall(fac_cco, "SubcultureContext.Culture")
+                if cult then return cult, "fac.SubcultureContext.Culture" end
+                local sub = ccall(fac_cco, "SubcultureContext")
+                if sub then
+                    cult = ccall(sub, "Culture")
+                    if cult then return cult, "fac.SubcultureContext().Culture" end
                 end
-                local mapped = PARENT_REMAP[parent] or parent
-                -- 已知大类且不属于 5 类（如领主/英雄/怪兽）时整组跳过
-                if parent == "" or CLASS_DEFS[mapped] then
-                    local perms = cco_list_to_array(ccall(grp, "GroupedList"))
-                    if perms then
-                        for _, perm in ipairs(perms) do
-                            local rec = ccall(perm, "UnitContext")
-                            if rec then
-                                local k = as_string(ccall(rec, "Key"), nil)
-                                if k and k ~= "" and not seen[k] then
-                                    seen[k] = true
-                                    records[#records + 1] = { rec = rec, key = k, group_parent = parent }
-                                end
-                            end
-                        end
-                    end
-                end
+                notes[#notes + 1] = "fac_cco=ok,paths=nil"
+            else
+                notes[#notes + 1] = "fac_cco=nil"
             end
-            if #records > 0 then
-                return records, "CcoCultureRecord." .. call_expr
+        else
+            notes[#notes + 1] = "faction_cqi=nil"
+        end
+    else
+        notes[#notes + 1] = "local_faction=nil"
+    end
+    local root = safe(function() return cco("CcoCampaignRoot", "") end)
+    if root then
+        local cult = ccall(root, "PlayersFaction.SubcultureContext.Culture")
+        if cult then return cult, "root.PlayersFaction.SubcultureContext.Culture" end
+        notes[#notes + 1] = "root_path=nil"
+    else
+        notes[#notes + 1] = "root=nil"
+    end
+    if culture_key and culture_key ~= "" then
+        local cult = safe(function() return cco("CcoCultureRecord", tostring(culture_key)) end)
+        if cult then return cult, "cco.CcoCultureRecord" end
+        notes[#notes + 1] = "record_cco=nil"
+    end
+    return nil, table.concat(notes, ",")
+end
+
+-- 诊断用：简要描述 CCO 返回值（表结构/键类型/样例/标量值），仅进入 perf 日志
+local function val_brief(v)
+    if v == nil then return "nil" end
+    local t = type(v)
+    if t == "table" then
+        local ok_len, len = pcall(function() return #v end)
+        local cnt = 0
+        local sample = {}
+        for k, val in pairs(v) do
+            cnt = cnt + 1
+            if #sample < 3 then
+                local vs = (type(val) == "string" or type(val) == "number") and ("=" .. tostring(val)) or ""
+                sample[#sample + 1] = tostring(k) .. ":" .. type(val) .. vs
             end
         end
+        return "table(#=" .. tostring(ok_len and len or "?") .. ",pairs=" .. tostring(cnt)
+            .. ",sample={" .. table.concat(sample, "|") .. "})"
+    elseif t == "string" then
+        return "str=" .. v
+    elseif t == "number" or t == "boolean" then
+        return tostring(v)
     end
-    return nil, nil
+    return t
+end
+
+-- 极速路径：CcoCultureRecord.UnitList 直接返回 Lua 表（CcoUnitsCustomBattlePermissionRecord 列表），
+-- 逐条通过记录对象 Call("UnitContext.Key") 取兵种 key；记录级 Call 开销远低于逐条重算 GroupedUnitList
+local function collect_culture_keys_fast(culture_key)
+    if not cco or not culture_key or culture_key == "" then return nil, nil, "no_cco_or_key" end
+    local culture_cco, how = get_player_culture_cco(culture_key)
+    if not culture_cco then return nil, nil, "culture_cco=nil(" .. tostring(how) .. ")" end
+    local raw = ccall(culture_cco, "UnitList")
+    if type(raw) ~= "table" then
+        return nil, nil, "via=" .. tostring(how) .. "; unit_list=" .. val_brief(raw)
+    end
+    local keys = {}
+    local total = 0
+    local missing = 0
+    local first_key = nil
+    local len = #raw
+    for i = 1, len do
+        local perm = raw[i]
+        local k = ccall(perm, "UnitContext.Key")
+        if k == nil or k == "" then
+            k = ccall(perm, "UnitContext.UnitRecordContext.Key")
+        end
+        if k ~= nil and tostring(k) ~= "" then
+            local ks = tostring(k)
+            if not keys[ks] then
+                keys[ks] = true
+                total = total + 1
+            end
+            if first_key == nil then first_key = ks end
+        else
+            missing = missing + 1
+        end
+    end
+    local summary = string.format("via=%s; unit_list_len=%d keys=%d missing=%d first=%s",
+        tostring(how), len, total, missing, tostring(first_key))
+    if total > 0 and missing == 0 then
+        return keys, "fast_unit_list", summary
+    end
+    return nil, nil, summary
 end
 
 local function build_catalog()
     if catalog.ready then return true end
     if not (cm and cm:is_game_running()) then return false end
 
-    local t0 = safe(function() return os.clock() end) or 0
+    local t0 = perf_now()
+    local t_key = perf_now()
     local culture_key = get_player_culture_key()
+    perf_log("catalog.player_culture", perf_ms(t_key), "culture=" .. tostring(culture_key))
     log(string.format("build_catalog start culture=%s", tostring(culture_key)))
     if not culture_key then
         log("build_catalog: no player culture key")
         return false
     end
 
-    local fast_records, fast_source = collect_culture_unit_records_fast(culture_key)
+    local t_fast = perf_now()
+    local fast_keys, fast_source, fast_diag = collect_culture_keys_fast(culture_key)
+    local fast_key_count = 0
+    if fast_keys then
+        for _ in pairs(fast_keys) do fast_key_count = fast_key_count + 1 end
+    end
+    perf_log("catalog.scan_fast", perf_ms(t_fast),
+        "source=" .. tostring(fast_source) .. " keys=" .. tostring(fast_key_count)
+        .. " diag=" .. tostring(fast_diag))
     local allowed = nil
     local list, source = nil, nil
-    if fast_records then
-        list = fast_records
-        source = fast_source
-        log(string.format("build_catalog fast CCO path source=%s units=%d", tostring(source), #list))
+    if fast_keys and fast_key_count > 0 then
+        allowed = fast_keys
+        local t_records = perf_now()
+        list, source = get_all_main_unit_records()
+        perf_log("catalog.main_records", perf_ms(t_records),
+            "source=" .. tostring(source) .. " size=" .. tostring(list and #list or 0))
+        log(string.format("main unit records source=%s size=%s", tostring(source), tostring(list and #list or 0)))
+        log(string.format("build_catalog fast CCO keys=%d", fast_key_count))
+        if not list then
+            log("build_catalog: no main unit record list")
+            return false
+        end
     else
         local culture_logs, culture_expr
+        local t_allowed = perf_now()
         allowed, culture_logs, culture_expr = get_culture_unit_keys(culture_key)
         for _, line in ipairs(culture_logs) do log(line) end
         local allowed_count = 0
         for _ in pairs(allowed) do allowed_count = allowed_count + 1 end
+        perf_log("catalog.culture_whitelist", perf_ms(t_allowed),
+            "expr=" .. tostring(culture_expr) .. " units=" .. tostring(allowed_count))
         log(string.format("culture roster expr=%s units=%d", tostring(culture_expr), allowed_count))
         if allowed_count == 0 then
             log("build_catalog: culture roster is empty")
             return false
         end
 
+        local t_records = perf_now()
         list, source = get_all_main_unit_records()
+        perf_log("catalog.main_records", perf_ms(t_records),
+            "source=" .. tostring(source) .. " size=" .. tostring(list and #list or 0))
         log(string.format("main unit records source=%s size=%s", tostring(source), tostring(list and #list or 0)))
         if not list then
             log("build_catalog: no main unit record list")
@@ -829,6 +967,7 @@ local function build_catalog()
         end
     end
 
+    local t_loop = perf_now()
     local stats = {
         scanned = 0, kept = 0, skipped_class = 0, skipped_naval = 0,
         skipped_renown = 0, skipped_tier = 0, skipped_ror_token = 0,
@@ -838,14 +977,14 @@ local function build_catalog()
     local probe_logged = 0
     for i = 1, #list do
         local item = list[i]
-        local rec = fast_records and item.rec or item
-        local key = fast_records and item.key or as_string(ccall(rec, "Key"), nil)
-        local group_parent = fast_records and item.group_parent or nil
+        local rec = item
+        local key = as_string(ccall(rec, "Key"), nil)
+        local group_parent = nil
         stats.scanned = stats.scanned + 1
         if not key or key == "" then
             stats.missing_key = stats.missing_key + 1
         elseif allowed and not allowed[key] then
-            -- 回退路径：先按文化白名单过滤，直接跳过 95%+ 无关记录
+            -- 按文化白名单过滤（快速路径 / 回退路径都产出 allowed），直接跳过 95%+ 无关记录
             stats.skipped_culture = stats.skipped_culture + 1
         elseif has_ror_token(key) then
             stats.skipped_ror_token = stats.skipped_ror_token + 1
@@ -914,7 +1053,10 @@ local function build_catalog()
             end
         end
     end
+    perf_log("catalog.filter_loop", perf_ms(t_loop),
+        string.format("scanned=%d kept=%d", stats.scanned, stats.kept))
     -- 计算各组均价
+    local t_avg = perf_now()
     for cls, by_tier in pairs(catalog.groups) do
         for tier, grp in pairs(by_tier) do
             local sum = 0
@@ -922,14 +1064,19 @@ local function build_catalog()
             grp.avg_cost = (#grp.units > 0) and (sum / #grp.units) or 0
         end
     end
+    perf_log("catalog.avg_cost", perf_ms(t_avg))
     catalog.ready = stats.kept > 0
     catalog.total_scanned = stats.scanned
-    local t1 = safe(function() return os.clock() end) or 0
+    local t1 = perf_now()
     log(string.format(
         "build_catalog done %.2fs culture=%s source=%s scanned=%d kept=%d culture_skip=%d missing_key=%d class_skip=%d naval=%d renown=%d ror_tok=%d tier=%d ready=%s",
         (t1 - t0), tostring(culture_key), tostring(source), stats.scanned, stats.kept, stats.skipped_culture,
         stats.missing_key, stats.skipped_class, stats.skipped_naval, stats.skipped_renown,
         stats.skipped_ror_token, stats.skipped_tier, tostring(catalog.ready)))
+    perf_log("catalog.done", perf_ms(t0),
+        "culture=" .. tostring(culture_key) .. " source=" .. tostring(source)
+        .. " scanned=" .. tostring(stats.scanned) .. " kept=" .. tostring(stats.kept)
+        .. " ready=" .. tostring(catalog.ready))
     for _, cls in ipairs(CLASS_ORDER) do
         local by_tier = catalog.groups[cls] or {}
         local parts = {}
@@ -1027,15 +1174,21 @@ end
 
 -- 返回选中兵牌信息列表（只处理普通兵种；角色/英雄标记 is_character）
 local function read_selected_cards()
+    local t0 = perf_now()
     local result = {}
     local container = find_units_container() or find_uicomponent(core:get_ui_root(), "units_panel")
-    if not container then return result end
+    if not container then
+        perf_log("read_selected_cards", perf_ms(t0), "no_container")
+        return result
+    end
     local cards = {}
     collect_cards_recursive(container, 0, cards)
     local _, mf = get_selected_char_force()
     local faction, faction_key = find_local_faction()
+    local selected_count = 0
     for _, card in ipairs(cards) do
         if is_card_selected(card) then
+            selected_count = selected_count + 1
             local ok_id, cqi_str = pcall(function() return card:GetContextObjectId("CcoCampaignUnit") end)
             local cqi = ok_id and (tonumber(cqi_str) or 0) or 0
             if cqi > 0 then
@@ -1068,6 +1221,8 @@ local function read_selected_cards()
             end
         end
     end
+    perf_log("read_selected_cards", perf_ms(t0),
+        "cards=" .. tostring(#cards) .. " selected_cards=" .. tostring(selected_count) .. " result=" .. tostring(#result))
     return result
 end
 
@@ -1081,9 +1236,13 @@ local function calc_cost(source_cost, target_cost, source_tier)
 end
 
 local function build_options(source)
+    local t0 = perf_now()
     local opts = {}
     local entry = catalog.units[source.key]
-    if not entry then return opts, "not_in_catalog", nil end
+    if not entry then
+        perf_log("build_options", perf_ms(t0), "not_in_catalog key=" .. tostring(source.key))
+        return opts, "not_in_catalog", nil
+    end
     local ignore_groups = panel_state.ignore_groups == true
     local by_tier = catalog.groups[entry.class] or {}
     for diff = 0, 2 do
@@ -1114,6 +1273,8 @@ local function build_options(source)
     for i, o in ipairs(opts) do
         o.index = i
     end
+    perf_log("build_options", perf_ms(t0),
+        "key=" .. tostring(source.key) .. " options=" .. tostring(#opts) .. " ignore_groups=" .. tostring(ignore_groups))
     return opts, nil, entry
 end
 
@@ -1145,15 +1306,37 @@ end
 
 local function reset_ui_cache()
     ui_cache.built = false
-    ui_cache.tree_sig = nil
-    ui_cache.cards = {}
-    ui_cache.edges = {}
-    ui_cache.tree_ids = {}
+    ui_cache.mode_sig = nil
+    ui_cache.active_class = nil
+    ui_cache.layers = {}
     ui_cache.left_ids = {}
-    ui_cache.overflow_w = 0
+end
+
+local function set_layer_visible(layer, vis)
+    if not layer then return end
+    for _, uic in ipairs(layer.uics or {}) do
+        pcall(function() uic:SetVisible(vis) end)
+    end
+    if layer.hint_uic then
+        pcall(function() layer.hint_uic:SetVisible(vis) end)
+    end
+end
+
+local function destroy_all_tree_layers(dlg, tree_parent)
+    for _, layer in pairs(ui_cache.layers) do
+        for _, tid in ipairs(layer.ids or {}) do
+            destroy_by_id(tree_parent, tid)
+        end
+        if layer.hint_id then
+            destroy_by_id(dlg, layer.hint_id)
+        end
+    end
+    ui_cache.layers = {}
+    ui_cache.active_class = nil
 end
 
 local function close_panel()
+    local t0 = perf_now()
     local root = core:get_ui_root()
     local dlg = root and find_uicomponent(root, PANEL_ID)
     if dlg then
@@ -1174,6 +1357,7 @@ local function close_panel()
     panel_state.reset_scroll = true
     panel_state.status = ""
     panel_state.source_err = ""
+    perf_log("close_panel", perf_ms(t0), "dlg=" .. tostring(dlg ~= nil))
 end
 
 local function refresh_panel_status(msg)
@@ -1263,12 +1447,14 @@ local function ensure_panel_shell(root)
         return dlg
     end
 
+    local t_build = perf_now()
     destroy_by_id(root, PANEL_ID)
     reset_ui_cache()
 
     local dlg_w, dlg_h = 1500, 900
     dlg = UIComponent(root:CreateComponent(PANEL_ID, PANEL_TEMPLATE))
     if not dlg then
+        perf_log("panel_shell.build", perf_ms(t_build), "failed")
         return nil
     end
     pcall(function() dlg:SetState("default") end)
@@ -1358,6 +1544,7 @@ local function ensure_panel_shell(root)
     end
 
     ui_cache.built = true
+    perf_log("panel_shell.build", perf_ms(t_build), "ok")
     return dlg
 end
 
@@ -1406,12 +1593,16 @@ local function render_panel()
     local reset_scroll = panel_state.reset_scroll == true
     panel_state.reset_scroll = false
     panel_state.render_id = (panel_state.render_id or 0) + 1
+    local t_render = perf_now()
 
+    local t_shell = perf_now()
     local dlg = ensure_panel_shell(root)
     if not dlg then
+        perf_log("render.shell", perf_ms(t_shell), "failed")
         panel_state.open = false
         return
     end
+    perf_log("render.shell", perf_ms(t_shell), "built=" .. tostring(ui_cache.built))
 
     local ignore_groups = panel_state.ignore_groups == true
     local src = panel_state.source
@@ -1466,6 +1657,7 @@ local function render_panel()
         end
     end
 
+    local t_left = perf_now()
     local faction = find_local_faction()
     local treasury = 0
     if faction and not faction:is_null_interface() then
@@ -1590,8 +1782,11 @@ local function render_panel()
             track_left("wstd_sel_l3", sel_l3, 150)
         end
     end
+    perf_log("render.left", perf_ms(t_left),
+        "source=" .. tostring(source_valid) .. " selected=" .. tostring(sel_item ~= nil) .. " left_ids=" .. tostring(#(ui_cache.left_ids or {})))
 
-    -- 主区升级树：按 (active_class, ignore_groups, total_scanned) 复用整棵控件树，仅原地改状态
+    -- 主区升级树：按 5 大类独立缓存层（每类懒建一次常驻，跨大类切换 0 次 CreateComponent）；
+    -- 仅在切换分组开关（ignore_groups）或目录重建时清空重建各层
     local tree_x, tree_top = ui_cache.tree_x, ui_cache.tree_top
     local tree_w, tree_h = ui_cache.tree_w, ui_cache.tree_h
     local tree_bottom = tree_top + tree_h
@@ -1605,10 +1800,70 @@ local function render_panel()
     local same_class = source_valid and (entry.class == active_class) or false
     local src_rank = src and src.rank or 0
 
-    local tree_sig = active_class .. "|" .. (ignore_groups and "1" or "0") .. "|" .. tostring(catalog.total_scanned or 0)
-    if ui_cache.tree_sig == tree_sig then
-        -- 缓存命中：零 CreateComponent，仅原地更新发生变化的连线贴图与兵牌状态
-        for _, edge in ipairs(ui_cache.edges) do
+    local mode_sig = (ignore_groups and "1" or "0") .. "|" .. tostring(catalog.total_scanned or 0)
+    if ui_cache.mode_sig ~= mode_sig then
+        local t_destroy = perf_now()
+        destroy_all_tree_layers(dlg, tree_parent)
+        perf_log("render.destroy_layers", perf_ms(t_destroy), "mode_sig=" .. tostring(mode_sig))
+        ui_cache.mode_sig = mode_sig
+    end
+
+    local prev_class = ui_cache.active_class
+    local class_changed = (prev_class ~= active_class)
+    if class_changed and prev_class and ui_cache.layers[prev_class] then
+        set_layer_visible(ui_cache.layers[prev_class], false)
+    end
+    ui_cache.active_class = active_class
+
+    local function sync_scroll_for_layer(layer, force_layout)
+        local overflow_w = layer.overflow_w or 0
+        local content_w = layer.content_w or tree_w
+        local scroll_x = reset_scroll and 0 or math.max(0, math.min(panel_state.scroll_x or 0, overflow_w))
+        panel_state.scroll_x = scroll_x
+        if force_layout then
+            if tree_list_box then
+                pcall(function()
+                    tree_list_box:SetCanResizeWidth(true)
+                    tree_list_box:Resize(content_w, tree_h)
+                    tree_list_box:SetCanResizeWidth(false)
+                end)
+            end
+            if tree_scroll then
+                local hs = find_uicomponent(tree_scroll, "hslider")
+                if hs then
+                    if overflow_w > 0 then
+                        pcall(function() hs:SetVisible(true) end)
+                        pcall(function() hs:SetProperty("maxValue", overflow_w) end)
+                        pcall(function() hs:SetProperty("minValue", 0) end)
+                        pcall(function() hs:SetProperty("stepSize", 60) end)
+                        pcall(function() hs:SetProperty("Value", scroll_x) end)
+                    else
+                        pcall(function() hs:SetProperty("maxValue", 0) end)
+                        pcall(function() hs:SetProperty("Value", 0) end)
+                        pcall(function() hs:SetVisible(false) end)
+                    end
+                end
+                pcall(function()
+                    tree_scroll:SetCanResizeWidth(true)
+                    tree_scroll:Resize(tree_w - 1, tree_h + 34)
+                    tree_scroll:Resize(tree_w, tree_h + 34)
+                    tree_scroll:Layout()
+                end)
+                apply_tree_scroll_pos(tree_scroll, tree_list_box, overflow_w > 0 and scroll_x or 0)
+            end
+        elseif reset_scroll and tree_scroll then
+            apply_tree_scroll_pos(tree_scroll, tree_list_box, 0)
+        end
+    end
+
+    local t_tree = perf_now()
+    local cached_layer = ui_cache.layers[active_class]
+    if cached_layer then
+        -- 缓存命中（同大类或跨大类切回）：零 CreateComponent，仅显示本层并原地 diff 更新状态
+        if class_changed then
+            set_layer_visible(cached_layer, true)
+        end
+        for _, edge in ipairs(cached_layer.edges) do
             local is_src_group = (source_key ~= nil) and (ignore_groups or entry.fine_group == edge.group)
             local active_edge = is_src_group and (edge.t_low >= entry.tier) and (edge.t_high <= entry.tier + 2)
             if edge.active ~= active_edge then
@@ -1622,7 +1877,7 @@ local function render_panel()
                 end
             end
         end
-        for key, c in pairs(ui_cache.cards) do
+        for key, c in pairs(cached_layer.cards) do
             local state, icon_state = compute_card_visual_state(
                 key, source_key, has_source, same_class, panel_state.selected_key, opt_by_key, src_rank)
             if c.state ~= state then
@@ -1634,23 +1889,26 @@ local function render_panel()
                 if c.icon_uic then pcall(function() c.icon_uic:SetState(icon_state) end) end
             end
         end
-        if reset_scroll and ui_cache.overflow_w > 0 and tree_scroll then
-            panel_state.scroll_x = 0
-            apply_tree_scroll_pos(tree_scroll, tree_list_box, 0)
-        end
+        sync_scroll_for_layer(cached_layer, class_changed)
+        perf_log("render.tree_diff", perf_ms(t_tree),
+            "class=" .. tostring(active_class) .. " class_changed=" .. tostring(class_changed))
+        perf_log("render.total", perf_ms(t_render), "mode=hit class=" .. tostring(active_class))
         return
     end
 
-    -- 仅在首次打开、切换大类或切换分组模式时重建升级树区域
-    destroy_by_id(dlg, "wstd_hint")
-    for _, tid in ipairs(ui_cache.tree_ids) do
-        destroy_by_id(tree_parent, tid)
-    end
-    ui_cache.tree_ids = {}
-    ui_cache.cards = {}
-    ui_cache.edges = {}
-    ui_cache.overflow_w = 0
-    ui_cache.tree_sig = tree_sig
+    -- 首次打开该大类：懒构建本大类缓存层（之后切走再切回 0 次 CreateComponent）
+    local t_layout = perf_now()
+    local layer = {
+        uics = {},
+        ids = {},
+        hint_id = nil,
+        hint_uic = nil,
+        cards = {},
+        edges = {},
+        content_w = tree_w,
+        overflow_w = 0,
+    }
+    ui_cache.layers[active_class] = layer
 
     local cards = get_class_cards(active_class)
     local by_group = {}
@@ -1695,20 +1953,20 @@ local function render_panel()
         end
         clusters[gi] = { group = g, cells = cells, max_cols = g_max }
     end
+    perf_log("render.tree_layout", perf_ms(t_layout),
+        "class=" .. tostring(active_class) .. " cards=" .. tostring(#cards) .. " clusters=" .. tostring(#clusters))
 
     if #cards == 0 then
-        local hint = create_label(dlg, "wstd_hint", "center", tree_x, 420, tree_w, 60,
+        local hint_id = "wstd_hint_" .. active_class
+        local hint = create_label(dlg, hint_id, "center", tree_x, 420, tree_w, 60,
             T("该大类暂无可展示的兵牌。", "No cards available for this class."))
-        if hint then pcall(function() hint:PropagatePriority(150) end) end
-        if tree_scroll then
-            local hs = find_uicomponent(tree_scroll, "hslider")
-            if hs then
-                pcall(function() hs:SetProperty("maxValue", 0) end)
-                pcall(function() hs:SetProperty("Value", 0) end)
-                pcall(function() hs:SetVisible(false) end)
-            end
-            apply_tree_scroll_pos(tree_scroll, tree_list_box, 0)
+        if hint then
+            pcall(function() hint:PropagatePriority(150) end)
+            layer.hint_id = hint_id
+            layer.hint_uic = hint
         end
+        sync_scroll_for_layer(layer, true)
+        perf_log("render.total", perf_ms(t_render), "mode=empty class=" .. tostring(active_class))
         return
     end
 
@@ -1726,17 +1984,9 @@ local function render_panel()
     end
     local overflow_w = math.max(0, total_draw_w - tree_w)
     local content_w = math.max(tree_w, total_draw_w)
-    ui_cache.overflow_w = overflow_w
-    local scroll_x = reset_scroll and 0 or math.max(0, math.min(panel_state.scroll_x or 0, overflow_w))
-    panel_state.scroll_x = scroll_x
+    layer.overflow_w = overflow_w
+    layer.content_w = content_w
 
-    if tree_list_box then
-        pcall(function()
-            tree_list_box:SetCanResizeWidth(true)
-            tree_list_box:Resize(content_w, tree_h)
-            tree_list_box:SetCanResizeWidth(false)
-        end)
-    end
     local cur_x = (overflow_w > 0) and tree_x
         or (tree_x + math.max(0, math.floor((tree_w - total_draw_w) / 2)))
     for _, cl in ipairs(clusters) do
@@ -1745,13 +1995,15 @@ local function render_panel()
     end
 
     local line_seq = 0
+    local line_prefix = "wstd_ln_" .. active_class .. "_"
     local function add_tree_image(id, ax, ay, w, h, path, state)
         local lx = tree_local and (ax - tree_x) or ax
         local ly = tree_local and (ay - tree_top) or ay
         local uic = create_image(tree_parent, id, lx, ly, w, h, path, state)
         if uic then
             pcall(function() uic:PropagatePriority(150) end)
-            ui_cache.tree_ids[#ui_cache.tree_ids + 1] = id
+            layer.ids[#layer.ids + 1] = id
+            layer.uics[#layer.uics + 1] = uic
         end
         return uic
     end
@@ -1761,7 +2013,8 @@ local function render_panel()
         return tree_top + row_idx * row_h + math.floor((row_h - card_h) / 2)
     end
 
-    -- 先画树状连线（记录到 ui_cache.edges 供原地高亮更新）
+    -- 先画树状连线（记录到 layer.edges 供原地高亮更新）
+    local t_edges = perf_now()
     for _, cl in ipairs(clusters) do
         local is_src_group = (source_key ~= nil and (ignore_groups or entry.fine_group == cl.group))
         local present = {}
@@ -1799,7 +2052,7 @@ local function render_panel()
             local function draw_edge_seg(x, y, w, h, tex, is_arrow)
                 if w <= 0 or h <= 0 then return end
                 line_seq = line_seq + 1
-                local uic = add_tree_image("wstd_ln_" .. tostring(line_seq), x, y, w, h, tex)
+                local uic = add_tree_image(line_prefix .. tostring(line_seq), x, y, w, h, tex)
                 if uic then
                     edge_rec.segs[#edge_rec.segs + 1] = { uic = uic, is_arrow = is_arrow == true }
                 end
@@ -1818,11 +2071,14 @@ local function render_panel()
                 draw_edge_seg(cx - 1, y_high_bot + 6, thick, math.max(1, stem_h - 6), ltex, false)
                 draw_edge_seg(cx - 5, y_high_bot + 1, 12, 10, atex, true)
             end
-            ui_cache.edges[#ui_cache.edges + 1] = edge_rec
+            layer.edges[#layer.edges + 1] = edge_rec
         end
     end
+    perf_log("render.tree_edges", perf_ms(t_edges),
+        "class=" .. tostring(active_class) .. " edges=" .. tostring(#layer.edges) .. " images=" .. tostring(line_seq))
 
-    -- 再画兵牌（记录到 ui_cache.cards 供原地状态更新）
+    -- 再画兵牌（记录到 layer.cards 供原地状态更新）
+    local t_cards = perf_now()
     local new_cards = {}
     for _, cl in ipairs(clusters) do
         for tier = 1, 5 do
@@ -1839,7 +2095,8 @@ local function render_panel()
                     local cid = CARD_PREFIX .. item.key
                     local card = UIComponent(tree_parent:CreateComponent(cid, PANEL_TEMPLATE))
                     if card then
-                        ui_cache.tree_ids[#ui_cache.tree_ids + 1] = cid
+                        layer.ids[#layer.ids + 1] = cid
+                        layer.uics[#layer.uics + 1] = card
                         pcall(function() card:SetState(state) end)
                         set_fixed_size(card, card_w, card_h)
                         local lx = tree_local and (gx - tree_x) or gx
@@ -1858,10 +2115,9 @@ local function render_panel()
                                 string.format("%s | %s", item.name, fine_group_label(item.fine_group)),
                                 string.format("%s | %s", item.name, fine_group_label(item.fine_group))), true)
                         end)
-                        ui_cache.cards[item.key] = {
+                        layer.cards[item.key] = {
                             uic = card,
                             icon_uic = icon_uic,
-                            item = item,
                             state = state,
                             icon_state = icon_state,
                         }
@@ -1872,34 +2128,16 @@ local function render_panel()
         end
     end
 
-    if tree_scroll then
-        local hs = find_uicomponent(tree_scroll, "hslider")
-        if hs then
-            if overflow_w > 0 then
-                pcall(function() hs:SetVisible(true) end)
-                pcall(function() hs:SetProperty("maxValue", overflow_w) end)
-                pcall(function() hs:SetProperty("minValue", 0) end)
-                pcall(function() hs:SetProperty("stepSize", 60) end)
-                pcall(function() hs:SetProperty("Value", scroll_x) end)
-            else
-                pcall(function() hs:SetProperty("maxValue", 0) end)
-                pcall(function() hs:SetProperty("Value", 0) end)
-                pcall(function() hs:SetVisible(false) end)
-            end
-        end
-        pcall(function()
-            tree_scroll:SetCanResizeWidth(true)
-            tree_scroll:Resize(tree_w - 1, tree_h + 34)
-            tree_scroll:Resize(tree_w, tree_h + 34)
-            tree_scroll:Layout()
-        end)
-        -- 无论宽树还是窄树均对齐到 list_clip 真实屏幕坐标，防止从宽树切窄树残留旧偏移
-        apply_tree_scroll_pos(tree_scroll, tree_list_box, overflow_w > 0 and scroll_x or 0)
-    end
+    perf_log("render.tree_cards", perf_ms(t_cards),
+        "class=" .. tostring(active_class) .. " cards=" .. tostring(#new_cards))
+    sync_scroll_for_layer(layer, true)
 
     for _, card in ipairs(new_cards) do
         pcall(function() card:PropagatePriority(160) end)
     end
+    perf_log("render.total", perf_ms(t_render),
+        "mode=build class=" .. tostring(active_class) .. " cards=" .. tostring(#new_cards)
+        .. " edges=" .. tostring(#layer.edges))
 end
 
 -- 将兵牌栏选中项归一为源兵种组：多个兵牌必须是相同普通兵种
@@ -1949,8 +2187,12 @@ local function source_signature(src)
 end
 
 local function open_panel()
+    local t_open = perf_now()
     panel_state.source_err = ""
-    if not ensure_catalog() then
+    local t_cat = perf_now()
+    local catalog_ok = ensure_catalog()
+    perf_log("open_panel.ensure_catalog", perf_ms(t_cat), "ok=" .. tostring(catalog_ok))
+    if not catalog_ok then
         log("open_panel: catalog not ready")
         panel_state.open = true
         panel_state.source = nil
@@ -1960,10 +2202,15 @@ local function open_panel()
         panel_state.selected_key = nil
         panel_state.status = T("兵种目录加载失败，请查看日志 warband_std_debug.txt。",
             "Failed to load unit catalog. See warband_std_debug.txt.")
+        local t_render = perf_now()
         render_panel()
+        perf_log("open_panel.render", perf_ms(t_render), "catalog_failed")
+        perf_log("open_panel.total", perf_ms(t_open), "catalog_failed")
         return
     end
+    local t_sel = perf_now()
     local selected = read_selected_cards()
+    perf_log("open_panel.read_selected", perf_ms(t_sel), "selected=" .. tostring(#selected))
     panel_state.open = true
     panel_state.active_class = "infantry"
     panel_state.page = 1
@@ -1972,6 +2219,7 @@ local function open_panel()
     panel_state.reset_scroll = true
     panel_state.status = ""
     panel_state.source_err = ""
+    local t_prep = perf_now()
     if #selected == 0 then
         panel_state.source = nil
         panel_state.options = {}
@@ -1992,7 +2240,14 @@ local function open_panel()
             end
         end
     end
+    perf_log("open_panel.prepare_source", perf_ms(t_prep),
+        "has_source=" .. tostring(panel_state.source ~= nil) .. " options=" .. tostring(#(panel_state.options or {})))
+    local t_render = perf_now()
     render_panel()
+    perf_log("open_panel.render", perf_ms(t_render), "class=" .. tostring(panel_state.active_class))
+    perf_log("open_panel.total", perf_ms(t_open),
+        "source=" .. tostring(panel_state.source and panel_state.source.key or "")
+        .. " options=" .. tostring(#(panel_state.options or {})))
 end
 
 -- ---------------------------------------------------------------------------
@@ -2067,6 +2322,7 @@ local function parse_upgrade_payload(trigger)
 end
 
 local function execute_upgrade_broadcast(trigger, faction_cqi)
+    local t_broadcast = perf_now()
     local target_key, per_unit_cost, units = parse_upgrade_payload(trigger)
     if not target_key then
         log("upgrade broadcast: bad payload " .. tostring(trigger))
@@ -2091,6 +2347,9 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
     if lf_cqi ~= nil and tonumber(lf_cqi) == tonumber(faction_cqi) then
         local_is_actor = true
     end
+    perf_log("upgrade.start", nil,
+        "target=" .. tostring(target_key) .. " units=" .. tostring(#units)
+        .. " cost=" .. tostring(per_unit_cost * #units) .. " actor=" .. tostring(local_is_actor))
 
     local total_cost = per_unit_cost * #units
     if total_cost > 0 then
@@ -2113,6 +2372,8 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
     end
 
     local function finish_upgrade()
+        perf_log("upgrade.finish", perf_ms(t_broadcast),
+            "converted=" .. tostring(converted) .. "/" .. tostring(#units) .. " reason=" .. tostring(last_fail_reason))
         if not local_is_actor then return end
         if converted == 0 then
             local detail = last_fail_reason and (" (" .. tostring(last_fail_reason) .. ")") or ""
@@ -2155,12 +2416,14 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
             return
         end
         next_index = next_index + 1
+        local t_unit = perf_now()
         local mf = get_force(p)
         local unit = mf and find_unit_in_force(mf, p.cqi) or nil
         if not unit then
             last_fail_reason = "source_missing"
             refund_cost()
             log("perform_upgrade source missing cqi=" .. tostring(p.cqi))
+            perf_log("upgrade.unit", perf_ms(t_unit), "cqi=" .. tostring(p.cqi) .. " fail=source_missing")
             process_next()
             return
         end
@@ -2169,6 +2432,7 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
             last_fail_reason = "no_char_lookup"
             refund_cost()
             log("perform_upgrade no char_lookup cqi=" .. tostring(p.cqi))
+            perf_log("upgrade.unit", perf_ms(t_unit), "cqi=" .. tostring(p.cqi) .. " fail=no_char_lookup")
             process_next()
             return
         end
@@ -2197,6 +2461,7 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
                 last_fail_reason = "grant_invalid:" .. type(granted)
                 refund_cost()
                 log("perform_upgrade grant result invalid cqi=" .. tostring(p.cqi) .. " type=" .. type(granted))
+                perf_log("upgrade.unit", perf_ms(t_unit), "cqi=" .. tostring(p.cqi) .. " fail=grant_invalid")
                 process_next()
                 return
             end
@@ -2212,10 +2477,12 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
                 rollback_given(given)
                 refund_cost()
                 log("perform_upgrade disband call errored cqi=" .. tostring(p.cqi))
+                perf_log("upgrade.unit", perf_ms(t_unit), "cqi=" .. tostring(p.cqi) .. " fail=disband_error")
                 process_next()
                 return
             end
             converted = converted + 1
+            perf_log("upgrade.unit", perf_ms(t_unit), "cqi=" .. tostring(p.cqi) .. " mode=direct")
             log(string.format("perform_upgrade cqi=%d -> %s rank->%d",
                 p.cqi, tostring(target_key), p.desired_rank))
             process_next()
@@ -2230,15 +2497,21 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
             last_fail_reason = "disband_full_error"
             refund_cost()
             log("perform_upgrade disband call errored (full fallback) cqi=" .. tostring(p.cqi))
+            perf_log("upgrade.unit", perf_ms(t_unit), "cqi=" .. tostring(p.cqi) .. " fail=disband_full_error")
             process_next()
             return
         end
+        perf_log("upgrade.unit", perf_ms(t_unit), "cqi=" .. tostring(p.cqi) .. " mode=full_fallback")
+        local t_retry_sched = perf_now()
         cm:callback(function()
+            perf_log("upgrade.retry.enter", perf_ms(t_retry_sched), "cqi=" .. tostring(p.cqi))
+            local t_retry = perf_now()
             local mf2 = get_force(p)
             if not mf2 then
                 last_fail_reason = "retry_missing_force"
                 refund_cost()
                 log("perform_upgrade retry missing force cqi=" .. tostring(p.cqi))
+                perf_log("upgrade.retry", perf_ms(t_retry), "cqi=" .. tostring(p.cqi) .. " fail=missing_force")
                 process_next()
                 return
             end
@@ -2252,10 +2525,12 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
                 converted = converted + 1
                 log(string.format("perform_upgrade retry ok cqi=%d -> %s rank->%d",
                     p.cqi, tostring(target_key), p.desired_rank))
+                perf_log("upgrade.retry", perf_ms(t_retry), "cqi=" .. tostring(p.cqi) .. " ok=true")
             else
                 last_fail_reason = "retry_grant_failed:" .. type(granted2)
                 refund_cost()
                 log("perform_upgrade retry failed cqi=" .. tostring(p.cqi))
+                perf_log("upgrade.retry", perf_ms(t_retry), "cqi=" .. tostring(p.cqi) .. " fail=grant_failed")
             end
             process_next()
         end, 0.5)
@@ -2265,6 +2540,7 @@ local function execute_upgrade_broadcast(trigger, faction_cqi)
 end
 
 local function perform_upgrade(opt_index)
+    local t0 = perf_now()
     local src = panel_state.source
     local opt = panel_state.options[tonumber(opt_index) or 0]
     if not src or not opt then return end
@@ -2285,6 +2561,7 @@ local function perform_upgrade(opt_index)
     local total_cost = (opt.cost or 0) * #units
 
     -- 原子前置校验（本地）：任意一个单位不满足，整批不执行
+    local t_validate = perf_now()
     local payload_units = {}
     for _, uinfo in ipairs(units) do
         local mf = (uinfo.force_cqi and uinfo.force_cqi > 0)
@@ -2322,6 +2599,8 @@ local function perform_upgrade(opt_index)
         payload_units[#payload_units + 1] = string.format("%d,%d,%d,%d",
             uinfo.cqi, force_cqi, math.max(0, cur_rank - opt.subtracted_rank), hp_pct)
     end
+    perf_log("perform_upgrade.validate", perf_ms(t_validate),
+        "units=" .. tostring(#payload_units) .. " target=" .. tostring(target_key))
     local treasury = tonumber(safe(function() return faction:treasury() end)) or 0
     if treasury < total_cost then
         refresh_panel_status(T(
@@ -2341,6 +2620,8 @@ local function perform_upgrade(opt_index)
     local ok = pcall(function()
         CampaignUI.TriggerCampaignScriptEvent(faction_cqi, trigger)
     end)
+    perf_log("perform_upgrade.broadcast", perf_ms(t0),
+        "ok=" .. tostring(ok) .. " units=" .. tostring(#payload_units) .. " target=" .. tostring(target_key))
     if not ok then
         refresh_panel_status(T("发送升级请求失败。", "Failed to send upgrade request."))
         return
@@ -2372,13 +2653,21 @@ local function find_parent()
 end
 
 create_button = function()
+    local t0 = perf_now()
     local parent = find_parent()
-    if not parent then return end
+    if not parent then
+        perf_log("create_button", perf_ms(t0), "no_parent")
+        return
+    end
     local btn = core:get_or_create_component(BUTTON_ID, BUTTON_TEMPLATE, parent)
-    if not btn then return end
+    if not btn then
+        perf_log("create_button", perf_ms(t0), "no_btn")
+        return
+    end
     btn:SetVisible(true)
     pcall(function() btn:SetImagePath(BUTTON_ICON, 0) end)
     pcall(function() btn:SetTooltipText("", true) end)
+    perf_log("create_button", perf_ms(t0), "ok")
 end
 
 local function refresh_button_soon()
@@ -2393,6 +2682,7 @@ end
 -- 点击分发
 -- ---------------------------------------------------------------------------
 local function refresh_source_from_selection(selected)
+    local t0 = perf_now()
     local cur = panel_state.source
     local new_src, new_err = nil, ""
     if selected and #selected > 0 then
@@ -2400,7 +2690,10 @@ local function refresh_source_from_selection(selected)
     end
     local changed_source = (source_signature(new_src) ~= source_signature(cur))
         or (new_err ~= (panel_state.source_err or ""))
-    if not changed_source then return end
+    if not changed_source then
+        perf_log("refresh_source", perf_ms(t0), "unchanged")
+        return
+    end
     panel_state.source_err = new_err
     panel_state.source = new_src
     panel_state.selected_key = nil
@@ -2417,16 +2710,27 @@ local function refresh_source_from_selection(selected)
         panel_state.options = {}
     end
     render_panel()
+    perf_log("refresh_source", perf_ms(t0),
+        "source=" .. tostring(new_src and new_src.key or "") .. " options=" .. tostring(#(panel_state.options or {})))
 end
 
 local function schedule_source_refresh()
-    if not panel_state.open then return end
+    if not panel_state.open then
+        perf_log("source_refresh.skip", nil, "panel_closed")
+        return
+    end
     if not ensure_catalog() then return end
     panel_state.refresh_seq = (panel_state.refresh_seq or 0) + 1
     local seq = panel_state.refresh_seq
+    perf_log("source_refresh.schedule", nil, "seq=" .. tostring(seq))
     local function cb()
-        if not panel_state.open or panel_state.refresh_seq ~= seq then return end
+        if not panel_state.open or panel_state.refresh_seq ~= seq then
+            perf_log("source_refresh.skip", nil, "seq=" .. tostring(seq))
+            return
+        end
+        local t0 = perf_now()
         refresh_source_from_selection(read_selected_cards())
+        perf_log("source_refresh.cb", perf_ms(t0), "seq=" .. tostring(seq))
     end
     if cm.real_callback then
         cm:real_callback(cb, 70)
@@ -2565,7 +2869,15 @@ cm:add_first_tick_callback(function()
         true,
         function(context)
             local id = safe(function() return context.string end)
+            local t0 = perf_now()
             handle_click(id)
+            local relevant = id == BUTTON_ID or id == BTN_CLOSE_ID or id == BTN_GROUP_ID
+                or panel_state.open
+                or (type(id) == "string" and (id:sub(1, #CARD_PREFIX) == CARD_PREFIX
+                    or id:sub(1, #TAB_PREFIX) == TAB_PREFIX))
+            if relevant then
+                perf_log("click", perf_ms(t0), "id=" .. tostring(id) .. " open=" .. tostring(panel_state.open))
+            end
         end,
         true
     )
