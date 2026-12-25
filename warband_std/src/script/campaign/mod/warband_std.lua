@@ -1,7 +1,7 @@
 -- 战帮升级标准化（Warband Std）—— 独立 Lua 实现
 -- 进战役后通过 CCO 扫描游戏当前加载的全部兵种（含其他 Mod），内存建表；
 -- 自建按钮与面板，不依赖原版战帮升级 DB/UI。
--- 规则：五类兵种（步兵/射手/骑兵/骑射/炮兵），排除精英 RoR 与怪兽/英雄；
+-- 规则：五类兵种（步兵/射手/骑兵/骑射/炮兵）+ 怪兽；精英 RoR 与怪兽默认屏蔽，可由右上角按钮展开；
 --       同派系同类别内按 tier 升级，不分支，最多跨 2 阶：
 --       跨 1 阶需 6 级（升级后扣 3 级），跨 2 阶需 9 级（升级后扣 5 级）；
 --       费用 = (目标组均价 - 原始组均价) * 0.1 * (6 + (10 - 原始阶级))，负数按 0。
@@ -21,6 +21,10 @@ local ICON_CLOSE = "ui/skins/default/icon_cross_small.png"
 local ICON_HELP = "ui/skins/default/icon_question_mark.png"
 local ICON_GROUP_ON = "ui/skins/default/warband_std_group_on.png"
 local ICON_GROUP_OFF = "ui/skins/default/warband_std_group_off.png"
+local ICON_ELITE_ON = "ui/skins/default/warband_std_elite_on.png"
+local ICON_ELITE_OFF = "ui/skins/default/warband_std_elite_off.png"
+local ICON_MONSTER_ON = "ui/skins/default/warband_std_monster_on.png"
+local ICON_MONSTER_OFF = "ui/skins/default/warband_std_monster_off.png"
 local ARROW_ICON = "ui/skins/default/warband_std_arrow.png"
 local LOCK_ICON = "ui/skins/default/warband_std_lock.png"
 local LINE_ICON = "ui/skins/default/warband_std_line_h.png"
@@ -37,34 +41,46 @@ local BTN_PREV_ID = "wstd_prev"
 local BTN_NEXT_ID = "wstd_next"
 local BTN_CLOSE_ID = "wstd_close"
 local BTN_GROUP_ID = "wstd_toggle_group"
+local BTN_ELITE_ID = "wstd_toggle_elite"
+local BTN_MONSTER_ID = "wstd_toggle_monster"
 local STATUS_ID = "wstd_status"
 local SAVE_KEY = "warband_std_ignore_groups"
+local SAVE_KEY_ELITE = "warband_std_show_elite"
+local SAVE_KEY_MONSTER = "warband_std_show_monster"
 local UPGRADE_TRIGGER_PREFIX = "warband_std_upgrade|"
 local pending_ignore_groups = nil
+local pending_show_elite = nil
+local pending_show_monster = nil
 local PAGE_LBL_ID = "wstd_page_lbl"
 local GRID_COLS = 5
 local GRID_ROWS = 2
 local PAGE_SIZE = GRID_COLS * GRID_ROWS
 
--- 五类兵种：parent_group 映射
+-- 兵种类别：五类常规兵种 + 怪兽
 local CLASS_DEFS = {
     infantry = { zh = "步兵", en = "Infantry" },
     missile_infantry = { zh = "射手", en = "Missile Infantry" },
     cavalry_chariots = { zh = "骑兵", en = "Cavalry" },
     missile_cavalry_chariots = { zh = "骑射", en = "Missile Cavalry" },
     artillery_war_machines = { zh = "炮兵", en = "Artillery" },
+    monsters = { zh = "怪兽", en = "Monsters" },
 }
 local CLASS_ORDER = {
     "infantry", "missile_infantry", "cavalry_chariots",
-    "missile_cavalry_chariots", "artillery_war_machines",
+    "missile_cavalry_chariots", "artillery_war_machines", "monsters",
 }
-local PARENT_REMAP = { flying_war_machine = "artillery_war_machines" }
+local PARENT_REMAP = {
+    flying_war_machine = "artillery_war_machines",
+    monster_beasts = "monsters",
+    missile_monster_beasts = "monsters",
+}
 local CLASS_ICONS = {
     infantry = "ui/skins/default/warband_std_icon_inf.png",
     missile_infantry = "ui/skins/default/warband_std_icon_mis.png",
     cavalry_chariots = "ui/skins/default/warband_std_icon_cav.png",
     missile_cavalry_chariots = "ui/skins/default/warband_std_icon_mcav.png",
     artillery_war_machines = "ui/skins/default/warband_std_icon_art.png",
+    monsters = "ui/skins/default/warband_std_icon_mon.png",
 }
 
 -- 跨阶规则：diff -> { required_rank, subtracted_rank }
@@ -84,7 +100,7 @@ local catalog = {
 }
 local ui_cache = {
     built = false,
-    mode_sig = nil,   -- ignore_groups .. "|" .. tostring(catalog.total_scanned)
+    mode_sig = nil,   -- ignore_groups .. show_elite .. "|" .. tostring(catalog.total_scanned)
     active_class = nil,
     layers = {},      -- class -> { uics = {}, ids = {}, hint_uic = nil, cards = {}, edges = {}, content_w = n, overflow_w = n }
     left_ids = {},    -- 左侧区动态节点 ID，轻量重建
@@ -108,9 +124,19 @@ local panel_state = {
     status = "",
     source_err = "",
     ignore_groups = false, -- true = 不区分细分小组，同大类内可任意互转
+    show_elite = false,    -- true = 展开显示精英（RoR），默认屏蔽
+    show_monster = false,  -- true = 展开显示怪兽类兵种，默认屏蔽
 }
 local cached_force_cqi = 0
 local create_button
+
+-- 兵种条目是否因“屏蔽精英 / 屏蔽怪兽”开关而隐藏
+local function is_entry_hidden(entry)
+    if not entry then return true end
+    if entry.is_elite and panel_state.show_elite ~= true then return true end
+    if entry.class == "monsters" and panel_state.show_monster ~= true then return true end
+    return false
+end
 
 -- ---------------------------------------------------------------------------
 -- 基础辅助
@@ -970,8 +996,7 @@ local function build_catalog()
     local t_loop = perf_now()
     local stats = {
         scanned = 0, kept = 0, skipped_class = 0, skipped_naval = 0,
-        skipped_renown = 0, skipped_tier = 0, skipped_ror_token = 0,
-        skipped_culture = 0, missing_key = 0,
+        skipped_tier = 0, skipped_culture = 0, missing_key = 0, elite = 0,
     }
     catalog.class_cards = {}
     local probe_logged = 0
@@ -986,13 +1011,10 @@ local function build_catalog()
         elseif allowed and not allowed[key] then
             -- 按文化白名单过滤（快速路径 / 回退路径都产出 allowed），直接跳过 95%+ 无关记录
             stats.skipped_culture = stats.skipped_culture + 1
-        elseif has_ror_token(key) then
-            stats.skipped_ror_token = stats.skipped_ror_token + 1
-        elseif ccall(rec, "IsRenown") == true then
-            stats.skipped_renown = stats.skipped_renown + 1
         elseif ccall(rec, "IsNaval") == true then
             stats.skipped_naval = stats.skipped_naval + 1
         else
+            local is_elite = has_ror_token(key) or ccall(rec, "IsRenown") == true
             local tier = tonumber(ccall(rec, "Tier")) or 0
             if tier < 1 or tier > 5 then
                 stats.skipped_tier = stats.skipped_tier + 1
@@ -1028,6 +1050,9 @@ local function build_catalog()
                     cat_key = cat_key or ""
                     cat_name = cat_name or cat_key
                     local fine_group = classify_fine_group(cat_key, cat_name)
+                    if class == "monsters" then
+                        fine_group = (parent == "missile_monster_beasts") and "missile_monster_beasts" or "monster_beasts"
+                    end
                     local icon = as_string(ccall(rec, "IconPath"), nil)
                     if icon == nil or icon == "" then
                         icon = "ui/units/icons/" .. key .. ".png"
@@ -1041,6 +1066,7 @@ local function build_catalog()
                     local entry = {
                         key = key, name = name, tier = tier, cost = cost, class = class, icon = icon,
                         cat_key = cat_key, cat_name = cat_name, fine_group = fine_group,
+                        is_elite = is_elite,
                     }
                     catalog.units[key] = entry
                     local by_class = catalog.groups[class]
@@ -1049,6 +1075,7 @@ local function build_catalog()
                     if not grp then grp = { units = {}, avg_cost = 0 }; by_class[tier] = grp end
                     table.insert(grp.units, entry)
                     stats.kept = stats.kept + 1
+                    if is_elite then stats.elite = stats.elite + 1 end
                 end
             end
         end
@@ -1069,10 +1096,10 @@ local function build_catalog()
     catalog.total_scanned = stats.scanned
     local t1 = perf_now()
     log(string.format(
-        "build_catalog done %.2fs culture=%s source=%s scanned=%d kept=%d culture_skip=%d missing_key=%d class_skip=%d naval=%d renown=%d ror_tok=%d tier=%d ready=%s",
+        "build_catalog done %.2fs culture=%s source=%s scanned=%d kept=%d culture_skip=%d missing_key=%d class_skip=%d naval=%d elite=%d tier=%d ready=%s",
         (t1 - t0), tostring(culture_key), tostring(source), stats.scanned, stats.kept, stats.skipped_culture,
-        stats.missing_key, stats.skipped_class, stats.skipped_naval, stats.skipped_renown,
-        stats.skipped_ror_token, stats.skipped_tier, tostring(catalog.ready)))
+        stats.missing_key, stats.skipped_class, stats.skipped_naval, stats.elite,
+        stats.skipped_tier, tostring(catalog.ready)))
     perf_log("catalog.done", perf_ms(t0),
         "culture=" .. tostring(culture_key) .. " source=" .. tostring(source)
         .. " scanned=" .. tostring(stats.scanned) .. " kept=" .. tostring(stats.kept)
@@ -1251,7 +1278,8 @@ local function build_options(source)
         if tgt_grp and #tgt_grp.units > 0 then
             local rule = TIER_STEP[diff]
             for _, tu in ipairs(tgt_grp.units) do
-                if tu.key ~= source.key and (ignore_groups or tu.fine_group == entry.fine_group) then
+                if tu.key ~= source.key and not is_entry_hidden(tu)
+                    and (ignore_groups or tu.fine_group == entry.fine_group) then
                     local cost = calc_cost(entry.cost or 0, tu.cost or 0, entry.tier)
                     opts[#opts + 1] = {
                         target = tu,
@@ -1370,8 +1398,11 @@ local function refresh_panel_status(msg)
 end
 
 local function get_class_cards(cls)
-    if catalog.class_cards[cls] then
-        return catalog.class_cards[cls]
+    local show_elite = panel_state.show_elite == true
+    local show_monster = panel_state.show_monster == true
+    local cache_key = cls .. "|" .. (show_elite and "1" or "0") .. (show_monster and "1" or "0")
+    if catalog.class_cards[cache_key] then
+        return catalog.class_cards[cache_key]
     end
     local list = {}
     local by_tier = catalog.groups[cls] or {}
@@ -1379,7 +1410,9 @@ local function get_class_cards(cls)
         local grp = by_tier[tier]
         if grp then
             for _, u in ipairs(grp.units) do
-                list[#list + 1] = u
+                if not is_entry_hidden(u) then
+                    list[#list + 1] = u
+                end
             end
         end
     end
@@ -1388,7 +1421,7 @@ local function get_class_cards(cls)
         if (a.cost or 0) ~= (b.cost or 0) then return (a.cost or 0) < (b.cost or 0) end
         return a.key < b.key
     end)
-    catalog.class_cards[cls] = list
+    catalog.class_cards[cache_key] = list
     return list
 end
 
@@ -1422,6 +1455,8 @@ local GROUP_LABELS = {
     missile_chariot = { zh = "远程战车", en = "Missile Chariots" },
     artillery = { zh = "炮兵", en = "Artillery" },
     war_machine = { zh = "战争机器", en = "War Machines" },
+    monster_beasts = { zh = "怪兽", en = "Monsters" },
+    missile_monster_beasts = { zh = "远程怪兽", en = "Missile Monsters" },
 }
 local GROUP_ORDER = {
     infantry = { "inf_long", "inf_medium", "inf_short", "other" },
@@ -1429,6 +1464,7 @@ local GROUP_ORDER = {
     cavalry_chariots = { "cavalry", "chariot" },
     missile_cavalry_chariots = { "missile_cavalry", "missile_chariot" },
     artillery_war_machines = { "artillery", "war_machine", "chariot" },
+    monsters = { "monster_beasts", "missile_monster_beasts" },
 }
 
 local function fine_group_label(g)
@@ -1466,8 +1502,8 @@ local function ensure_panel_shell(root)
 
     local static_interactive = {}
     local rule_tip = T(
-        "战帮升级标准化规则：\n• 同大类同小分组内可转换\n• 同阶转换：无等级要求，不扣级\n• 跨 1 阶升级：需 6 级，升级后扣 3 级\n• 跨 2 阶升级：需 9 级，升级后扣 5 级\n• 悬停任意兵牌查看详情，点击彩色红框兵牌在左侧确认升级",
-        "Warband Standardization Rules:\n• Convert within same class & fine group\n• Same tier: no rank required, 0 rank cost\n• +1 tier: requires rank 6 (-3 ranks)\n• +2 tiers: requires rank 9 (-5 ranks)\n• Hover any card for details; click highlighted cards to upgrade on the left"
+        "战帮升级标准化规则：\n• 同大类同小分组内可转换\n• 同阶转换：无等级要求，不扣级\n• 跨 1 阶升级：需 6 级，升级后扣 3 级\n• 跨 2 阶升级：需 9 级，升级后扣 5 级\n• 右上角按钮可展开/屏蔽精英与怪兽兵种（默认屏蔽）\n• 悬停任意兵牌查看详情，点击彩色红框兵牌在左侧确认升级",
+        "Warband Standardization Rules:\n• Convert within same class & fine group\n• Same tier: no rank required, 0 rank cost\n• +1 tier: requires rank 6 (-3 ranks)\n• +2 tiers: requires rank 9 (-5 ranks)\n• Top-right buttons show/hide elite and monster units (hidden by default)\n• Hover any card for details; click highlighted cards to upgrade on the left"
     )
     local btn_help = UIComponent(dlg:CreateComponent("wstd_btn_help", BTN_ROUND_XS))
     if btn_help then
@@ -1490,6 +1526,26 @@ local function ensure_panel_shell(root)
         table.insert(static_interactive, btn_group)
     end
 
+    local btn_elite = UIComponent(dlg:CreateComponent(BTN_ELITE_ID, BTN_ROUND_XS))
+    if btn_elite then
+        set_fixed_size(btn_elite, 28, 28)
+        pcall(function()
+            btn_elite:SetDockingPoint(3) -- Top Right
+            btn_elite:SetDockOffset(-114, 12)
+        end)
+        table.insert(static_interactive, btn_elite)
+    end
+
+    local btn_monster = UIComponent(dlg:CreateComponent(BTN_MONSTER_ID, BTN_ROUND_XS))
+    if btn_monster then
+        set_fixed_size(btn_monster, 28, 28)
+        pcall(function()
+            btn_monster:SetDockingPoint(3) -- Top Right
+            btn_monster:SetDockOffset(-148, 12)
+        end)
+        table.insert(static_interactive, btn_monster)
+    end
+
     local btn_close = UIComponent(dlg:CreateComponent(BTN_CLOSE_ID, BTN_ROUND_XS))
     if btn_close then
         set_fixed_size(btn_close, 28, 28)
@@ -1501,7 +1557,7 @@ local function ensure_panel_shell(root)
         table.insert(static_interactive, btn_close)
     end
 
-    -- 右侧：5 个圆形大类按钮（常驻外壳，切换时仅更新 SetState）
+    -- 右侧：6 个圆形大类按钮（常驻外壳，切换时仅更新 SetState；怪兽大类随怪兽开关显隐）
     for i, cls in ipairs(CLASS_ORDER) do
         local def = CLASS_DEFS[cls]
         local tab = UIComponent(dlg:CreateComponent(TAB_PREFIX .. cls, PANEL_TEMPLATE))
@@ -1511,6 +1567,9 @@ local function ensure_panel_shell(root)
                 tab:SetDockingPoint(1)
                 tab:SetDockOffset(1412, 66 + (i - 1) * 82)
                 tab:SetTooltipText(T(def.zh, def.en), true)
+                if cls == "monsters" then
+                    tab:SetVisible(panel_state.show_monster == true)
+                end
             end)
             local tab_icon = CLASS_ICONS[cls]
             if tab_icon then
@@ -1605,12 +1664,14 @@ local function render_panel()
     perf_log("render.shell", perf_ms(t_shell), "built=" .. tostring(ui_cache.built))
 
     local ignore_groups = panel_state.ignore_groups == true
+    local show_elite = panel_state.show_elite == true
+    local show_monster = panel_state.show_monster == true
     local src = panel_state.source
     local entry = src and catalog.units[src.key] or nil
-    local source_valid = (src ~= nil and entry ~= nil)
+    local source_valid = (src ~= nil and entry ~= nil and not is_entry_hidden(entry))
     local source_count = (src and src.units and #src.units) or 1
     local active_class = panel_state.active_class or "infantry"
-    if not CLASS_DEFS[active_class] then
+    if not CLASS_DEFS[active_class] or (active_class == "monsters" and not show_monster) then
         active_class = "infantry"
         panel_state.active_class = active_class
     end
@@ -1627,10 +1688,36 @@ local function render_panel()
                 "Current: groups separated (click to allow any conversion within the class)"), true)
         end)
     end
+    local btn_elite = find_uicomponent(dlg, BTN_ELITE_ID)
+    if btn_elite then
+        pcall(function()
+            btn_elite:SetImagePath(show_elite and ICON_ELITE_ON or ICON_ELITE_OFF, 0)
+            btn_elite:SetTooltipText(show_elite and T(
+                "当前：显示精英（点击屏蔽精英兵种）",
+                "Current: elites shown (click to hide elite units)") or T(
+                "当前：屏蔽精英（点击展开精英兵种）",
+                "Current: elites hidden (click to show elite units)"), true)
+        end)
+    end
+    local btn_monster = find_uicomponent(dlg, BTN_MONSTER_ID)
+    if btn_monster then
+        pcall(function()
+            btn_monster:SetImagePath(show_monster and ICON_MONSTER_ON or ICON_MONSTER_OFF, 0)
+            btn_monster:SetTooltipText(show_monster and T(
+                "当前：显示怪兽（点击屏蔽怪兽兵种）",
+                "Current: monsters shown (click to hide monster units)") or T(
+                "当前：屏蔽怪兽（点击展开怪兽兵种）",
+                "Current: monsters hidden (click to show monster units)"), true)
+        end)
+    end
     for _, cls in ipairs(CLASS_ORDER) do
         local tab = find_uicomponent(dlg, TAB_PREFIX .. cls)
         if tab then
-            pcall(function() tab:SetState(cls == active_class and "tab_sel" or "tab") end)
+            local tab_vis = (cls ~= "monsters") or show_monster
+            pcall(function()
+                tab:SetVisible(tab_vis)
+                tab:SetState(cls == active_class and "tab_sel" or "tab")
+            end)
         end
     end
     local status_lbl = find_uicomponent(dlg, STATUS_ID)
@@ -1800,7 +1887,8 @@ local function render_panel()
     local same_class = source_valid and (entry.class == active_class) or false
     local src_rank = src and src.rank or 0
 
-    local mode_sig = (ignore_groups and "1" or "0") .. "|" .. tostring(catalog.total_scanned or 0)
+    local mode_sig = (ignore_groups and "1" or "0") .. (show_elite and "1" or "0")
+        .. (show_monster and "1" or "0") .. "|" .. tostring(catalog.total_scanned or 0)
     if ui_cache.mode_sig ~= mode_sig then
         local t_destroy = perf_now()
         destroy_all_tree_layers(dlg, tree_parent)
@@ -2160,8 +2248,16 @@ local function make_source_group(selected)
         units[#units + 1] = { cqi = s.cqi, rank = r, force_cqi = s.force_cqi }
     end
     if not catalog.units[key] then
-        return nil, T("该兵种不在当前派系的战帮升级范围内（可能为英雄/怪兽/精英或无法招募）。",
+        return nil, T("该兵种不在当前派系的战帮升级范围内（可能为英雄/怪兽或无法招募）。",
             "This unit is not eligible for warband upgrades in your faction.")
+    end
+    if catalog.units[key].is_elite and panel_state.show_elite ~= true then
+        return nil, T("该兵种为精英兵种，当前已屏蔽；点击面板右上角精英按钮展开。",
+            "This is an elite unit and is currently hidden. Click the elite button in the top-right to show elites.")
+    end
+    if catalog.units[key].class == "monsters" and panel_state.show_monster ~= true then
+        return nil, T("该兵种为怪兽，当前已屏蔽；点击面板右上角怪兽按钮展开。",
+            "This is a monster unit and is currently hidden. Click the monster button in the top-right to show monsters.")
     end
     local src = {}
     for k, v in pairs(first) do src[k] = v end
@@ -2767,6 +2863,31 @@ local function handle_click(comp_id)
         render_panel()
         return
     end
+    if comp_id == BTN_ELITE_ID or comp_id == BTN_MONSTER_ID then
+        if comp_id == BTN_ELITE_ID then
+            panel_state.show_elite = not panel_state.show_elite
+        else
+            panel_state.show_monster = not panel_state.show_monster
+        end
+        if panel_state.active_class == "monsters" and not panel_state.show_monster then
+            panel_state.active_class = "infantry"
+        end
+        panel_state.selected_key = nil
+        panel_state.status = ""
+        panel_state.scroll_x = 0
+        panel_state.reset_scroll = true
+        local src = panel_state.source
+        local entry = src and catalog.units[src.key] or nil
+        if entry and is_entry_hidden(entry) then
+            panel_state.source = nil
+            panel_state.options = {}
+            panel_state.source_err = ""
+        elseif src then
+            panel_state.options = build_options(src) or {}
+        end
+        render_panel()
+        return
+    end
     local cls = comp_id:match("^" .. TAB_PREFIX .. "(.+)$")
     if cls then
         if CLASS_DEFS[cls] then
@@ -2846,14 +2967,20 @@ end
 -- ---------------------------------------------------------------------------
 -- 入口
 -- ---------------------------------------------------------------------------
--- 「不区分小组」开关随存档保存
+-- 「不区分小组」/「显示精英」/「显示怪兽」开关随存档保存
 cm:add_saving_game_callback(function(context)
     cm:save_named_value(SAVE_KEY, panel_state.ignore_groups and "1" or "0", context)
+    cm:save_named_value(SAVE_KEY_ELITE, panel_state.show_elite and "1" or "0", context)
+    cm:save_named_value(SAVE_KEY_MONSTER, panel_state.show_monster and "1" or "0", context)
 end)
 
 cm:add_loading_game_callback(function(context)
     local raw = cm:load_named_value(SAVE_KEY, "", context)
     pending_ignore_groups = (raw == "1")
+    local raw_elite = cm:load_named_value(SAVE_KEY_ELITE, "", context)
+    pending_show_elite = (raw_elite == "1")
+    local raw_monster = cm:load_named_value(SAVE_KEY_MONSTER, "", context)
+    pending_show_monster = (raw_monster == "1")
 end)
 
 cm:add_first_tick_callback(function()
@@ -2861,6 +2988,14 @@ cm:add_first_tick_callback(function()
     if pending_ignore_groups ~= nil then
         panel_state.ignore_groups = pending_ignore_groups
         pending_ignore_groups = nil
+    end
+    if pending_show_elite ~= nil then
+        panel_state.show_elite = pending_show_elite
+        pending_show_elite = nil
+    end
+    if pending_show_monster ~= nil then
+        panel_state.show_monster = pending_show_monster
+        pending_show_monster = nil
     end
     log("first tick: campaign active, listeners registered (catalog waits for button click)")
     core:add_listener(
@@ -2872,7 +3007,7 @@ cm:add_first_tick_callback(function()
             local t0 = perf_now()
             handle_click(id)
             local relevant = id == BUTTON_ID or id == BTN_CLOSE_ID or id == BTN_GROUP_ID
-                or panel_state.open
+                or id == BTN_ELITE_ID or id == BTN_MONSTER_ID or panel_state.open
                 or (type(id) == "string" and (id:sub(1, #CARD_PREFIX) == CARD_PREFIX
                     or id:sub(1, #TAB_PREFIX) == TAB_PREFIX))
             if relevant then

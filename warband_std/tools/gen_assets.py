@@ -7,6 +7,9 @@
 - src/ui/skins/default/warband_std_scroll_track/thumb/left/right.png（横向滚动条暗金皮肤）
 - src/ui/skins/default/warband_std_arrow.png          （48×16 升级指向暗金箭头）
 - src/ui/skins/default/warband_std_lock.png           （36×36 等级不足锁定图标）
+- src/ui/skins/default/warband_std_group_on/off.png   （28×28 右上角小组开关图标）
+- src/ui/skins/default/warband_std_elite_on/off.png   （28×28 右上角精英开关图标）
+- src/ui/skins/default/warband_std_monster_on/off.png （28×28 右上角怪兽开关图标）
 - dist/warband_std.png                                （512×512 封面）
 
 用法：
@@ -43,6 +46,7 @@ CLASS_ICON_DDS = {
     "cav": "cavalry",
     "mcav": "missile_cavalry_bow",
     "art": "artillery_cannon",
+    "mon": "dragon",
 }
 
 
@@ -399,6 +403,80 @@ def build_group_icon(size=28, off=False):
     return out
 
 
+def build_elite_icon(size=28, off=False):
+    """右上角「精英」切换图标：显示精英=金色王冠，屏蔽精英=同形加暗红斜杠。"""
+    ss = 4
+    S = size * ss
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    cx = cy = S / 2
+    ring_r = S * 0.36
+    ring_w = max(2, int(S * 0.075))
+    d.ellipse((cx - ring_r, cy - ring_r, cx + ring_r, cy + ring_r), outline=OUTLINE, width=ring_w + 2 * ss)
+    d.ellipse((cx - ring_r, cy - ring_r, cx + ring_r, cy + ring_r), outline=GOLD_LIGHT, width=ring_w)
+    crown = [
+        (S * 0.29, S * 0.64), (S * 0.24, S * 0.38), (S * 0.43, S * 0.52),
+        (S * 0.50, S * 0.34), (S * 0.57, S * 0.52), (S * 0.76, S * 0.38),
+        (S * 0.71, S * 0.64),
+    ]
+    d.polygon(crown, fill=GOLD, outline=OUTLINE)
+    d.line([(S * 0.29, S * 0.64), (S * 0.71, S * 0.64)], fill=OUTLINE, width=max(2, int(S * 0.055)))
+    for px, py in ((S * 0.24, S * 0.38), (S * 0.50, S * 0.34), (S * 0.76, S * 0.38)):
+        r = S * 0.045
+        d.ellipse((px - r, py - r, px + r, py + r), fill=GOLD_LIGHT)
+    if off:
+        # 暗红斜杠：屏蔽精英
+        x0, y0 = S * 0.16, S * 0.16
+        x1, y1 = S - S * 0.16, S - S * 0.16
+        sw = max(3, int(S * 0.13))
+        d.line([(x0, y0), (x1, y1)], fill=OUTLINE, width=sw + 2 * ss)
+        d.line([(x0, y0), (x1, y1)], fill=(226, 74, 58, 255), width=sw)
+    im = im.resize((size, size), Image.LANCZOS)
+    alpha = im.split()[3]
+    glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    glow.paste(Image.new("RGBA", (size, size), (0, 0, 0, 140)), (0, 0), alpha)
+    glow = glow.filter(ImageFilter.GaussianBlur(1.0))
+    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    out.alpha_composite(glow, (0, 1))
+    out.alpha_composite(im)
+    return out
+
+
+def build_monster_icon(size=28, off=False):
+    """右上角「怪兽」切换图标：显示怪兽=三道爪痕，屏蔽怪兽=同形加暗红斜杠。"""
+    ss = 4
+    S = size * ss
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    cx = cy = S / 2
+    ring_r = S * 0.36
+    ring_w = max(2, int(S * 0.075))
+    d.ellipse((cx - ring_r, cy - ring_r, cx + ring_r, cy + ring_r), outline=OUTLINE, width=ring_w + 2 * ss)
+    d.ellipse((cx - ring_r, cy - ring_r, cx + ring_r, cy + ring_r), outline=GOLD_LIGHT, width=ring_w)
+    claw_w = max(2, int(S * 0.06))
+    for dx in (-S * 0.13, 0.0, S * 0.13):
+        x0, y0 = cx + dx + S * 0.05, cy - S * 0.15
+        x1, y1 = cx + dx - S * 0.05, cy + S * 0.15
+        d.line([(x0, y0), (x1, y1)], fill=OUTLINE, width=claw_w + 2 * ss)
+        d.line([(x0, y0), (x1, y1)], fill=GOLD, width=claw_w)
+    if off:
+        # 暗红斜杠：屏蔽怪兽
+        x0, y0 = S * 0.16, S * 0.16
+        x1, y1 = S - S * 0.16, S - S * 0.16
+        sw = max(3, int(S * 0.13))
+        d.line([(x0, y0), (x1, y1)], fill=OUTLINE, width=sw + 2 * ss)
+        d.line([(x0, y0), (x1, y1)], fill=(226, 74, 58, 255), width=sw)
+    im = im.resize((size, size), Image.LANCZOS)
+    alpha = im.split()[3]
+    glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    glow.paste(Image.new("RGBA", (size, size), (0, 0, 0, 140)), (0, 0), alpha)
+    glow = glow.filter(ImageFilter.GaussianBlur(1.0))
+    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    out.alpha_composite(glow, (0, 1))
+    out.alpha_composite(im)
+    return out
+
+
 def main():
     os.makedirs(SKIN_DIR, exist_ok=True)
     os.makedirs(DIST, exist_ok=True)
@@ -434,6 +512,16 @@ def main():
         gp = os.path.join(SKIN_DIR, name)
         build_group_icon(28, off).save(gp, "PNG", optimize=True)
         print("Wrote", gp, os.path.getsize(gp), "bytes")
+
+    for name, off in (("warband_std_elite_on.png", False), ("warband_std_elite_off.png", True)):
+        ep = os.path.join(SKIN_DIR, name)
+        build_elite_icon(28, off).save(ep, "PNG", optimize=True)
+        print("Wrote", ep, os.path.getsize(ep), "bytes")
+
+    for name, off in (("warband_std_monster_on.png", False), ("warband_std_monster_off.png", True)):
+        mp = os.path.join(SKIN_DIR, name)
+        build_monster_icon(28, off).save(mp, "PNG", optimize=True)
+        print("Wrote", mp, os.path.getsize(mp), "bytes")
 
     for name, sel in (("warband_std_tab.png", False), ("warband_std_tab_sel.png", True)):
         tp = os.path.join(SKIN_DIR, name)
